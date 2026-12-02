@@ -423,6 +423,19 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
       await page.getByText("Catat pengembalian dana", { exact: true }).click();
       await page.getByText("Catat pengembalian dana", { exact: true }).click();
       assert.equal(await refundClock.inputValue(), manualTime);
+
+      // An outstanding key for an already exhausted receipt must not silently switch sources.
+      const storageKey = "nexcal:pending-refund:" + practitioner.id + ":" + paidBooking.id;
+      await page.evaluate(({ key, value }) => sessionStorage.setItem(key, JSON.stringify(value)), {
+        key: storageKey, value: { requestId: randomUUID(), receiptId: cashReceipt.id, amount: 175000, refundedAt: manualTime },
+      });
+      await page.reload();
+      const dismiss = page.getByRole("button", { name: "Tutup draf" });
+      await dismiss.waitFor();
+      assert.equal(await page.getByText("Lanjutkan pencatatan", { exact: true }).count(), 0);
+      await dismiss.click();
+      await page.getByText("Catat pengembalian dana", { exact: true }).waitFor();
+      assert.equal(await prisma.paymentRefund.count({ where: { receiptId: cashReceipt.id } }), 1);
     } finally { await page.close(); }
   });
 });

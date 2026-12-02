@@ -34,6 +34,7 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
   const storageKey = "nexcal:pending-refund:" + operatorId + ":" + bookingId;
   const [loaded, setLoaded] = useState(false);
   const [saved, setSaved] = useState<PendingRefund | null>(null);
+  const [missing, setMissing] = useState(false);
   const [selected, setSelected] = useState("");
   const [amount, setAmount] = useState("");
   const [time, setTime] = useState("");
@@ -41,11 +42,12 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
   const [success, setSuccess] = useState("");
   const [working, start] = useTransition();
   const eligible = receipts.filter(row => row.available > 0);
-  const receipt = eligible.find(item => item.id === selected) ?? eligible[0];
+  const staleBalance = Boolean(saved && (receipts.find(r => r.id === saved.receiptId)?.available ?? 0) < saved.amount);
+  const receipt = staleBalance ? undefined : eligible.find(item => item.id === selected) ?? eligible[0];
 
   const acknowledge = useCallback((period: string) => {
     sessionStorage.removeItem(storageKey);
-    setSaved(null);
+    setSaved(null); setMissing(false);
     setError(""); setAmount(""); setTime("");
     setSuccess("Pengembalian dana tercatat.");
     if (details.current) details.current.open = false;
@@ -58,6 +60,7 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
   const verify = useCallback(async (attempt: PendingRefund) => {
     const result = await readRecordedRefundAction({ requestId: attempt.requestId, bookingId });
     if (result.state === "recorded" && result.period) acknowledge(result.period);
+    setMissing(result.state === "missing");
     return result.state;
   }, [acknowledge, bookingId]);
 
@@ -71,6 +74,7 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
           setSaved(attempt); setSelected(attempt.receiptId); setAmount(String(attempt.amount)); setTime(attempt.refundedAt);
           const result = await readRecordedRefundAction({ requestId: attempt.requestId, bookingId });
           if (active && result.state === "recorded" && result.period) acknowledge(result.period);
+          if (active) setMissing(result.state === "missing");
         }
       } catch {
         if (active) setError("Bukti pencatatan belum bisa diperiksa. Periksa kembali sebelum membuat pengembalian.");
@@ -91,6 +95,16 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
           if (state !== "recorded") setError(state === "missing" ? "Pencatatan belum ditemukan. Masukkan alasan dan kirim kembali dengan kode yang sama." : "Pencatatan belum bisa diperiksa.");
         } catch { setError("Pencatatan belum bisa diperiksa."); }
       })}>Periksa pencatatan</button>
+      {staleBalance && missing && <div>
+        <p>Kode draf belum tercatat dan saldo penerimaan asal sudah berubah. Periksa catatan kas sebelum menutup draf.</p>
+        <button type="button" className={styles.exportLink} disabled={working} onClick={() => start(async () => {
+          try {
+            if (await verify(saved) !== "missing") return;
+            sessionStorage.removeItem(storageKey);
+            setSaved(null); setMissing(false); setError(""); setAmount(""); setTime(""); setSelected("");
+          } catch { setError("Pencatatan belum bisa diperiksa."); }
+        })}>Tutup draf</button>
+      </div>}
     </div>}
     {error && <p role="alert">{error}</p>}
     {receipt && <details ref={details}>
@@ -114,7 +128,7 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
             }
             try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); }
             catch { setError("Aktifkan penyimpanan sesi browser agar pengembalian dapat dikirim ulang dengan aman."); return; }
-            setSaved(attempt);
+            setSaved(attempt); setMissing(false);
             const result = await recordRefundAction({ ...attempt, reason });
             if (result.success) {
               form.reset();
