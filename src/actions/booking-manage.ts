@@ -31,6 +31,7 @@ export interface ManagedBooking {
   id: string;
   status: string;
   confirmationRequested: boolean;
+  whatsappReminderOptIn: boolean;
   date: Date;
   startTime: Date;
   endTime: Date;
@@ -75,6 +76,7 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
       id: true,
       status: true,
       confirmationRequested: true,
+      whatsappReminderOptIn: true,
       startTime: true,
       endTime: true,
       patientName: true,
@@ -118,6 +120,18 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
     amountReceived,
     paymentUrl: checkoutUrl ? `/booking/manage/${encodeURIComponent(token)}/pay` : null,
   };
+}
+
+export async function disablePatientReminder(token: string): Promise<boolean> {
+  if (typeof token !== "string" || token.length < 10) return false;
+  const result = await prisma.booking.updateMany({
+    where: { managementToken: token },
+    data: { whatsappReminderOptIn: false },
+  });
+  if (!result.count) return false;
+  revalidatePath(`/booking/manage/${encodeURIComponent(token)}`);
+  revalidatePath("/admin/bookings");
+  return true;
 }
 
 export async function cancelBookingByPatient(token: string): Promise<{ success: boolean; error?: string }> {

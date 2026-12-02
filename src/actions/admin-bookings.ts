@@ -24,6 +24,11 @@ export interface BookingWithService {
   id: string;
   status: string;
   confirmationRequested: boolean;
+  whatsappReminderOptIn: boolean;
+  whatsappReminder: {
+    status: string; scheduledFor: Date; sentAt: Date | null; failureReason: string | null;
+    lastSentAt: Date | null; lastSentFor: Date | null;
+  } | null;
   lifecycleJobs: { channel: string; kind: string; state: string; reason: string | null }[];
   date: Date;
   startTime: Date;
@@ -86,6 +91,8 @@ async function findBookingRows(where: Prisma.BookingWhereInput, order: "asc" | "
       id: true,
       status: true,
       confirmationRequested: true,
+      whatsappReminderOptIn: true,
+      whatsappReminder: { select: { status: true, scheduledFor: true, sentAt: true, failureReason: true, lastSentAt: true, lastSentFor: true } },
       lifecycleJobs: { where: { state: { in: ["pending", "failed", "attention"] } },
         select: { channel: true, kind: true, state: true, reason: true }, orderBy: { channel: "asc" } },
       startTime: true,

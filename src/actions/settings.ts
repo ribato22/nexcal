@@ -53,7 +53,7 @@ export async function saveCalendarFeed(
 
 type Feedback = { error: string | null; success: boolean };
 type PublicOrgSettings = Pick<Organization,
-  "id" | "name" | "multiwaUrl" | "multiwaSessionId" | "gcalClientId" | "midtransClientKey" | "midtransIsProd" | "paymentHoldMinutes"
+  "id" | "name" | "multiwaUrl" | "multiwaSessionId" | "whatsappRemindersEnabled" | "gcalClientId" | "midtransClientKey" | "midtransIsProd" | "paymentHoldMinutes"
 > & {
   hasMultiwaApiKey: boolean;
   hasGcalClientSecret: boolean;
@@ -91,6 +91,7 @@ export async function getOrgSettings(): Promise<PublicOrgSettings | null> {
   // Select flags instead of the contents of secret columns.
   const [settings] = await prisma.$queryRaw<Omit<PublicOrgSettings, "needsMidtransClientKeyReview" | "needsMultiwaUrlReview">[]>`
     SELECT o.id, o.name, o.multiwa_url AS "multiwaUrl", o.multiwa_session_id AS "multiwaSessionId",
+           o.whatsapp_reminders_enabled AS "whatsappRemindersEnabled",
            o.gcal_client_id AS "gcalClientId", o.midtrans_client_key AS "midtransClientKey",
            o.midtrans_is_prod AS "midtransIsProd", o.payment_hold_minutes AS "paymentHoldMinutes",
            NULLIF(o.multiwa_api_key, '') IS NOT NULL AS "hasMultiwaApiKey",
@@ -142,7 +143,8 @@ const formFlag = z.enum(["true", "false"]).nullable().transform(value => value =
 const multiwaSchema = z.object({
   url: z.string().trim().url().or(z.literal("")),
   key: z.string().trim(),
-  sessionId: z.string(),
+  sessionId: z.string().trim(),
+  reminders: z.enum(["true", "false"]).nullable(),
   remove: formFlag,
   clearLegacyUrl: formFlag,
 });
@@ -153,6 +155,7 @@ export async function saveMultiwaSettings(_previous: Feedback, form: FormData): 
       url: form.get("multiwaUrl") ?? "", key: form.get("multiwaApiKey") ?? "",
       sessionId: form.get("multiwaSessionId") ?? "", remove: form.get("removeMultiwaApiKey"),
       clearLegacyUrl: form.get("clearLegacyMultiwaUrl"),
+      reminders: form.get("whatsappRemindersEnabled"),
     });
     if (!parsed.success) return "Data pengaturan MultiWA tidak valid. Periksa URL tujuan.";
     const { url, key, sessionId, remove, clearLegacyUrl } = parsed.data;
@@ -160,7 +163,7 @@ export async function saveMultiwaSettings(_previous: Feedback, form: FormData): 
     if (url && clearLegacyUrl) return "Pilih ganti atau hapus URL MultiWA.";
     if (key && remove) return "Pilih ganti atau hapus API Key.";
     const stored = await tx.organization.findUniqueOrThrow({
-      where: { id: orgId }, select: { multiwaUrl: true, multiwaApiKey: true },
+      where: { id: orgId }, select: { multiwaUrl: true, multiwaApiKey: true, whatsappRemindersEnabled: true },
     });
     const legacyUrl = Boolean(stored.multiwaUrl && !multiwaUrlIsSafe(stored.multiwaUrl));
     if (clearLegacyUrl && !legacyUrl) return "URL MultiWA sudah berubah. Muat ulang halaman.";
@@ -170,9 +173,15 @@ export async function saveMultiwaSettings(_previous: Feedback, form: FormData): 
     if (stored.multiwaApiKey && (url || null) !== stored.multiwaUrl && !key && !remove) {
       return "Untuk mengganti URL MultiWA, masukkan API Key untuk tujuan baru atau hapus kunci tersimpan.";
     }
+    const ready = Boolean(url && sessionId && !remove && (key || stored.multiwaApiKey?.trim()));
+    if (parsed.data.reminders === "true" && !ready) {
+      return "Lengkapi URL, API Key, dan Session ID MultiWA untuk mengaktifkan pengingat.";
+    }
+    const reminders = parsed.data.reminders === null ? stored.whatsappRemindersEnabled : parsed.data.reminders === "true";
     await tx.organization.update({
       where: { id: orgId }, select: { id: true },
-      data: { multiwaUrl: url || null, multiwaApiKey: remove ? null : key || undefined, multiwaSessionId: sessionId || null },
+      data: { multiwaUrl: url || null, multiwaApiKey: remove ? null : key || undefined, multiwaSessionId: sessionId || null,
+        whatsappRemindersEnabled: ready && reminders },
     });
     return null;
   });

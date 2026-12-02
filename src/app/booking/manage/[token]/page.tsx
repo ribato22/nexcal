@@ -6,7 +6,7 @@ import { earliestPatientChange, patientBookingPermissions } from "@/lib/patient-
 import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
 import { PaymentDetails } from "@/components/booking/payment-details";
 import { DetailLine, PatientHeader } from "@/components/booking/patient-header";
-import PatientPortalClient from "./client";
+import PatientPortalClient, { PatientReminderControl } from "./client";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Kelola reservasi", referrer: "no-referrer", robots: { index: false, follow: false } };
@@ -56,6 +56,7 @@ export default async function ManageBookingPage({ params }: { params: Promise<{ 
                 : booking.status === "CONFIRMED"
                   ? "Hubungi pengelola untuk memperoleh tautan Google Meet."
                   : "Tautan Google Meet akan muncul setelah reservasi Anda dikonfirmasi."}</p>}
+            {active && <PatientReminderControl token={token} optedIn={booking.whatsappReminderOptIn} />}
             <PatientPortalClient token={token} canCancel={modification.canCancel} canReschedule={modification.canReschedule}
               reason={modification.reason} bookingStatus={booking.status} rescheduleCount={booking.rescheduleCount}
               earliestDate={format(earliestPatientChange(), "yyyy-MM-dd")} schedulingZone={schedulingZone} />

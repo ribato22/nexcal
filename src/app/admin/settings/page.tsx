@@ -66,6 +66,7 @@ export default async function SettingsPage({
             </div>
             <div className="ops-settings-stack">
               <MultiwaSettingsForm data={{
+                whatsappRemindersEnabled: orgSettings.whatsappRemindersEnabled,
                 multiwaUrl: orgSettings.multiwaUrl,
                 needsMultiwaUrlReview: orgSettings.needsMultiwaUrlReview,
                 hasMultiwaApiKey: orgSettings.hasMultiwaApiKey,

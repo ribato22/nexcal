@@ -5,6 +5,8 @@ import { readNearestProviderSlots, readProviderSlots } from "@/lib/provider-slot
 import { isPaymentEnabled, calculatePaymentAmount } from "@/lib/payment/core";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
 import type { TimeSlot } from "@/lib/slots";
+import { isWhatsAppReminderEnabled } from "@/lib/whatsapp";
+import { reminderScheduledFor } from "@/lib/booking-reminder-time";
 import { parse } from "date-fns";
 
 /**
@@ -41,7 +43,7 @@ function findActiveService(serviceTypeId: string) {
 export async function getAvailableSlotsAction(
   dateStr: string,
   serviceTypeId: string
-): Promise<{ slots: TimeSlot[]; error: string | null }> {
+): Promise<{ slots: (TimeSlot & { reminderEligible: boolean })[]; error: string | null }> {
   try {
     const service = await findActiveService(serviceTypeId);
 
@@ -53,7 +55,13 @@ export async function getAvailableSlotsAction(
     if (!Number.isFinite(+targetDate)) return { slots: [], error: "Tanggal tidak valid." };
     const calendarBusy = await getCalendarBusyPeriods(service.user.calendarFeedUrl, targetDate, service.bufferTime);
     const slots = await readProviderSlots(targetDate, service, calendarBusy);
-    return { slots, error: null };
+    const now = new Date();
+    return {
+      slots: slots.map(slot => ({
+        ...slot, reminderEligible: reminderScheduledFor(parse(slot.startTime, "HH:mm", targetDate)) >= now,
+      })),
+      error: null,
+    };
   } catch (error) {
     return { slots: [], error: error instanceof CalendarFeedError ? error.message : "Gagal memuat slot. Silakan coba lagi." };
   }
@@ -88,14 +96,22 @@ export async function getActiveServices(providerId?: string) {
       description: true,
       color: true,
       userId: true,
-      user: { select: { name: true, organizationId: true } },
+      user: { select: { name: true, organizationId: true, organization: { select: { name: true } } } },
     },
     orderBy: { name: "asc" },
   });
   const merchants = new Set(services.filter(s => s.price > 0).map(s => s.user.organizationId));
-  const enabled = new Map(await Promise.all([...merchants].map(async id => [id, await isPaymentEnabled(id)] as const)));
+  const organizations = new Set(services.map(s => s.user.organizationId));
+  const [payments, reminders] = await Promise.all([
+    Promise.all([...merchants].map(async id => [id, await isPaymentEnabled(id)] as const)),
+    Promise.all([...organizations].map(async id => [id, await isWhatsAppReminderEnabled(id)] as const)),
+  ]);
+  const enabled = new Map(payments);
+  const reminderEnabled = new Map(reminders);
   return services.map(({ user, ...service }) => ({
     ...service, user: { name: user.name },
+    reminderOrganizationId: reminderEnabled.get(user.organizationId) ? user.organizationId : null,
+    reminderClinicName: reminderEnabled.get(user.organizationId) ? user.organization?.name : undefined,
     dueNow: enabled.get(user.organizationId) ? calculatePaymentAmount(service.price, service.dpPercentage) : 0,
   }));
 }

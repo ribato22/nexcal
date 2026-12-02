@@ -121,6 +121,7 @@ function BookingSuccess({ summary, schedulingZone }: { summary: NonNullable<Book
         <dl className="pt-details">
           <DetailLine label="Tanggal">{fullDate(parseISO(summary.date))}</DetailLine>
           <DetailLine label="Waktu">{summary.time} {schedulingZone}</DetailLine>
+          {summary.reminderPreference && <DetailLine label="Pengingat WhatsApp">{summary.reminderPreference === "requested" ? "Dipilih untuk janji terkonfirmasi" : "Tidak tersedia untuk janji ini"}</DetailLine>}
           {total > 0 && <DetailLine label="Total layanan">{formatRupiah(total)}</DetailLine>}
           {total > 0 && due === 0 && <DetailLine label="Bayar di kasir">{formatRupiah(total)}</DetailLine>}
           {deposit && <><DetailLine label="DP yang ditagihkan">{formatRupiah(due)}</DetailLine><DetailLine label="Sisa setelah DP dibayar">{formatRupiah(total - due)}</DetailLine></>}
@@ -156,11 +157,14 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [suggested, setSuggested] = useState<SuggestedTime | null>(null);
   const [details, setDetails] = useState({ name: "", phone: "", notes: "" });
+  const [reminderSelection, setReminderSelection] = useState("");
   const [result, formAction, pending] = useActionState(createBookingAction, { success: false, error: null, bookingId: null, summary: null });
   const choiceHeading = useRef<HTMLHeadingElement>(null);
   const stageIndex = stages.indexOf(stage);
   const provider = providers.find(item => item.id === providerId);
   const service = services.find(item => item.id === serviceId);
+  const reminderKey = service?.reminderOrganizationId && date && time ? `${service.reminderOrganizationId}/${service.id}/${format(date, "yyyy-MM-dd")}/${time}/${details.phone}` : "";
+  const showReminder = !!reminderKey && slots.some(slot => slot.startTime === time && slot.reminderEligible);
   const clinic = providers[0]?.clinicName && providers.every(item => item.clinicName === providers[0].clinicName) ? providers[0].clinicName : null;
   const StageHeading = providers.length ? "h2" : "h1";
   const headings = {
@@ -300,6 +304,15 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
                 <input type="hidden" name="startTime" value={time} />
                 <label htmlFor="patientName">Nama lengkap</label><input id="patientName" name="patientName" autoComplete="name" minLength={2} maxLength={100} value={details.name} onChange={e => setDetails({ ...details, name: e.target.value })} required />
                 <label htmlFor="patientPhone">Nomor WhatsApp</label><input id="patientPhone" name="patientPhone" type="tel" autoComplete="tel" minLength={10} maxLength={20} placeholder="08xxxxxxxxxx" value={details.phone} onChange={e => setDetails({ ...details, phone: e.target.value })} required />
+                {showReminder && <div className="pt-reminder-choice">
+                  <input type="hidden" name="expectedReminderOrganizationId" value={service.reminderOrganizationId ?? ""} />
+                  <input type="checkbox" id="patientReminder" name="whatsappReminderOptIn"
+                    checked={reminderSelection === reminderKey} aria-describedby="patient-reminder-help"
+                    onChange={event => setReminderSelection(event.target.checked ? reminderKey : "")} />
+                  <div><label htmlFor="patientReminder">Ingatkan saya lewat WhatsApp</label>
+                    <p id="patient-reminder-help">{service.reminderClinicName} akan mengirim pengingat ke nomor di atas 24 jam sebelum janji yang sudah dikonfirmasi.</p>
+                  </div>
+                </div>}
                 <label htmlFor="patientNotes">Catatan <small>(opsional)</small></label><textarea id="patientNotes" name="patientNotes" rows={3} maxLength={500} value={details.notes} onChange={e => setDetails({ ...details, notes: e.target.value })} />
                 {result.error && <p className="pt-notice-error" role="alert">{result.error}</p>}
                 <section className="pt-review-appointment" aria-label="Janji yang dipilih">

@@ -76,3 +76,48 @@ test("suggestions exclude external busy time, holidays and service buffers; stal
   await prisma.serviceType.update({ where: { id: serviceTypeId }, data: { isActive: false } });
   assert.deepEqual((await getNearestSlotsAction(serviceTypeId)).suggestions, []);
 });
+
+test("checkout only binds reminder consent to the clinic displayed when the patient chose it", async t => {
+  assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a migrated, disposable PostgreSQL database");
+  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  const { prisma } = await import("../src/lib/prisma");
+  const { getActiveServices } = await import("../src/actions/slots");
+  const { createBookingAction } = await import("../src/actions/booking");
+  const pilot = { multiwaUrl: "http://127.0.0.1:1", multiwaApiKey: "fixture", multiwaSessionId: "fixture", whatsappRemindersEnabled: true };
+  const date = format(addDays(new Date(), 4), "yyyy-MM-dd");
+  const from = await prisma.organization.create({ data: { ...pilot, name: "First practice", slug: randomUUID(), members: { create: {
+    name: "Practitioner", email: randomUUID() + "@example.invalid", hashedPassword: "unused",
+    serviceTypes: { create: { name: "Consultation", duration: 30 } },
+    dateOverrides: { create: { date: new Date(date), isBlocked: false, startTime: "09:00", endTime: "11:00" } },
+  } } }, include: { members: true } });
+  const to = await prisma.organization.create({ data: { ...pilot, name: "Second practice", slug: randomUUID() } });
+  const provider = from.members[0];
+  t.after(async () => {
+    try {
+      await prisma.user.delete({ where: { id: provider.id } });
+      await prisma.organization.deleteMany({ where: { id: { in: [from.id, to.id] } } });
+    } finally { await prisma.$disconnect(); }
+  });
+  const [offer] = await getActiveServices(provider.id);
+  assert.equal(offer.reminderOrganizationId, from.id);
+  await prisma.user.update({ where: { id: provider.id }, data: { organizationId: to.id } });
+  const form = new FormData();
+  Object.entries({ serviceTypeId: offer.id, patientName: "Fixture", patientPhone: "081234567890", date, startTime: "09:00",
+    whatsappReminderOptIn: "on", expectedReminderOrganizationId: offer.reminderOrganizationId }).forEach(([key, value]) => form.set(key, value));
+  const submit = () => createBookingAction({ success: false, error: null, bookingId: null, summary: null }, form);
+  const stale = await submit();
+  assert.ok(stale.bookingId, stale.error ?? undefined);
+  assert.equal(stale.summary?.reminderPreference, "unavailable");
+  const consent = { whatsappReminderOrganizationId: true, whatsappReminderOptIn: true };
+  assert.deepEqual(await prisma.booking.findUniqueOrThrow({ where: { id: stale.bookingId }, select: consent }),
+    { whatsappReminderOrganizationId: null, whatsappReminderOptIn: false });
+  const [current] = await getActiveServices(provider.id);
+  assert.equal(current.reminderOrganizationId, to.id);
+  form.set("expectedReminderOrganizationId", current.reminderOrganizationId);
+  form.set("startTime", "10:00");
+  const fresh = await submit();
+  assert.ok(fresh.bookingId, fresh.error ?? undefined);
+  assert.equal(fresh.summary?.reminderPreference, "requested");
+  assert.deepEqual(await prisma.booking.findUniqueOrThrow({ where: { id: fresh.bookingId }, select: consent }),
+    { whatsappReminderOrganizationId: to.id, whatsappReminderOptIn: true });
+});

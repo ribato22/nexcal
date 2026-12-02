@@ -1,5 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { normalizeReminderPhone } from "../src/lib/reminder-phone";
+
+test("reminders preserve explicit country codes and reject ambiguous destinations", () => {
+  for (const value of ["0812-3456-7890", "81234567890", "6281234567890", "+62 81234567890"]) {
+    assert.equal(normalizeReminderPhone(value), "6281234567890");
+  }
+  assert.equal(normalizeReminderPhone("+44 7700 900123"), "447700900123");
+  for (const value of ["447700900123", "+08-123456789", "081++2345678", "080", "0800 ext 12345"]) {
+    assert.equal(normalizeReminderPhone(value), null);
+  }
+});
 
 test("lifecycle messages use the latest schedule and distinguish an unknown delivery from a rejection", async t => {
   process.env.MULTIWA_API_URL = "https://gateway.example.invalid/";

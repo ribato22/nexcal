@@ -115,6 +115,7 @@ function LegacyValueReview({ name, label, checked, disabled, onChange }: {
 // ============================================================
 
 interface MultiwaData {
+  whatsappRemindersEnabled: boolean;
   multiwaUrl: string | null;
   needsMultiwaUrlReview: boolean;
   hasMultiwaApiKey: boolean;
@@ -125,6 +126,7 @@ export function MultiwaSettingsForm({ data }: { data: MultiwaData }) {
   const [url, setUrl] = useState(data.multiwaUrl ?? "");
   const [clearLegacyUrl, setClearLegacyUrl] = useState(false);
   const [sessionId, setSessionId] = useState(data.multiwaSessionId ?? "");
+  const [reminders, setReminders] = useState(data.whatsappRemindersEnabled);
   const [apiKey, setApiKey] = useState(emptySecret);
   const [state, formAction, isPending] = useActionState(async (previous: Parameters<typeof saveMultiwaSettings>[0], form: FormData) => {
     const result = await saveMultiwaSettings(previous, form);
@@ -136,6 +138,7 @@ export function MultiwaSettingsForm({ data }: { data: MultiwaData }) {
   }, { error: null, success: false });
   const unresolvedUrl = data.needsMultiwaUrlReview && !url.trim() && !clearLegacyUrl;
   const changingUrl = url.trim() !== (data.multiwaUrl ?? "") || clearLegacyUrl;
+  const readyForReminders = Boolean(url.trim() && sessionId.trim() && !apiKey.remove && (apiKey.value.trim() || data.hasMultiwaApiKey));
   const apiKeyError = data.hasMultiwaApiKey && changingUrl && !apiKey.value.trim() && !apiKey.remove
     ? "Untuk mengubah URL tujuan, masukkan API Key untuk tujuan baru atau hapus kunci tersimpan."
     : null;
@@ -179,6 +182,16 @@ export function MultiwaSettingsForm({ data }: { data: MultiwaData }) {
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
           />
         </div>
+        <label className="flex min-h-11 items-start gap-3 border-t border-[var(--nc-line)] pt-3">
+          <input type="checkbox" checked={readyForReminders && reminders} disabled={isPending || !readyForReminders}
+            aria-describedby="whatsapp-reminder-help" className="mt-1 size-5 accent-[var(--nc-accent)]"
+            onChange={event => setReminders(event.target.checked)} />
+          <span>Pengingat WhatsApp 24 jam sebelum janji</span>
+        </label>
+        <p id="whatsapp-reminder-help" className="text-sm text-[var(--nc-muted)]">{readyForReminders
+          ? "Pasien bisa memilih pengingat untuk janji yang sudah dikonfirmasi. Jika dinonaktifkan, pengingat yang masih terjadwal dibatalkan."
+          : "Lengkapi URL, API Key, dan Session ID klinik untuk menawarkan pengingat kepada pasien."}</p>
+        <input type="hidden" name="whatsappRemindersEnabled" value={String(readyForReminders && reminders)} />
         <button type="submit" disabled={isPending || unresolvedUrl || Boolean(apiKeyError)}
           className="ops-primary w-full"
         >
