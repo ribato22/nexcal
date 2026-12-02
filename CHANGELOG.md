@@ -1,5 +1,12 @@
 # NexCal changelog
 
+## 2.8.0
+
+- The booking flow keeps the progress indicator anchored and supports keyboard date selection and reduced motion. The staff workspace includes a mobile navigation drawer and a breakdown of Midtrans and cashier receipts.
+- Staff can preview the online charge and the remaining cashier balance while editing a service. The preview follows the clinic payment configuration and the same whole-rupiah calculation as patient booking.
+- In the daily receipt report, staff can download a CSV across all pages with one row per receipt, a timestamp with its UTC offset and a numeric gross amount in IDR. Each download checks the current staff role and clinic membership.
+- The Linux amd64 image uses the existing 2.7.0 database schema. See the [upgrade guide](docs/upgrades.md) to switch versions and verify the receipt totals.
+
 ## 2.7.0
 
 - Patients can choose from the three nearest available slots. Before confirmation, the patient sees the amount due now and the remaining cashier balance. If the clinic changes the quoted price, the patient can review the new amount before booking.
