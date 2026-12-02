@@ -7,6 +7,7 @@ import { PaymentDetails, formatRupiah } from "@/components/booking/payment-detai
 import { format } from "date-fns";
 import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
 import { id as idLocale } from "date-fns/locale";
+import { OperationsDialog } from "./operations-dialog";
 
 // ============================================================
 // Status Badge
@@ -44,6 +45,60 @@ function StatusBadge({ status }: { status: string }) {
       {info.label}
     </span>
   );
+}
+
+function reminderTimestamp(value: Date, timeZone: string) {
+  return new Intl.DateTimeFormat("id-ID", {
+    day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone,
+  }).format(value) + " " + timeZone;
+}
+
+function WhatsAppReminder({ booking, timeZone }: { booking: BookingWithService; timeZone: string }) {
+  const reminder = booking.whatsappReminder;
+  if (reminder?.status === "SENT" && (!reminder.lastSentFor || +reminder.lastSentFor === +booking.startTime)) {
+    return <><strong>Terkirim</strong><p>Diterima MultiWA{reminder.sentAt ? ` · ${reminderTimestamp(reminder.sentAt, timeZone)}` : ""}</p></>;
+  }
+  if (reminder?.status === "FAILED" && reminder.failureReason === "delivery_unknown") {
+    return <><strong>Pengiriman belum terverifikasi</strong><p>Periksa riwayat MultiWA sebelum menghubungi pasien.</p></>;
+  }
+  if (reminder?.status === "SENDING") return <strong>Sedang dikirim</strong>;
+  if (reminder?.status === "CANCELLED") return <strong>Dibatalkan</strong>;
+  if (!booking.whatsappReminderOptIn) return <strong>Tidak diaktifkan pasien</strong>;
+  if (reminder?.status === "SCHEDULED") return <><strong>Terjadwal</strong><p>{reminderTimestamp(reminder.scheduledFor, timeZone)}</p></>;
+  if (reminder?.status === "FAILED") return <><strong>Gagal dikirim</strong><p>{
+    reminder.failureReason === "invalid_phone" ? "Nomor WhatsApp pasien tidak valid." : "Periksa koneksi MultiWA di Pengaturan."
+  }</p></>;
+  if (reminder?.status === "SKIPPED") return <><strong>Tidak dikirim</strong><p>{
+    reminder.failureReason === "too_late" ? "Waktu konfirmasi sudah melewati jadwal pengingat." :
+    reminder.failureReason === "not_configured" ? "Pengingat WhatsApp klinik tidak aktif." :
+    "Waktu pengiriman sudah lewat."
+  }</p></>;
+  return <strong>{booking.status === "PENDING" ? "Menunggu konfirmasi" : "Tidak terjadwal"}</strong>;
+}
+
+function BookingDetail({ booking, timeZone, onClose }: { booking: BookingWithService; timeZone: string; onClose: () => void }) {
+  const visitDay = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone });
+  const reminder = booking.whatsappReminder;
+  return <OperationsDialog label="Detail reservasi" onClose={onClose}>
+    <div className="ops-visit">
+      <header>
+        <div><h2>{booking.patientName}</h2><p>{booking.serviceType.name}{booking.user?.name && ` · ${booking.user.name}`}</p></div>
+        <button type="button" className="ops-detail-close" aria-label="Tutup detail reservasi" onClick={onClose}>
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="m5 5 10 10M15 5 5 15" /></svg>
+        </button>
+      </header>
+      <section className="ops-visit-date">
+        <h3>Jadwal kunjungan</h3><strong>{visitDay.format(booking.startTime)}</strong>
+        <p>{formatBookingTime(booking.startTime, timeZone)} – {formatBookingTime(booking.endTime, timeZone)} {timeZone}</p>
+        <StatusBadge status={booking.status} />
+      </section>
+      <section><h3>Pembayaran</h3><PaymentDetails booking={booking} /></section>
+      <section><h3>Pengingat WhatsApp</h3><WhatsAppReminder booking={booking} timeZone={timeZone} />
+        {reminder?.lastSentAt && reminder.lastSentFor && +reminder.lastSentFor !== +booking.startTime &&
+          <p className="ops-reminder-history">Pengingat sudah terkirim untuk jadwal sebelumnya ({reminderTimestamp(reminder.lastSentFor, timeZone)}).</p>}
+      </section>
+    </div>
+  </OperationsDialog>;
 }
 
 const integrationMessages: Record<string, string> = {
@@ -370,7 +425,10 @@ export function BookingFilters({
 
 export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings: BookingWithService[]; isOwner?: boolean; timeZone: string }) {
   const router = useRouter();
-  const waiting = bookings.some(b => b.lifecycleJobs.some(j => j.state === "pending"));
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected = bookings.find(b => b.id === selectedId);
+  const waiting = bookings.some(b => b.lifecycleJobs.some(j => j.state === "pending"))
+    || selected?.whatsappReminder?.status === "SENDING" || selected?.whatsappReminder?.status === "SCHEDULED";
   useEffect(() => {
     if (!waiting) return;
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") router.refresh(); }, 15000);
@@ -404,7 +462,8 @@ export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings
           {bookings.map(b => (
             <tr key={b.id}>
               <td>
-                <strong>{b.patientName}</strong><p>{b.patientPhone}</p>
+                <button className="ops-detail-trigger" aria-label={`Detail reservasi ${b.patientName}`} aria-haspopup="dialog"
+                  onClick={() => setSelectedId(b.id)}>{b.patientName}</button><p>{b.patientPhone}</p>
                 <span className="ops-service-mark"><i aria-hidden="true" style={{backgroundColor: b.serviceType.color || "var(--nc-accent)"}} />{b.serviceType.name}</span>
               </td>
               <td>
@@ -426,9 +485,9 @@ export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings
           <div key={b.id} className="p-4">
             <div className="flex items-start justify-between">
               <div>
-                <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                <button type="button" className="ops-detail-trigger" aria-label={`Detail reservasi ${b.patientName}`} aria-haspopup="dialog" onClick={() => setSelectedId(b.id)}>
                   {b.patientName}
-                </p>
+                </button>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{b.patientPhone}</p>
               </div>
               <div className="flex items-center gap-2">
@@ -464,6 +523,7 @@ export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings
           </div>
         ))}
       </div>
+      {selected && <BookingDetail booking={selected} timeZone={timeZone} onClose={() => setSelectedId(null)} />}
     </div>
   );
 }

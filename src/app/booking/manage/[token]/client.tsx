@@ -1,8 +1,29 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { cancelBookingByPatient, getRescheduleTimes, rescheduleBookingByPatient } from "@/actions/booking-manage";
+import { cancelBookingByPatient, disablePatientReminder, getRescheduleTimes, rescheduleBookingByPatient } from "@/actions/booking-manage";
+
+export function PatientReminderControl({ token, optedIn }: { token: string; optedIn: boolean }) {
+  const [pending, start] = useTransition();
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState("");
+  const feedback = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (saved) feedback.current?.focus(); }, [saved]);
+  if (saved) return <p ref={feedback} tabIndex={-1} className="pt-note" role="status">Pengingat WhatsApp untuk reservasi ini sudah dimatikan.</p>;
+  if (!optedIn) return null;
+  return <section className="pt-reminder-management" aria-label="Pengingat WhatsApp">
+    <h3>Pengingat WhatsApp</h3><p className="pt-help">Anda memilih pengingat 24 jam sebelum janji yang sudah dikonfirmasi.</p>
+    <button type="button" className="pt-text-button" disabled={pending} onClick={() => start(async () => {
+      setError("");
+      try {
+        if (await disablePatientReminder(token)) { setSaved(true); return; }
+      } catch { /* Keep the existing preference visible so the patient can retry. */ }
+      setError("Pengingat belum dapat dimatikan. Silakan coba lagi.");
+    })}>{pending ? "Memproses…" : "Matikan pengingat"}</button>
+    {error && <p role="alert" className="pt-notice-error">{error}</p>}
+  </section>;
+}
 
 interface Props {
   token: string;

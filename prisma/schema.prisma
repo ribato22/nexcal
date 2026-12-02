@@ -24,6 +24,7 @@ model Organization {
   multiwaUrl       String?  @map("multiwa_url")
   multiwaApiKey    String?  @map("multiwa_api_key")
   multiwaSessionId String?  @map("multiwa_session_id")
+  whatsappRemindersEnabled Boolean @default(false) @map("whatsapp_reminders_enabled")
 
   // Integration: Google Calendar OAuth
   gcalClientId     String?  @map("gcal_client_id")
@@ -171,6 +172,9 @@ model Booking {
   patientName     String        @map("patient_name")
   patientPhone    String        @map("patient_phone")
   patientNotes    String?       @map("patient_notes")
+  whatsappReminderOptIn Boolean @default(false) @map("whatsapp_reminder_opt_in")
+  whatsappReminderOrganizationId String? @map("whatsapp_reminder_organization_id")
+  whatsappReminder BookingReminder?
 
   // Payment (Gateway-Agnostic)
   paymentStatus   PaymentStatus @default(UNPAID) @map("payment_status")
@@ -205,6 +209,7 @@ model Booking {
   // The SQL migration excludes overlapping PENDING and CONFIRMED bookings per provider.
   @@index([userId, date, status])
   @@index([userId, startTime])
+  @@index([whatsappReminderOrganizationId])
   @@map("bookings")
 }
 
@@ -214,6 +219,33 @@ enum BookingStatus {
   CANCELLED
   COMPLETED
   NO_SHOW
+}
+
+enum ReminderStatus {
+  SCHEDULED
+  SENDING
+  SENT
+  FAILED
+  CANCELLED
+  SKIPPED
+}
+
+model BookingReminder {
+  bookingId String @id @map("booking_id")
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  status ReminderStatus
+  scheduledFor DateTime @map("scheduled_for") @db.Timestamptz(3)
+  nextAttemptAt DateTime @map("next_attempt_at") @db.Timestamptz(3)
+  attempts Int @default(0)
+  claimId String? @map("claim_id") @db.Uuid
+  claimedAt DateTime? @map("claimed_at") @db.Timestamptz(3)
+  sentAt DateTime? @map("sent_at") @db.Timestamptz(3)
+  lastSentAt DateTime? @map("last_sent_at") @db.Timestamptz(3)
+  lastSentFor DateTime? @map("last_sent_for") @db.Timestamptz(3)
+  failureReason String? @map("failure_reason")
+
+  @@index([status, nextAttemptAt])
+  @@map("booking_reminders")
 }
 
 enum PaymentStatus {

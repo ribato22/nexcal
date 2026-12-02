@@ -1,6 +1,7 @@
 import { format } from "date-fns";
 import { id } from "date-fns/locale";
 import { prisma } from "@/lib/prisma";
+import { normalizeReminderPhone } from "./reminder-phone";
 
 // ============================================================
 // Config — DB first, env fallback
@@ -40,6 +41,7 @@ async function getConfig(organizationId?: string | null): Promise<WhatsAppConfig
 }
 
 export class WhatsAppDeliveryUncertainError extends Error {}
+export class WhatsAppRateLimitError extends Error {}
 
 async function sendWhatsApp(phone: string, message: string, config: WhatsAppConfig): Promise<void> {
   if (!config.apiUrl || !config.apiKey || !config.sessionId) return;
@@ -55,7 +57,7 @@ async function sendWhatsApp(phone: string, message: string, config: WhatsAppConf
         "X-API-Key": config.apiKey,
       },
       body: JSON.stringify({
-        to: normalizePhone(phone),
+        to: phone,
         text: message,
       }),
       signal: AbortSignal.timeout(10_000),
@@ -67,7 +69,33 @@ async function sendWhatsApp(phone: string, message: string, config: WhatsAppConf
   if (response.status === 408 || response.status >= 500) {
     throw new WhatsAppDeliveryUncertainError(`MultiWA delivery could not be verified (HTTP ${response.status}).`);
   }
+  if (response.status === 429) throw new WhatsAppRateLimitError("MultiWA returned HTTP 429.");
   if (!response.ok) throw new Error(`MultiWA returned HTTP ${response.status}.`);
+}
+
+export const reminderConfigFields = {
+  whatsappRemindersEnabled: true, multiwaUrl: true, multiwaApiKey: true, multiwaSessionId: true,
+} as const;
+
+export function clinicReminderConfig(org: {
+  whatsappRemindersEnabled: boolean; multiwaUrl: string | null; multiwaApiKey: string | null; multiwaSessionId: string | null;
+} | null): WhatsAppConfig | null {
+  if (!org?.whatsappRemindersEnabled || !org.multiwaUrl?.trim() || !org.multiwaApiKey?.trim() || !org.multiwaSessionId?.trim()) return null;
+  return { apiUrl: org.multiwaUrl, apiKey: org.multiwaApiKey, sessionId: org.multiwaSessionId };
+}
+
+export async function isWhatsAppReminderEnabled(organizationId?: string | null) {
+  if (!organizationId) return false;
+  const organization = await prisma.organization.findUnique({ where: { id: organizationId }, select: reminderConfigFields });
+  return Boolean(clinicReminderConfig(organization));
+}
+
+export async function sendBookingReminder(phone: string, start: Date, clinic: string, config: WhatsAppConfig) {
+  const when = new Intl.DateTimeFormat("id-ID", {
+    weekday: "long", day: "numeric", month: "long", year: "numeric",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short",
+  }).format(start);
+  await sendWhatsApp(phone, `Pengingat janji Anda di ${clinic}: ${when}.\nJika jadwal berubah, hubungi klinik.`, config);
 }
 
 // ============================================================
@@ -188,5 +216,5 @@ export async function sendLifecycleWhatsApp(
     rescheduled: buildRescheduledMessage, cancelled: buildBookingCancelledMessage,
   };
   const config = await getConfig(info.organizationId);
-  await sendWhatsApp(info.patientPhone, messages[kind](info, reason), config);
+  await sendWhatsApp(normalizeReminderPhone(info.patientPhone) ?? normalizePhone(info.patientPhone), messages[kind](info, reason), config);
 }

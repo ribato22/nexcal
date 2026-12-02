@@ -64,6 +64,15 @@ test("owners can maintain organization credentials without reading stored secret
     }
     assert.equal(saved.multiwaSessionId, "desk");
   });
+  await t.test("reminders require explicit clinic opt-in and a complete MultiWA configuration", async () => {
+    assert.equal((await getOrgSettings())?.whatsappRemindersEnabled, false);
+    assert.equal((await saveMultiwaSettings(state, form({ ...wa, multiwaSessionId: "", whatsappRemindersEnabled: "true" }))).success, false);
+    assert.equal((await saveMultiwaSettings(state, form({ ...wa, whatsappRemindersEnabled: "true" }))).success, true);
+    assert.equal((await saveMultiwaSettings(state, form(wa))).success, true);
+    assert.equal((await getOrgSettings())?.whatsappRemindersEnabled, true);
+    assert.equal((await saveMultiwaSettings(state, form({ ...wa, whatsappRemindersEnabled: "false" }))).success, true);
+    assert.equal((await getOrgSettings())?.whatsappRemindersEnabled, false);
+  });
   await t.test("changing the destination, OAuth client or merchant mode cannot silently carry an old key", async () => {
     assert.equal((await saveMultiwaSettings(state, form({ ...wa, multiwaUrl: "https://new.example.invalid" }))).success, false);
     assert.equal((await saveGcalSettings(state, form({ gcalClientId: "another-public-client" }))).success, false);

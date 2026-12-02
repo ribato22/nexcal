@@ -9,6 +9,9 @@ import { lockProviderSchedule, readProviderSlots } from "@/lib/provider-slots";
 import { parse, startOfDay, addMinutes } from "date-fns";
 import { queueBookingReceived } from "@/lib/booking-lifecycle-queue";
 import { getPaymentProvider, isPaymentEnabled, calculatePaymentAmount } from "@/lib/payment/core";
+import { isWhatsAppReminderEnabled } from "@/lib/whatsapp";
+import { reminderScheduledFor } from "@/lib/booking-reminder-time";
+import { normalizeReminderPhone } from "@/lib/reminder-phone";
 
 
 // ============================================================
@@ -52,6 +55,7 @@ export interface BookingResult {
     totalPrice?: number;
     paymentAmount?: number;
     paymentDueAt?: string;
+    reminderPreference?: "requested" | "unavailable";
     manageUrl?: string;  // URL portal pasien (self-service)
   } | null;
 }
@@ -118,6 +122,13 @@ export async function createBookingAction(
       // Hitung harga & DP
       const isPaid = service.price > 0;
       const online = isPaid && await isPaymentEnabled(owner?.organizationId);
+      const reminderRequested = formData.get("whatsappReminderOptIn") === "on";
+      const offeredOrganization = formData.get("expectedReminderOrganizationId");
+      const reminderOrganizationId = reminderRequested && owner?.organizationId === offeredOrganization &&
+        await isWhatsAppReminderEnabled(owner?.organizationId) ? owner.organizationId : null;
+      if (reminderOrganizationId && !normalizeReminderPhone(patientPhone)) {
+        return { ...empty, error: "Untuk pengingat WhatsApp, gunakan nomor seluler Indonesia atau nomor internasional dengan awalan +." };
+      }
       const holdMinutes = owner?.organization?.paymentHoldMinutes ?? 30;
       const paymentAmount = isPaid
         ? calculatePaymentAmount(service.price, service.dpPercentage)
@@ -131,6 +142,10 @@ export async function createBookingAction(
       }
 
       const booking = await prisma.$transaction(async tx => {
+        // Match the reminder worker's lock order when a clinic disables delivery during checkout.
+        if (reminderOrganizationId) {
+          await tx.$queryRaw`SELECT id FROM organizations WHERE id = ${reminderOrganizationId} FOR SHARE`;
+        }
         // An admin can retire the service while the calendar is being checked.
         // Hold a shared lock only through the insert, before contacting the payment gateway.
         await lockProviderSchedule(tx, service.userId);
@@ -153,6 +168,8 @@ export async function createBookingAction(
             patientName,
             patientPhone,
             patientNotes: patientNotes || null,
+            whatsappReminderOptIn: !!reminderOrganizationId && reminderScheduledFor(slotStart) >= new Date(),
+            whatsappReminderOrganizationId: reminderOrganizationId,
             status: "PENDING",
             paymentStatus: isPaid ? "UNPAID" : "PAID",
             totalPrice: service.price,
@@ -214,6 +231,7 @@ export async function createBookingAction(
           totalPrice: isPaid ? service.price : undefined,
           paymentAmount: online ? paymentAmount : 0,
           paymentDueAt: booking.paymentDueAt?.toISOString(),
+          reminderPreference: reminderRequested ? (booking.whatsappReminderOptIn ? "requested" : "unavailable") : undefined,
           manageUrl,
         },
       };

@@ -9,5 +9,9 @@ export async function register() {
     startDepositExpiryWorker();
     const { startBookingLifecycleWorker } = await import("./lib/booking-lifecycle-worker");
     startBookingLifecycleWorker();
+    if (process.env.NEXCAL_REMINDER_DELIVERY_DISABLED !== "true") {
+      const { startBookingReminderWorker } = await import("./lib/booking-reminders");
+      startBookingReminderWorker();
+    }
   }
 }
