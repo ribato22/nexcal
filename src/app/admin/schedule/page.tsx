@@ -24,7 +24,7 @@ export default async function SchedulePage() {
         <section className="ops-sheet ops-padded">
           <div className="ops-section-title"><h2>Jam kerja mingguan</h2>
             <p>Tambahkan sesi terpisah untuk jadwal pagi dan sore.</p></div>
-          <ScheduleEditor key={JSON.stringify(initialSessions)} initialSessions={initialSessions} />
+          <ScheduleEditor initialSessions={initialSessions} />
         </section>
         <section className="ops-sheet ops-padded">
           <div className="ops-section-title"><h2>Pengecualian tanggal</h2>

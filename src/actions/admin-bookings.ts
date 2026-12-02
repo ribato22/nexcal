@@ -7,7 +7,7 @@ import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { startOfWeek, endOfWeek } from "date-fns";
-import { getDataScope } from "@/lib/rbac";
+import { getDashboardScope, getDataScope } from "@/lib/rbac";
 import { PaymentActionError, recordCashBalance, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
 // ============================================================
@@ -257,18 +257,17 @@ export interface DashboardStats {
   pendingCount: number;
   todayCount: number;
   completedThisWeek: number;
-  activeServices: number;
 }
 
 export async function getDashboardStats(): Promise<DashboardStats> {
-  const scope = await getDataScope();
+  const scope = await getDashboardScope();
   if (!scope) throw new Error("Unauthorized");
 
   const now = new Date();
   const weekStart = startOfWeek(now, { weekStartsOn: 1 });
   const weekEnd = endOfWeek(now, { weekStartsOn: 1 });
 
-  const [pendingCount, todayCount, completedThisWeek, activeServices] =
+  const [pendingCount, todayCount, completedThisWeek] =
     await Promise.all([
       // Reservasi PENDING — scope by role
       prisma.booking.count({
@@ -290,13 +289,9 @@ export async function getDashboardStats(): Promise<DashboardStats> {
           updatedAt: { gte: weekStart, lte: weekEnd },
         },
       }),
-      // Layanan aktif
-      prisma.serviceType.count({
-        where: { ...scope.userFilter, isActive: true },
-      }),
     ]);
 
-  return { pendingCount, todayCount, completedThisWeek, activeServices };
+  return { pendingCount, todayCount, completedThisWeek };
 }
 
 // ============================================================
@@ -304,7 +299,7 @@ export async function getDashboardStats(): Promise<DashboardStats> {
 // ============================================================
 
 export async function getTodayBookings(): Promise<BookingWithService[]> {
-  const scope = await getDataScope();
+  const scope = await getDashboardScope();
   if (!scope) throw new Error("Unauthorized");
 
   const now = new Date();

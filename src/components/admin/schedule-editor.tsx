@@ -16,11 +16,34 @@ export function ScheduleEditor({
 }: {
   initialSessions: Session[];
 }) {
-  const [sessions, setSessions] = useState<Session[]>(initialSessions);
   const [state, formAction, isPending] = useActionState(saveScheduleAction, {
     error: null,
     success: false,
   });
+
+  return (
+    <div>
+      {state.success && (
+        <div role="status" className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-800 dark:bg-green-950/30 dark:text-green-400">
+          Jadwal berhasil disimpan!
+        </div>
+      )}
+      {state.error && (
+        <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-400">
+          {state.error}
+        </div>
+      )}
+      <ScheduleForm key={JSON.stringify(initialSessions)} initialSessions={initialSessions} formAction={formAction} isPending={isPending} />
+    </div>
+  );
+}
+
+function ScheduleForm({ initialSessions, formAction, isPending }: {
+  initialSessions: Session[];
+  formAction: (data: FormData) => void;
+  isPending: boolean;
+}) {
+  const [sessions, setSessions] = useState<Session[]>(initialSessions);
 
   function addSession(dayOfWeek: number) {
     setSessions((prev) => [
@@ -61,19 +84,6 @@ export function ScheduleEditor({
   }
 
   return (
-    <div>
-      {/* Success/Error */}
-      {state.success && (
-        <div role="status" className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-800 dark:bg-green-950/30 dark:text-green-400">
-          Jadwal berhasil disimpan!
-        </div>
-      )}
-      {state.error && (
-        <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-400">
-          {state.error}
-        </div>
-      )}
-
       <form
         action={(formData) => {
           formData.set("sessions", JSON.stringify({ sessions }));
@@ -183,6 +193,5 @@ export function ScheduleEditor({
           {isPending ? "Menyimpan..." : "Simpan Jadwal"}
         </button>
       </form>
-    </div>
   );
 }
