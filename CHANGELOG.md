@@ -1,5 +1,13 @@
 # NexCal changelog
 
+## 2.9.0
+
+- Owners of new clinics can follow **Siap menerima reservasi** to publish a service, set practitioner hours and try an available slot as a patient. The guide closes after the first booking.
+- Owners can enable 24-hour WhatsApp reminders through MultiWA. Each patient opts in when booking and can withdraw through the private appointment link. Staff can check reminder status in the reservation detail.
+- Cashiers can record a full or partial refund against its original receipt after returning funds. Daily reports show gross receipts, refunds by the date the clinic returned the money, and the amount retained before fees. A refund keeps the original receipt and the cashier’s name.
+- A self-hosting operator can verify and restore a backup in a temporary PostgreSQL container with one command, then compare the booking count and dated gross receipts. [Recovery drill](docs/backup-and-restore.md)
+- Upgrading from 2.8.0 applies migrations for booking reminders and refunds. Existing bookings keep their receipt records. Back up the database before upgrading and verify the booking and receipt IDs after startup. [Upgrade and rollback guide](docs/upgrades.md)
+
 ## 2.8.0
 
 - The booking flow keeps the progress indicator anchored and supports keyboard date selection and reduced motion. The staff workspace includes a mobile navigation drawer and a breakdown of Midtrans and cashier receipts.
