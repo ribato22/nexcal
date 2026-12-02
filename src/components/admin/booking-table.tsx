@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
 import { PaymentDetails, formatRupiah } from "@/components/booking/payment-details";
 import { format } from "date-fns";
@@ -213,7 +214,7 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
     );
   }
 
-  if (actions.length === 0) return null;
+  if (actions.length === 0 && amountReceived <= 0) return null;
 
   return (
     <div className="relative" onKeyDown={event => { if (event.key === "Escape" && open) { setOpen(false); event.currentTarget.querySelector<HTMLButtonElement>("button[aria-expanded]")?.focus(); } }}>
@@ -293,6 +294,10 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
             )}
             {!showCancel ? (
               <div className="py-1">
+                {amountReceived > 0 && <Link href={`/admin/reports?booking=${encodeURIComponent(bookingId)}`}
+                  className="block px-4 py-2.5 text-sm font-medium text-[var(--nc-accent)]">
+                  Penerimaan dan pengembalian
+                </Link>}
                 {actions.map((action) => (
                   <button
                     key={action.status}

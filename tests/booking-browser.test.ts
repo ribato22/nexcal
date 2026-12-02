@@ -64,6 +64,7 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
   const practitioner = org.members[0];
   t.after(async () => {
     try {
+      await prisma.paymentRefund.deleteMany({ where: { receipt: { booking: { userId: practitioner.id } } } });
       await prisma.paymentReceipt.deleteMany({ where: { booking: { userId: practitioner.id } } });
       await prisma.user.delete({ where: { id: practitioner.id } });
       await prisma.organization.delete({ where: { id: org.id } });
@@ -338,6 +339,103 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
       assert.ok(rows.some(row => row.endsWith(',"Midtrans",175000')));
       assert.ok(rows.some(row => row.endsWith(',"Kasir",175000')));
       if (screenshotDir) await download.saveAs(join(screenshotDir, download.suggestedFilename()));
+
+      // Yesterday's cashier payment is refundable from today's booking lookup.
+      const yesterday = addDays(today, -1);
+      await prisma.paymentReceipt.updateMany({ where: { bookingId: paidBooking.id }, data: { receivedAt: yesterday } });
+      await page.goto(url + "/admin/bookings?search=Pasien+Uji");
+      await page.getByRole("button", { name: "Aksi reservasi Pasien Uji" }).click();
+      await page.getByRole("link", { name: "Penerimaan dan pengembalian" }).click();
+      await page.getByText("Catat pengembalian dana", { exact: true }).click();
+      const cashReceipt = await prisma.paymentReceipt.findFirstOrThrow({ where: { bookingId: paidBooking.id, source: "MANUAL" } });
+      await page.getByLabel("Penerimaan asal").selectOption(cashReceipt.id);
+      await page.getByLabel("Jumlah pengembalian").fill("175000");
+      await page.getByLabel("Alasan pengembalian").fill("Pembatalan simulasi");
+      await page.getByRole("button", { name: "Simpan pengembalian" }).click();
+      await page.waitForURL(current => current.searchParams.get("period") === period && current.hash === "#pengembalian");
+      const refundLedger = page.getByRole("region", { name: "Rincian pengembalian" });
+      await refundLedger.getByText("Pembatalan simulasi").waitFor();
+      const balance = page.getByRole("region", { name: "Saldo reservasi" });
+      assert.deepEqual(await displayedAmounts(balance), ["Rp350.000", "Rp175.000", "Rp175.000"]);
+      assert.equal(await prisma.paymentRefund.count({ where: { receiptId: cashReceipt.id } }), 1);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.goto(url + "/admin/reports?" + new URLSearchParams({ booking: paidBooking.id, period }), { waitUntil: "networkidle" });
+      await refundLedger.getByText("Pembatalan simulasi").waitFor();
+      await capture(page, screenshotDir, "refund-close-phone.png");
+      await page.setViewportSize({ width: 1440, height: 960 });
+      await capture(page, screenshotDir, "refund-close-desktop.png");
+      await page.goto(url + "/admin/reports?" + new URLSearchParams({ booking: paidBooking.id, period: format(yesterday, "yyyy-MM-dd") }), { waitUntil: "networkidle" });
+      const original = page.getByLabel("Ringkasan penerimaan");
+      assert.deepEqual(await displayedAmounts(original), ["Rp0", "Rp350.000"]);
+      await capture(page, screenshotDir, "refund-payment-day-desktop.png");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await capture(page, screenshotDir, "refund-payment-day-phone.png");
+
+      // Drop only the HTTP response after the server has committed a partial refund.
+      const midtransReceipt = await prisma.paymentReceipt.findFirstOrThrow({ where: { bookingId: paidBooking.id, source: "MIDTRANS" } });
+      const enterPartial = async () => {
+        await page.getByText("Catat pengembalian dana", { exact: true }).click();
+        await page.getByLabel("Jumlah pengembalian").fill("25000");
+        await page.getByLabel("Alasan pengembalian").fill("Koreksi simulasi");
+      };
+      await enterPartial();
+      let dropNextAction = true;
+      const lostResponse = Promise.withResolvers<void>();
+      await page.route("**/admin/reports*", async route => {
+        if (!dropNextAction || !route.request().headers()["next-action"]) return route.continue();
+        dropNextAction = false;
+        try {
+          const serverResult = await route.fetch();
+          assert.equal(serverResult.status(), 200);
+          await route.abort("failed");
+          lostResponse.resolve();
+        } catch (error) { lostResponse.reject(error); }
+      });
+      await page.getByRole("button", { name: "Simpan pengembalian" }).click();
+      await lostResponse.promise;
+      assert.equal(await prisma.paymentRefund.count({ where: { receiptId: midtransReceipt.id } }), 1);
+      const pendingValue = await page.evaluate(() => Object.entries(sessionStorage).find(([k]) => k.startsWith("nexcal:pending-refund:"))?.[1]);
+      assert.equal(JSON.parse(pendingValue!).amount, 25000);
+      assert.ok(!pendingValue!.includes("Koreksi simulasi"));
+      await page.reload();
+      await page.getByText("Pengembalian dana tercatat.", { exact: true }).waitFor();
+      await page.waitForFunction(() => !Object.keys(sessionStorage).some(k => k.startsWith("nexcal:pending-refund:")));
+      assert.equal(await prisma.paymentRefund.count({ where: { receiptId: midtransReceipt.id } }), 1);
+
+      // After acknowledgement, another deliberately submitted partial refund gets its own key.
+      await enterPartial();
+      await page.getByRole("button", { name: "Simpan pengembalian" }).click();
+      await page.waitForFunction(() => !Object.keys(sessionStorage).some(k => k.startsWith("nexcal:pending-refund:")));
+      await page.getByText("Pengembalian dana tercatat.", { exact: true }).waitFor();
+      assert.equal(await prisma.paymentRefund.count({ where: { receiptId: midtransReceipt.id } }), 2);
+
+      // A report kept open overnight uses the clinic's current clock when the form is opened.
+      const previousNight = addDays(startOfDay(today), -1);
+      await page.clock.setFixedTime(addMinutes(startOfDay(today), -2));
+      await page.goto(url + "/admin/reports?booking=" + paidBooking.id, { waitUntil: "networkidle" });
+      const nextMorning = addMinutes(startOfDay(today), 7);
+      await page.clock.setFixedTime(nextMorning);
+      await page.getByText("Catat pengembalian dana", { exact: true }).click();
+      const refundClock = page.getByLabel("Waktu pengembalian");
+      assert.equal(await refundClock.inputValue(), format(nextMorning, "yyyy-MM-dd'T'HH:mm"));
+      const manualTime = format(setHours(previousNight, 23), "yyyy-MM-dd'T'HH:mm");
+      await refundClock.fill(manualTime);
+      await page.getByText("Catat pengembalian dana", { exact: true }).click();
+      await page.getByText("Catat pengembalian dana", { exact: true }).click();
+      assert.equal(await refundClock.inputValue(), manualTime);
+
+      // An outstanding key for an already exhausted receipt must not silently switch sources.
+      const storageKey = "nexcal:pending-refund:" + practitioner.id + ":" + paidBooking.id;
+      await page.evaluate(({ key, value }) => sessionStorage.setItem(key, JSON.stringify(value)), {
+        key: storageKey, value: { requestId: randomUUID(), receiptId: cashReceipt.id, amount: 175000, refundedAt: manualTime },
+      });
+      await page.reload();
+      const dismiss = page.getByRole("button", { name: "Tutup draf" });
+      await dismiss.waitFor();
+      assert.equal(await page.getByText("Lanjutkan pencatatan", { exact: true }).count(), 0);
+      await dismiss.click();
+      await page.getByText("Catat pengembalian dana", { exact: true }).waitFor();
+      assert.equal(await prisma.paymentRefund.count({ where: { receiptId: cashReceipt.id } }), 1);
     } finally { await page.close(); }
   });
 });

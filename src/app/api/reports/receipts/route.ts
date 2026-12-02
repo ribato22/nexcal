@@ -16,24 +16,39 @@ export async function GET(request: Request) {
 
   const params = new URL(request.url).searchParams;
   const bookingId = params.get("booking") ?? "";
-  const { where, orderBy, period, daily } = receiptReportQuery(params.get("period") ?? "", bookingId, scope);
+  const { where, orderBy, refundWhere, refundOrderBy, period, daily } = receiptReportQuery(params.get("period") ?? "", bookingId, scope);
   if (!daily) return new Response("Pilih tanggal laporan yang valid (YYYY-MM-DD).", { status: 400, headers });
 
-  // A single statement gives every receipt in this day the same database snapshot.
-  const rows = await prisma.paymentReceipt.findMany({
-    where, orderBy,
-    select: {
-      id: true, bookingId: true, source: true, amount: true, receivedAt: true,
-      booking: { select: { serviceType: { select: { name: true } } } },
-    },
-  });
-  const records = ["ID penerimaan,ID reservasi,Waktu diterima,Layanan,Sumber,Nominal bruto (IDR)"];
-  for (const row of rows) {
-    if (!row.receivedAt) continue;
-    const fields = [row.id, row.bookingId, formatISO(row.receivedAt), row.booking.serviceType.name, receiptSourceLabel(row.source)];
-    records.push([...fields.map(csvText), row.amount].join(","));
+  const kind = params.get("kind") ?? "receipts";
+  if (kind !== "receipts" && kind !== "refunds") return new Response("Jenis laporan tidak dikenal.", { status: 400, headers });
+  const records: string[] = [];
+  if (kind === "refunds") {
+    const rows = await prisma.paymentRefund.findMany({
+      where: refundWhere, orderBy: refundOrderBy,
+      select: { id: true, refundedAt: true, amount: true,
+        receipt: { select: { id: true, bookingId: true, source: true,
+          booking: { select: { serviceType: { select: { name: true } } } } } } },
+    });
+    records.push("ID pengembalian,ID penerimaan asal,ID reservasi,Waktu pengembalian,Layanan,Sumber penerimaan,Nominal pengembalian (IDR)");
+    for (const row of rows) {
+      const { receipt } = row;
+      const fields = [row.id, receipt.id, receipt.bookingId, formatISO(row.refundedAt), receipt.booking.serviceType.name, receiptSourceLabel(receipt.source)];
+      records.push([...fields.map(csvText), row.amount].join(","));
+    }
+  } else {
+    const rows = await prisma.paymentReceipt.findMany({
+      where, orderBy,
+      select: { id: true, bookingId: true, source: true, amount: true, receivedAt: true,
+        booking: { select: { serviceType: { select: { name: true } } } } },
+    });
+    records.push("ID penerimaan,ID reservasi,Waktu diterima,Layanan,Sumber,Nominal bruto (IDR)");
+    for (const row of rows) {
+      if (!row.receivedAt) continue;
+      const fields = [row.id, row.bookingId, formatISO(row.receivedAt), row.booking.serviceType.name, receiptSourceLabel(row.source)];
+      records.push([...fields.map(csvText), row.amount].join(","));
+    }
   }
-  const filename = `nexcal-penerimaan-${period}${bookingId ? "-reservasi" : ""}.csv`;
+  const filename = `nexcal-${kind === "refunds" ? "pengembalian" : "penerimaan"}-${period}${bookingId ? "-reservasi" : ""}.csv`;
   return new Response(`\uFEFF${records.join("\r\n")}\r\n`, {
     headers: { ...headers, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${filename}"` },
   });

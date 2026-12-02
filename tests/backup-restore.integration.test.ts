@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmdirSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import Module, { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,7 +65,10 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
       totalPrice: 350000, dpAmount: 175000, paymentStatus: "PAID", paymentGateway: "MIDTRANS",
       receipts: { create: [
         { source: "MIDTRANS", amount: 175000, receivedAt: paidAt },
-        { source: "MANUAL", amount: 175000, receivedAt: new Date(+paidAt + 600000) },
+        { source: "MANUAL", amount: 175000, receivedAt: new Date(+paidAt + 600000), refunds: { create: {
+          id: randomUUID(), amount: 175000, refundedAt: new Date("2020-06-11T09:00:00Z"),
+          reason: "Pembatalan simulasi", recordedById: "owner", recordedByName: "owner",
+        } } },
       ] },
     } });
   } finally {
@@ -74,6 +77,42 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
 
   execFileSync("docker", ["exec", source.name, "pg_dump", "-Fc", "-U", source.role, "-d", source.role, "-f", "/tmp/clinic.dump"]);
   execFileSync("docker", ["cp", `${source.name}:/tmp/clinic.dump`, archive]);
+  await t.test("operator drill validates the snapshot, totals and expected counts", {
+    skip: process.platform === "win32" && Boolean(spawnSync("sh", ["-c", "exit 0"]).error),
+  }, () => {
+    const manifest = join(dir, "SHA256SUMS");
+    const metadata = join(dir, "backup-started-at.utc");
+    const digest = (contents: Buffer | string) => createHash("sha256").update(contents).digest("hex");
+    const archiveEntry = digest(readFileSync(archive)) + "  clinic.dump\n";
+    const startTime = "2020-06-12T10:15:00Z\n";
+    const run = (...args: string[]) => spawnSync("sh",
+      ["scripts/restore-drill.sh", dir.replaceAll("\\", "/"), ...args],
+      { encoding: "utf8", env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
+    try {
+      writeFileSync(metadata, startTime);
+      writeFileSync(manifest, archiveEntry + digest(startTime) + "  backup-started-at.utc\n");
+      const restored = run("1", "350000");
+      assert.equal(restored.status, 0, restored.stderr);
+      assert.match(restored.stdout, /2020-06-12T10:15:00Z/);
+      assert.match(restored.stdout, /Jumlah reservasi: 1\b/);
+      assert.match(restored.stdout, /Penerimaan bruto bertanggal \(IDR\): 350000\b/);
+
+      rmSync(metadata);
+      writeFileSync(manifest, archiveEntry);
+      const mismatched = run("1", "1");
+      assert.equal(mismatched.status, 1, mismatched.stderr);
+      assert.match(mismatched.stdout, /Waktu modifikasi clinic.dump/);
+      assert.match(mismatched.stderr, /berbeda dari pembanding/);
+
+      writeFileSync(manifest, "0".repeat(64) + "  clinic.dump\n");
+      const corrupted = run();
+      assert.equal(corrupted.status, 1, corrupted.stderr);
+      assert.match(corrupted.stderr, /Checksum clinic.dump tidak cocok/);
+    } finally {
+      rmSync(manifest, { force: true });
+      rmSync(metadata, { force: true });
+    }
+  });
   const target = await freshDatabase(t, "restored");
   execFileSync("docker", ["cp", archive, `${target.name}:/tmp/clinic.dump`]);
   execFileSync("docker", ["exec", target.name, "pg_restore", "--exit-on-error", "--single-transaction", "--no-owner",
@@ -110,11 +149,13 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
       if (id === "owner" || id === "provider") {
         assert.equal(report.total, 350000);
         assert.equal(report.count, 2);
+        assert.deepEqual([report.refundCount, report.refundTotal, report.net], [1, 175000, 175000]);
+        assert.equal(report.refundRows[0].reason, "Pembatalan simulasi");
         assert.deepEqual(report.rows.map(r => [r.source, r.amount, r.receivedAt?.getTime()]), [
           ["MANUAL", 175000, +paidAt + 600000], ["MIDTRANS", 175000, +paidAt],
         ]);
       } else {
-        assert.deepEqual([report.total, report.count, report.rows], [0, 0, []]);
+        assert.deepEqual([report.total, report.count, report.rows, report.refundCount, report.refundRows], [0, 0, [], 0, []]);
       }
     }
   } finally {

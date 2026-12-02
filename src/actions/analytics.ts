@@ -235,11 +235,16 @@ export async function getAnalytics(): Promise<AnalyticsDashboard> {
 }
 
 // Use the dashboard's calendar and receipt timestamps for both date filters and totals.
-export async function getReceiptReport(periodInput = "", bookingId = "", pageInput = 1) {
+function ledgerPage(count: number, requested: number) {
+  const pageCount = Math.max(1, Math.ceil(count / 25));
+  const page = Number.isSafeInteger(requested) ? Math.min(pageCount, Math.max(1, requested)) : 1;
+  return { page, pageCount, skip: (page - 1) * 25, take: 25 };
+}
+
+export async function getReceiptReport(periodInput = "", bookingId = "", pageInput = 1, refundPageInput = 1) {
   const scope = await getDataScope();
   if (!scope) throw new Error("Unauthorized");
-  const { where, orderBy, period, daily, start } = receiptReportQuery(periodInput, bookingId, scope);
-  const pageSize = 25;
+  const { where, orderBy, refundWhere, refundOrderBy, period, daily, start } = receiptReportQuery(periodInput, bookingId, scope);
   // A concurrent receipt must appear in both the totals and the ledger or in neither.
   return prisma.$transaction(async tx => {
     const groups = await tx.paymentReceipt.groupBy({
@@ -247,15 +252,42 @@ export async function getReceiptReport(periodInput = "", bookingId = "", pageInp
     });
     const count = groups.reduce((sum, group) => sum + group._count, 0);
     const total = groups.reduce((sum, group) => sum + (group._sum.amount ?? 0), 0);
-    const pageCount = Math.max(1, Math.ceil(count / pageSize));
-    const page = Number.isSafeInteger(pageInput) ? Math.min(pageCount, Math.max(1, pageInput)) : 1;
+    const { pageCount, page, skip, take } = ledgerPage(count, pageInput);
     const rows = await tx.paymentReceipt.findMany({
       where, orderBy,
-      skip: (page - 1) * pageSize, take: pageSize,
+      skip, take,
       select: { id: true, amount: true, source: true, receivedAt: true, bookingId: true,
         booking: { select: { patientName: true, serviceType: { select: { name: true } } } } },
     });
     const sources = groups.map(g => ({ source: g.source, amount: g._sum.amount ?? 0, count: g._count }));
-    return { period, daily, start, rows, count, total, sources, page, pageCount };
+    const refunds = await tx.paymentRefund.aggregate({ where: refundWhere, _sum: { amount: true }, _count: true });
+    const refundTotal = refunds._sum.amount ?? 0;
+    const refundPages = ledgerPage(refunds._count, refundPageInput);
+    const refundRows = refunds._count ? await tx.paymentRefund.findMany({
+      where: refundWhere, orderBy: refundOrderBy, skip: refundPages.skip, take: refundPages.take,
+      select: { id: true, amount: true, refundedAt: true, reason: true, recordedByName: true,
+        receipt: { select: { id: true, source: true, bookingId: true, booking: { select: { patientName: true } } } } },
+    }) : [];
+
+    // Bookings can be refunded in a different period from the original payment.
+    const selected = bookingId ? await tx.booking.findFirst({
+      where: { id: bookingId, ...scope.userFilter },
+      select: { patientName: true, serviceType: { select: { name: true } }, receipts: {
+        where: { OR: [{ receivedAt: null }, { receivedAt: { lte: where.receivedAt.lte } }] },
+        select: { id: true, source: true, amount: true, receivedAt: true },
+        orderBy: [{ receivedAt: "asc" }, { id: "asc" }],
+      } },
+    }) : null;
+    const byReceipt = selected?.receipts.length ? await tx.paymentRefund.groupBy({
+      by: ["receiptId"], where: { receiptId: { in: selected.receipts.map(r => r.id) } }, _sum: { amount: true },
+    }) : [];
+    const refundBalances = new Map(byReceipt.map(row => [row.receiptId, row._sum.amount ?? 0]));
+    const selectedBooking = selected && {
+      operatorId: scope.currentUserId, patientName: selected.patientName, serviceName: selected.serviceType.name,
+      receipts: selected.receipts.map(receipt => ({ ...receipt, refunded: refundBalances.get(receipt.id) ?? 0 })),
+    };
+    return { period, daily, start, rows, count, total, sources, page, pageCount, selectedBooking,
+      refundTotal, refundCount: refunds._count, net: total - refundTotal, refundRows,
+      refundPage: refundPages.page, refundPageCount: refundPages.pageCount };
   }, { isolationLevel: "RepeatableRead" });
 }

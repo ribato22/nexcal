@@ -38,6 +38,7 @@ test("Midtrans checkout and callbacks isolate merchants, recover from outages, a
   });
   t.after(async () => {
     try {
+      await prisma.paymentRefund.deleteMany({ where: { receipt: { booking: { userId: { in: members } } } } });
       await prisma.paymentReceipt.deleteMany({ where: { booking: { userId: { in: members } } } });
       await prisma.booking.deleteMany({ where: { userId: { in: members } } });
       await prisma.user.deleteMany({ where: { id: { in: members } } });
@@ -203,4 +204,21 @@ test("Midtrans checkout and callbacks isolate merchants, recover from outages, a
   assert.equal((await notify(bookings[1])).status, 200);
   const disputed = await prisma.booking.findUniqueOrThrow({ where: { id: bookings[1] } });
   assert.deepEqual([disputed.status, disputed.paymentStatus, disputed.confirmationRequested], ["PENDING", "REVIEW", false]);
+
+  await t.test("repeated verified refund and settlement notifications preserve one manual refund", async () => {
+    const bookingId = bookings[0];
+    const receipt = await prisma.paymentReceipt.findUniqueOrThrow({ where: { bookingId_source: { bookingId, source: "MIDTRANS" } } });
+    const fixture = await prisma.paymentRefund.create({ data: {
+      id: randomUUID(), receiptId: receipt.id, amount: 75000, reason: "Pengembalian terverifikasi oleh kasir simulasi",
+      refundedAt: new Date("2026-12-02T03:00:00Z"), recordedById: members[0], recordedByName: "Fixture",
+    } });
+    for (const status of ["partial_refund", "refund", "settlement"]) {
+      merchant.status = status;
+      const replies = await Promise.all([notify(bookingId), notify(bookingId)]);
+      assert.deepEqual(replies.map(reply => reply.status), [200, 200]);
+      const current = await prisma.booking.findUniqueOrThrow({ where: { id: bookingId }, include: { receipts: { include: { refunds: true } } } });
+      assert.equal(current.paymentStatus, "REVIEW");
+      assert.deepEqual(current.receipts.map(row => [row.amount, row.refunds]), [[175000, [fixture]]]);
+    }
+  });
 });
