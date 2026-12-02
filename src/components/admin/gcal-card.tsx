@@ -15,10 +15,15 @@ export function GCalCard({ connected, configured }: GCalCardProps) {
 
   const handleDisconnect = async () => {
     setLoading(true);
-    await disconnectGCal();
-    router.push("/admin/settings?gcal=disconnected");
-    router.refresh();
-    setLoading(false);
+    try {
+      const result = await disconnectGCal();
+      router.push(result.success ? "/admin/settings?gcal=disconnected" : "/admin/settings?gcal=disconnect-error");
+      router.refresh();
+    } catch {
+      router.push("/admin/settings?gcal=disconnect-error");
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (

@@ -29,10 +29,11 @@ export default async function SettingsPage({
     <div className="nc-page ops-page">
       <header className="ops-header"><div><h1 className="nc-title">Pengaturan</h1>
         <p>{isOwner ? "Hubungkan kalender pribadi dan kelola integrasi organisasi." : "Kelola sambungan kalender pribadi Anda."}</p></div></header>
-      {params.gcal === "connected" && <p role="status" className="ops-notice">Google Calendar berhasil terhubung.</p>}
-      {params.gcal === "disconnected" && <p role="status" className="ops-notice">Sambungan Google Calendar telah diputus.</p>}
+      {params.gcal === "connected" && gcalStatus.connected && <p role="status" className="ops-notice">Google Calendar berhasil terhubung.</p>}
+      {params.gcal === "disconnected" && !gcalStatus.connected && <p role="status" className="ops-notice">Sambungan Google Calendar telah diputus.</p>}
+      {params.gcal === "disconnect-error" && <p role="alert" className="ops-notice danger">Sambungan belum dapat diputus. Muat ulang pengaturan dan coba lagi.</p>}
       {params.gcal === "denied" && <p role="status" className="ops-notice">Koneksi Google Calendar dibatalkan.</p>}
-      {params.gcal === "error" && <p role="alert" className="ops-notice danger">Google Calendar belum terhubung. Coba hubungkan kembali.</p>}
+      {params.gcal === "error" && <p role="alert" className="ops-notice danger">Penyambungan Google Calendar belum selesai. Mulai lagi dari akun NexCal Anda.</p>}
       <section className="ops-settings-group" aria-labelledby="personal-heading">
         <div className="ops-section-title"><h2 id="personal-heading">Kalender pribadi</h2>
           <p>Pengaturan ini berlaku untuk akun Anda.</p></div>

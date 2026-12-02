@@ -56,6 +56,10 @@ Open **Dashboard → Tinjau pembayaran** to find bookings with a payment that ne
 
 Turn any service into a virtual consultation with auto-generated Google Meet links.
 
+**Connect a practitioner's calendar.** Enable the Google Calendar API for the clinic’s Google Cloud project and create an OAuth client of type **Web application**. Register the exact redirect URI `https://YOUR-DOMAIN/api/gcal/callback`, using the same public origin as `NEXT_PUBLIC_APP_URL`. The clinic owner saves the client ID and secret under **Pengaturan → Integrasi organisasi**. Each practitioner then signs into their own NexCal account and selects **Hubungkan Google Calendar**. [Google’s web-server OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server)
+
+Complete consent in the browser where you started, within ten minutes. Starting again replaces the previous request. If consent expires or you switched NexCal accounts, return to **Pengaturan** and start again. Existing connected calendars survive the upgrade. Use a test calendar and a synthetic appointment to check your Google Cloud configuration before enabling virtual consultations for patients.
+
 | Feature | Detail |
 |---------|--------|
 | **Per-Service Toggle** | Mark services as "Konsultasi Online" from the service editor |

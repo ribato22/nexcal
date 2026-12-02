@@ -41,6 +41,7 @@ jobs:
       - run: npx prisma generate
       - run: DATABASE_URL="$NEXCAL_TEST_DATABASE_URL" npx prisma migrate deploy
       - run: npm run test:first-owner
+      - run: npm run test:gcal
       - run: node --import tsx --test tests/backup-restore.integration.test.ts
       - run: npm run test:payments
       - run: |

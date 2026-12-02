@@ -16,14 +16,19 @@ export const authConfig: NextAuthConfig = {
   callbacks: {
     async jwt({ token, user }) {
       if (user) {
+        token.loginId = crypto.randomUUID();
         token.id = user.id ?? "";
         token.role = user.role ?? "STAFF";
         token.clinicName = user.clinicName ?? "";
         token.organizationId = user.organizationId ?? null;
+      } else if (!token.loginId && token.jti) {
+        // Keep an existing login usable across the upgrade and subsequent JWT rotations.
+        token.loginId = token.jti;
       }
       return token;
     },
     async session({ session, token }) {
+      session.loginId = token.loginId;
       if (session.user) {
         session.user.id = token.id as string;
         session.user.role = token.role as string;

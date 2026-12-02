@@ -1,6 +1,8 @@
 "use server";
 
 import { auth } from "@/lib/auth";
+import { getGCalConfig } from "@/lib/gcal";
+import { clearCalendarLink } from "@/lib/gcal-link";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 
@@ -16,31 +18,16 @@ export async function getGCalStatus(): Promise<{
   const session = await auth();
   if (!session?.user?.id) return { connected: false, configured: false };
 
-  // Check if GCal is configured: org DB first, then env vars
-  let configured = false;
-  const orgId = session.user.organizationId;
-
-  if (orgId) {
-    const org = await prisma.organization.findUnique({
-      where: { id: orgId },
-      select: { gcalClientId: true, gcalClientSecret: true },
-    });
-    configured = !!(org?.gcalClientId && org?.gcalClientSecret);
-  }
-
-  if (!configured) {
-    configured = !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
-  }
-
-  // Check if THIS user has connected their personal Gmail
   const user = await prisma.user.findUnique({
-    where: { id: session.user.id },
-    select: { googleRefreshToken: true },
+    where: { id: session.user.id, organizationId: session.user.organizationId },
+    select: { googleRefreshToken: true, organizationId: true },
   });
+  if (!user) return { connected: false, configured: false };
+  const config = await getGCalConfig(user.organizationId);
 
   return {
-    connected: !!user?.googleRefreshToken,
-    configured,
+    connected: !!user.googleRefreshToken,
+    configured: !!(config.clientId && config.clientSecret),
   };
 }
 
@@ -49,9 +36,10 @@ export async function disconnectGCal(): Promise<{ success: boolean }> {
   const session = await auth();
   if (!session?.user?.id) return { success: false };
 
-  await prisma.user.update({
-    where: { id: session.user.id },
+  const result = await prisma.user.updateMany({
+    where: { id: session.user.id, organizationId: session.user.organizationId },
     data: {
+      ...clearCalendarLink,
       googleAccessToken: null,
       googleRefreshToken: null,
       googleTokenExpiry: null,
@@ -59,5 +47,5 @@ export async function disconnectGCal(): Promise<{ success: boolean }> {
   });
 
   revalidatePath("/admin/settings");
-  return { success: true };
+  return { success: result.count === 1 };
 }

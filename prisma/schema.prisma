@@ -67,6 +67,9 @@ model User {
   googleAccessToken  String?  @map("google_access_token")
   googleRefreshToken String?  @map("google_refresh_token")
   googleTokenExpiry  DateTime? @map("google_token_expiry")
+  googleLinkHash      String?   @map("google_link_hash")
+  googleLinkVerifier  String?   @map("google_link_verifier")
+  googleLinkExpiresAt DateTime? @map("google_link_expires_at")
 
   calendarFeedUrl String? @map("calendar_feed_url")
 
