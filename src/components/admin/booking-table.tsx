@@ -276,12 +276,14 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
 export function BookingFilters({
   currentStatus,
   currentSearch,
+  reviewOnly,
 }: {
   currentStatus: string;
   currentSearch: string;
+  reviewOnly: boolean;
 }) {
   const statuses = [
-    { value: "ALL", label: "Semua" },
+    { value: "ALL", label: "Semua status" },
     { value: "PENDING", label: "Menunggu" },
     { value: "CONFIRMED", label: "Dikonfirmasi" },
     { value: "COMPLETED", label: "Selesai" },
@@ -318,6 +320,10 @@ export function BookingFilters({
         ))}
       </select>
 
+      <label className="ops-review-filter">
+        <input type="checkbox" name="payment" value="REVIEW" defaultChecked={reviewOnly} />
+        Pembayaran perlu ditinjau
+      </label>
       <button
         type="submit"
         className="ops-primary"

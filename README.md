@@ -51,6 +51,8 @@ For a Rp200,000 service with a 50% deposit, a successful checkout records Rp100,
 
 **Upgrading an existing installation.** Older releases stored a single paid flag without an auditable amount or payment time. During migration, previously paid bookings with a positive price are marked **Perlu rekonsiliasi**. They keep their appointment status and are excluded from collection while under review. For online payments, resend the notification from the Midtrans dashboard. If the verified payment covers only a deposit, use **Admin → Reservasi → Rekonsiliasi pembayaran lama** to confirm the remaining balance against the cash records. For offline payments, use the same action to confirm the amount supported by records. Historical amounts with unknown receipt dates count towards the booking balance and are excluded from period reports.
 
+Open **Dashboard → Tinjau pembayaran** to find bookings with a payment that needs review, including older or cancelled appointments. Search by patient or filter by appointment status to narrow the list. Staff see their own bookings and organization owners see their team's bookings.
+
 ### 💻 Virtual Consultations (Google Meet)
 
 Turn any service into a virtual consultation with auto-generated Google Meet links.

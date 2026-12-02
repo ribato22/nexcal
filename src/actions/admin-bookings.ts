@@ -18,6 +18,7 @@ import { PaymentActionError, recordCashBalance, reconcileLegacyPayment, totalRec
 export interface BookingFilters {
   status?: string;
   search?: string;
+  reviewOnly?: boolean;
 }
 
 export interface BookingWithService {
@@ -59,6 +60,7 @@ export async function getBookings(
   const where: Record<string, unknown> = {
     ...scope.userFilter,
   };
+  if (filters?.reviewOnly === true) where.paymentStatus = "REVIEW";
 
   // Filter status
   if (filters?.status && filters.status !== "ALL") {

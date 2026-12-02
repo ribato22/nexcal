@@ -20,7 +20,10 @@ export default async function DashboardPage() {
     <div className={`nc-page ${styles.finance}`}>
       <header className={`nc-page-head ${styles.header}`}>
         <div><h1 className="nc-title">Dashboard</h1><p>{date.format(now)}</p></div>
-        <Link href="/admin/reports" className="nc-btn">Laporan penerimaan <span aria-hidden="true">↗</span></Link>
+        <div className={styles.headerActions}>
+          <Link href="/admin/bookings?payment=REVIEW" className={styles.textLink}>Tinjau pembayaran <span aria-hidden="true">→</span></Link>
+          <Link href="/admin/reports" className="nc-btn">Laporan penerimaan <span aria-hidden="true">↗</span></Link>
+        </div>
       </header>
 
       <div className={styles.overview}>
