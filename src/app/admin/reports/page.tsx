@@ -46,32 +46,38 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
         <Link href="/admin/dashboard" className={styles.textLink}>Ke dashboard <span aria-hidden="true">↗</span></Link>
       </header>
 
-      <div className={styles.filters}>
-        <div className={styles.switch} aria-label="Periode laporan" role="group">
-          <Link href={reportUrl(activeMonth, booking)} aria-current={!report.daily ? "page" : undefined}>Bulanan</Link>
-          <Link href={reportUrl(day, booking)} aria-current={report.daily ? "page" : undefined}>Harian</Link>
+      <section className={styles.reportOverview} aria-label="Ringkasan penerimaan">
+        <div className={styles.filters}>
+          <div className={styles.switch} aria-label="Periode laporan" role="group">
+            <Link href={reportUrl(activeMonth, booking)} aria-current={!report.daily ? "page" : undefined}>Bulanan</Link>
+            <Link href={reportUrl(day, booking)} aria-current={report.daily ? "page" : undefined}>Harian</Link>
+          </div>
+          <form method="get" action="/admin/reports" className={styles.dateForm}>
+            {booking && <input type="hidden" name="booking" value={booking} />}
+            <label htmlFor="receipt-period">{report.daily ? "Tanggal" : "Bulan"}</label>
+            <input key={report.period} id="receipt-period" name="period" type={report.daily ? "date" : "month"} defaultValue={report.period} required />
+            <button type="submit">Terapkan</button>
+          </form>
         </div>
-        <form method="get" action="/admin/reports" className={styles.dateForm}>
-          {booking && <input type="hidden" name="booking" value={booking} />}
-          <label htmlFor="receipt-period">{report.daily ? "Tanggal" : "Bulan"}</label>
-          <input key={report.period} id="receipt-period" name="period" type={report.daily ? "date" : "month"} defaultValue={report.period} required />
-          <button type="submit">Terapkan</button>
-        </form>
-      </div>
-
-      {booking && <div className={styles.focusBooking}>
-        <div><span>Reservasi terpilih</span><strong>{booking}</strong></div>
-        <Link href={reportUrl(report.period)}>Tampilkan semua reservasi</Link>
-      </div>}
-
-      <div className={styles.reportSummary}>
-        <section className={styles.reportTotal}><h2>Total penerimaan bruto</h2><strong>{currency.format(report.total)}</strong><p>{periodLabel} · {report.count} penerimaan</p></section>
-        {sourceKeys.map(key => {
-          const source = bySource.get(key);
-          return <div key={key} className={styles.sourceTotal}><div><span className={key === "MIDTRANS" ? styles.midtransMark : styles.cashierMark} aria-hidden="true" />{sourceLabel(key)}</div><strong>{currency.format(source?.amount ?? 0)}</strong><p>{source?.count ?? 0} penerimaan</p></div>;
-        })}
-      </div>
-
+        {booking && <div className={styles.focusBooking}>
+          <div><span>Reservasi terpilih</span><strong>{report.rows[0]?.booking.patientName}</strong><small>#{booking}</small></div>
+          <Link href={reportUrl(report.period)}>Tampilkan semua reservasi</Link>
+        </div>}
+        <div className={styles.reportSummary}>
+          <section className={styles.reportTotal}>
+            <h2>Total penerimaan bruto</h2><strong>{currency.format(report.total)}</strong>
+            <p>{periodLabel} · {report.count} penerimaan</p>
+          </section>
+          {sourceKeys.map(key => {
+            const source = bySource.get(key);
+            return <div key={key} className={styles.sourceTotal}>
+              <div><span className={styles.sourceMark} data-source={key} aria-hidden="true" />{sourceLabel(key)}</div>
+              <strong>{currency.format(source?.amount ?? 0)}</strong>
+              <p>{source?.count ?? 0} penerimaan</p>
+            </div>;
+          })}
+        </div>
+      </section>
       <section className={styles.ledger}>
         <div className={styles.ledgerHead}><div><h2>Rincian penerimaan</h2><p>{periodLabel} · Zona waktu {timezone}</p></div></div>
         {report.rows.length === 0 ? <div className={styles.emptyText}>Belum ada penerimaan bertanggal pada periode ini.</div> :
@@ -82,7 +88,7 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
               <td role="cell">{r.receivedAt && <time dateTime={r.receivedAt.toISOString()}>{date.format(r.receivedAt)} <small>{clock.format(r.receivedAt)}</small></time>}</td>
               <td role="cell"><strong>{r.booking.patientName}</strong><small>{r.booking.serviceType.name}</small>
                 <Link href={reportUrl(report.period, r.bookingId)} title={`Lihat penerimaan reservasi ${r.bookingId}`} aria-label={`Lihat penerimaan reservasi ${r.bookingId}`}>#{r.bookingId.slice(-9)} <span aria-hidden="true">↗</span></Link></td>
-              <td role="cell"><span className={styles.sourceName}><span className={r.source === "MIDTRANS" ? styles.midtransMark : styles.cashierMark} aria-hidden="true" />{sourceLabel(r.source)}</span></td>
+              <td role="cell"><span className={styles.sourceName}><span className={styles.sourceMark} data-source={r.source} aria-hidden="true" />{sourceLabel(r.source)}</span></td>
               <td role="cell">{currency.format(r.amount)}</td>
             </tr>)}</tbody>
           </table>}

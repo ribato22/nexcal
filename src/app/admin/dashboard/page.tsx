@@ -43,14 +43,21 @@ export default async function DashboardPage() {
 
       <div className={styles.overview}>
         <section className={styles.cashCard}>
-          <div className={styles.cashHead}><h2>Penerimaan bruto</h2><span>{month.format(now)}</span></div>
+          <div className={styles.cashHead}><h2>Penerimaan bruto</h2><time dateTime={now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0")}>{month.format(now)}</time></div>
           <strong className={styles.cashAmount}>{rupiah(revenue.currentMonth)}</strong>
           <p className={styles.comparison}>{revenue.growthPercent === null ? `Bulan lalu ${rupiah(revenue.previousMonth)}` : `${revenue.growthPercent > 0 ? "+" : ""}${revenue.growthPercent}% dibanding bulan lalu`}</p>
-          <dl className={styles.cashSources}>
-            <div><dt>Midtrans</dt><dd>{rupiah(revenue.midtrans)}</dd></div>
-            <div><dt>Kasir</dt><dd>{rupiah(revenue.cashier)}</dd></div>
-            {other !== 0 && <div><dt>Lainnya</dt><dd>{rupiah(other)}</dd></div>}
-          </dl>
+          <div className={styles.cashBreakdown}>
+            {revenue.currentMonth > 0 && <div className={styles.sourceStrip} aria-hidden="true">
+              {revenue.midtrans > 0 && <span data-source="midtrans" style={{ flexGrow: revenue.midtrans }} />}
+              {revenue.cashier > 0 && <span data-source="cashier" style={{ flexGrow: revenue.cashier }} />}
+              {other > 0 && <span data-source="other" style={{ flexGrow: other }} />}
+            </div>}
+            <dl className={styles.cashSources}>
+              <div><dt><i data-source="midtrans" />Midtrans</dt><dd>{rupiah(revenue.midtrans)}</dd></div>
+              <div><dt><i data-source="cashier" />Kasir</dt><dd>{rupiah(revenue.cashier)}</dd></div>
+              {other !== 0 && <div><dt><i data-source="other" />Lainnya</dt><dd>{rupiah(other)}</dd></div>}
+            </dl>
+          </div>
         </section>
         <dl className={styles.metrics}>
           <div><dt>Jadwal hari ini</dt><dd>{stats.todayCount}</dd><small>Reservasi aktif</small></div>
@@ -61,18 +68,21 @@ export default async function DashboardPage() {
       </div>
 
       <div className={styles.activity}>
-        <FinanceTrend days={analytics.dailyTrend} />
-        <section className={styles.panel}>
-          <div className={styles.sectionHead}><div><h2>Agenda hari ini</h2><p>{stats.todayCount} reservasi · Zona waktu {clock.resolvedOptions().timeZone}</p></div></div>
+        <section className={`${styles.panel} ${styles.agendaPanel}`}>
+          <div className={styles.agendaHeading}>
+            <div className={styles.calendarDay} aria-hidden="true"><span>{new Intl.DateTimeFormat("id-ID", { month: "short" }).format(now)}</span><strong>{now.getDate()}</strong></div>
+            <div className={styles.sectionHead}><div><h2>Agenda hari ini</h2><p>{appointments.length} reservasi · {clock.resolvedOptions().timeZone}</p></div></div>
+          </div>
           {appointments.length === 0 ? (
-            <div className={styles.empty}><div className={styles.calendarDay} aria-hidden="true"><span>{new Intl.DateTimeFormat("id-ID", { month: "short" }).format(now)}</span><strong>{now.getDate()}</strong></div><p>Belum ada reservasi hari ini.</p></div>
+            <p className={styles.agendaEmpty}>Belum ada reservasi hari ini.</p>
           ) : (
             <ol className={styles.agenda}>{appointments.map(b => <li key={b.id}>
-              <time>{clock.format(b.startTime)}</time><div><strong>{b.patientName}</strong><small>{b.serviceType.name} · {b.serviceType.duration} menit</small><small>{b.status === "CONFIRMED" ? "Dikonfirmasi" : "Menunggu"}</small></div>
+              <time dateTime={b.startTime.toISOString()}>{clock.format(b.startTime)}</time><div><strong>{b.patientName}</strong><small>{b.serviceType.name} · {b.serviceType.duration} menit</small><small>{b.status === "CONFIRMED" ? "Dikonfirmasi" : "Menunggu"}</small></div>
             </li>)}</ol>
           )}
           <Link href="/admin/bookings" className={styles.textLink}>Semua reservasi <span aria-hidden="true">→</span></Link>
         </section>
+        <FinanceTrend days={analytics.dailyTrend} />
       </div>
 
       <div className={styles.lower}>

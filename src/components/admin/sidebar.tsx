@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useRef } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { BrandMark } from "@/components/brand-mark";
 import { logoutAction } from "@/actions/auth";
+import "./workspace-navigation.css";
 
 const product = process.env.NEXT_PUBLIC_APP_NAME || "NexCal";
 
@@ -37,14 +38,51 @@ type SidebarUser = { name?: string | null; email?: string | null; clinicName?: s
 export function AdminSidebar({ user }: { user: SidebarUser }) {
   const pathname = usePathname();
   const drawer = useRef<HTMLDialogElement>(null);
+  const rail = useRef<HTMLElement>(null);
+  const focusContent = useRef(false);
+  const [isOpen, setOpen] = useState(false);
   const section = groups.flatMap(group => group.items.map(([slug,label]) => ({slug,label,group:group.title})))
     .find(item => pathname === "/admin/" + item.slug || pathname.startsWith("/admin/" + item.slug + "/"));
   const initials = (user.name || user.email || "N").trim().split(/\s+/).slice(0,2).map(word => word[0]).join("").toUpperCase();
 
+  useEffect(() => {
+    // Navigation may also come from the browser's Back and Forward controls.
+    drawer.current?.close();
+    if (focusContent.current) {
+      document.getElementById("konten")?.focus({ preventScroll: true });
+      focusContent.current = false;
+    }
+  }, [pathname]);
+
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 850px)");
+    const onResize = (event: MediaQueryListEvent) => {
+      if (event.matches && drawer.current?.open) {
+        drawer.current.close();
+        rail.current?.querySelector<HTMLAnchorElement>('a[aria-current="page"]')?.focus();
+      }
+    };
+    desktop.addEventListener("change", onResize);
+    return () => desktop.removeEventListener("change", onResize);
+  }, []);
+
+  function openDrawer(event: MouseEvent<HTMLButtonElement>) {
+    // Some touch browsers don't focus buttons on tap. Give the dialog a return target.
+    event.currentTarget.focus({ preventScroll: true });
+    drawer.current?.showModal();
+    drawer.current?.querySelector<HTMLAnchorElement>('a[aria-current="page"]')?.focus();
+    setOpen(true);
+  }
+
+  function followLink(href: string) {
+    focusContent.current = href !== pathname;
+    drawer.current?.close();
+  }
+
   function navigation(mobile: boolean) {
     return <>
       <div className="nc-rail-head">
-        <Link href="/admin/dashboard" className="nc-brand" onClick={() => drawer.current?.close()}><BrandMark size={36} /><span>{product}</span></Link>
+        <Link href="/admin/dashboard" className="nc-brand" onNavigate={mobile ? () => followLink("/admin/dashboard") : undefined}><BrandMark size={36} /><span>{product}</span></Link>
         {mobile && <button type="button" className="nc-icon-btn" aria-label="Tutup navigasi" onClick={() => drawer.current?.close()}><Icon name="close" /></button>}
       </div>
       <p className="nc-org">{user.clinicName || "Ruang praktik"}</p>
@@ -52,7 +90,7 @@ export function AdminSidebar({ user }: { user: SidebarUser }) {
         {groups.map(group => <div key={group.title} className="nc-nav-group">
           <p>{group.title}</p>
           {group.items.filter(([slug]) => slug !== "staff" || user.role === "OWNER").map(([slug,label]) => (
-            <Link key={slug} href={"/admin/" + slug} aria-current={section?.slug === slug ? "page" : undefined} onClick={() => drawer.current?.close()}>
+            <Link key={slug} href={"/admin/" + slug} aria-current={section?.slug === slug ? "page" : undefined} onNavigate={mobile ? () => followLink("/admin/" + slug) : undefined}>
               <Icon name={slug} /><span>{label}</span>
             </Link>
           ))}
@@ -68,13 +106,13 @@ export function AdminSidebar({ user }: { user: SidebarUser }) {
 
   return <>
     <a className="nc-skip" href="#konten">Langsung ke konten</a>
-    <aside className="nc-rail">{navigation(false)}</aside>
+    <aside className="nc-rail" ref={rail}>{navigation(false)}</aside>
     <header className="nc-topbar">
-      <button type="button" className="nc-icon-btn nc-menu-button" aria-label="Buka navigasi" aria-haspopup="dialog" onClick={() => drawer.current?.showModal()}><Icon name="menu" /></button>
+      <button type="button" className="nc-icon-btn nc-menu-button" aria-label="Buka navigasi" aria-haspopup="dialog" aria-expanded={isOpen} aria-controls="menu-admin" onClick={openDrawer}><Icon name="menu" /></button>
       <div className="nc-crumb"><span>{section?.group || "Ruang kerja"}</span><span aria-hidden="true">/</span><strong>{section?.label || product}</strong></div>
       <Link href="/" className="nc-portal-link" aria-label="Portal reservasi"><span>Portal<span className="nc-portal-detail"> reservasi</span></span><Icon name="open" size={15} /></Link>
     </header>
-    <dialog ref={drawer} className="nc-drawer" aria-label="Menu admin" onClick={event => { if (event.target === event.currentTarget) drawer.current?.close(); }}>
+    <dialog ref={drawer} id="menu-admin" className="nc-drawer" aria-label="Menu admin" onClose={() => setOpen(false)} onClick={event => { if (event.target === event.currentTarget) drawer.current?.close(); }}>
       <div className="nc-drawer-body">{navigation(true)}</div>
     </dialog>
   </>;

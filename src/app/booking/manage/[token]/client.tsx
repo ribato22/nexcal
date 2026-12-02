@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { cancelBookingByPatient, getRescheduleTimes, rescheduleBookingByPatient } from "@/actions/booking-manage";
 
@@ -25,7 +25,23 @@ export default function PatientPortalClient({ token, canCancel, canReschedule, r
   const [time, setTime] = useState("");
   const [choices, setChoices] = useState<Awaited<ReturnType<typeof getRescheduleTimes>> | null>(null);
   const lookup = useRef(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const feedback = useRef<HTMLParagraphElement>(null);
+  const rescheduleButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const previousAction = useRef<typeof action>(null);
   const active = ["PENDING", "CONFIRMED"].includes(bookingStatus);
+
+  useEffect(() => {
+    if (action) {
+      previousAction.current = action;
+      heading.current?.focus();
+    } else if (previousAction.current) {
+      const trigger = previousAction.current === "reschedule" ? rescheduleButton : cancelButton;
+      (success ? feedback.current : trigger.current)?.focus();
+      previousAction.current = null;
+    }
+  }, [action, success]);
 
   function edit(next: typeof action) {
     lookup.current++;
@@ -65,16 +81,16 @@ export default function PatientPortalClient({ token, canCancel, canReschedule, r
 
   if (!active && !success) return null;
   return <div className="pt-management">
-    {success && <p className="pt-note" role="status">{success}</p>}
+    {success && <p ref={feedback} tabIndex={-1} className="pt-note" role="status">{success}</p>}
     {active && <>
       {reason && <p className="pt-note">{reason}</p>}
       {!canReschedule && canCancel && rescheduleCount >= 1 && <p className="pt-help">Anda sudah pernah mengubah jadwal. Untuk bantuan, hubungi pengelola.</p>}
       {!action && (canCancel || canReschedule) && <div className="pt-options">
-        {canReschedule && <button type="button" className="pt-secondary" onClick={() => edit("reschedule")}>Jadwalkan ulang</button>}
-        {canCancel && <button type="button" className="pt-text-button pt-danger-text" onClick={() => edit("cancel")}>Batalkan reservasi</button>}
+        {canReschedule && <button ref={rescheduleButton} type="button" className="pt-secondary" onClick={() => edit("reschedule")}>Jadwalkan ulang</button>}
+        {canCancel && <button ref={cancelButton} type="button" className="pt-text-button pt-danger-text" onClick={() => edit("cancel")}>Batalkan reservasi</button>}
       </div>}
-      {action && <form className="pt-form" onSubmit={submit}>
-        <h3>{action === "cancel" ? "Batalkan reservasi ini?" : "Pilih jadwal baru"}</h3>
+      {action && <form className="pt-form pt-edit-appointment" onSubmit={submit}>
+        <h3 ref={heading} tabIndex={-1}>{action === "cancel" ? "Batalkan reservasi ini?" : "Pilih jadwal baru"}</h3>
         {action === "cancel" ? <p className="pt-help">Jadwal ini akan dilepas. Untuk berkunjung kembali, Anda perlu membuat reservasi baru.</p> : <>
           <p className="pt-help">Anda dapat mengubah jadwal satu kali. Pilih waktu setidaknya 24 jam dari sekarang sesuai jam operasional praktisi.</p>
           <label htmlFor="new-date">Tanggal baru</label>
