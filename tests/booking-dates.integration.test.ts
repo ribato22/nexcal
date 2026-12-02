@@ -83,3 +83,61 @@ test("booking and rescheduling preserve the selected calendar date in PostgreSQL
     await prisma.user.delete({ where: { id: provider.id } });
   }
 });
+
+test("deactivating a service closes new bookings and keeps an existing patient's appointment manageable", async (t) => {
+  assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide NEXCAL_TEST_DATABASE_URL for a disposable, migrated database");
+  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  const { prisma } = await import("../src/lib/prisma");
+  const { createBookingAction } = await import("../src/actions/booking");
+  const { getAvailableSlotsAction } = await import("../src/actions/slots");
+  const { getBookingByToken, rescheduleBookingByPatient } = await import("../src/actions/booking-manage");
+  t.mock.method(nextCache, "revalidatePath", () => {});
+  const outbound = t.mock.method(globalThis, "fetch", async () => { throw new Error("Unexpected outbound request"); });
+  const monday = nextMonday(addWeeks(new Date(), 1));
+  const day = format(monday, "yyyy-MM-dd");
+  const provider = await prisma.user.create({
+    data: {
+      email: `service-availability-${randomUUID()}@example.invalid`, name: "Service availability fixture", hashedPassword: "unused",
+      serviceTypes: { create: { name: "Consultation", duration: 30, price: 350000, dpPercentage: 50 } },
+      schedules: { create: { dayOfWeek: 1, startTime: "09:00", endTime: "11:00" } },
+    },
+    include: { serviceTypes: true },
+  });
+  t.after(async () => {
+    try {
+      await prisma.booking.deleteMany({ where: { userId: provider.id } });
+      await prisma.user.delete({ where: { id: provider.id } });
+    } finally { await prisma.$disconnect(); }
+  });
+  const serviceId = provider.serviceTypes[0].id;
+  const existing = await prisma.booking.create({
+    data: {
+      serviceTypeId: serviceId, userId: provider.id, date: new Date(day),
+      startTime: new Date(monday.getFullYear(), monday.getMonth(), monday.getDate(), 9),
+      endTime: new Date(monday.getFullYear(), monday.getMonth(), monday.getDate(), 9, 30),
+      patientName: "Existing patient", patientPhone: "0000000000",
+    },
+  });
+  const form = new FormData();
+  for (const [key, value] of Object.entries({
+    serviceTypeId: serviceId, date: day, startTime: "10:00", patientName: "New patient", patientPhone: "0000000000",
+  })) form.set(key, value);
+
+  const open = await getAvailableSlotsAction(day, serviceId);
+  assert.ok(open.slots.some(slot => slot.startTime === "10:00" && slot.available));
+  await prisma.serviceType.update({ where: { id: serviceId }, data: { isActive: false } });
+  const attempt = await createBookingAction({ success: false, error: null, bookingId: null, summary: null }, form);
+  assert.equal(attempt.success, false);
+  assert.match(attempt.error ?? "", /layanan/i);
+  assert.equal(attempt.bookingId, null);
+  assert.equal(attempt.summary, null);
+  const closed = await getAvailableSlotsAction(day, serviceId);
+  assert.deepEqual(closed.slots, []);
+  assert.match(closed.error ?? "", /layanan/i);
+  assert.equal(await prisma.booking.count({ where: { serviceTypeId: serviceId } }), 1);
+  assert.equal(outbound.mock.callCount(), 0);
+
+  assert.ok(await getBookingByToken(existing.managementToken));
+  const moved = await rescheduleBookingByPatient(existing.managementToken, day, "10:00");
+  assert.equal(moved.success, true, moved.error);
+});

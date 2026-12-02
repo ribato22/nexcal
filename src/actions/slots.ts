@@ -36,12 +36,12 @@ export async function getAvailableSlotsAction(
 ): Promise<{ slots: TimeSlot[]; error: string | null }> {
   try {
     const service = await prisma.serviceType.findUnique({
-      where: { id: serviceTypeId },
+      where: { id: serviceTypeId, isActive: true },
       select: { duration: true, bufferTime: true, userId: true, user: { select: { calendarFeedUrl: true } } },
     });
 
     if (!service) {
-      return { slots: [], error: "Layanan tidak ditemukan." };
+      return { slots: [], error: "Layanan sudah tidak tersedia. Muat ulang halaman untuk memilih layanan lain." };
     }
 
     const targetDate = parse(dateStr, "yyyy-MM-dd", new Date());

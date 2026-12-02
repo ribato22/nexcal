@@ -84,13 +84,12 @@ export async function createBookingAction(
 
     // Ambil data layanan
     const service = await prisma.serviceType.findUnique({
-      where: { id: serviceTypeId },
+      where: { id: serviceTypeId, isActive: true },
       select: { duration: true, bufferTime: true, userId: true, name: true, price: true, dpPercentage: true },
     });
 
-    if (!service) {
-      return { ...empty, error: "Layanan tidak ditemukan." };
-    }
+    const serviceUnavailable = "Layanan sudah tidak tersedia. Muat ulang halaman untuk memilih layanan lain.";
+    if (!service) return { ...empty, error: serviceUnavailable };
 
     // Ambil nama klinik/bisnis dan orgId dari pemilik
     const owner = await prisma.user.findUnique({
@@ -177,23 +176,31 @@ export async function createBookingAction(
         ? calculatePaymentAmount(service.price, service.dpPercentage)
         : 0;
 
-      const booking = await prisma.booking.create({
-        data: {
-          userId: service.userId,
-          serviceTypeId,
-          date: toDatabaseDate(targetDate),
-          startTime: slotStart,
-          endTime: slotEnd,
-          patientName,
-          patientPhone,
-          patientNotes: patientNotes || null,
-          status: "PENDING",
-          // Payment fields
-          paymentStatus: isPaid ? "UNPAID" : "PAID", // Gratis = otomatis PAID
-          totalPrice: service.price,
-          dpAmount: paymentAmount,
-        },
+      const booking = await prisma.$transaction(async tx => {
+        // An admin can retire the service while the calendar is being checked.
+        // Hold a shared lock only through the insert, before contacting the payment gateway.
+        const active = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM service_types WHERE id = ${serviceTypeId} AND is_active FOR SHARE
+        `;
+        if (!active.length) return null;
+        return tx.booking.create({
+          data: {
+            userId: service.userId,
+            serviceTypeId,
+            date: toDatabaseDate(targetDate),
+            startTime: slotStart,
+            endTime: slotEnd,
+            patientName,
+            patientPhone,
+            patientNotes: patientNotes || null,
+            status: "PENDING",
+            paymentStatus: isPaid ? "UNPAID" : "PAID",
+            totalPrice: service.price,
+            dpAmount: paymentAmount,
+          },
+        });
       });
+      if (!booking) return { ...empty, error: serviceUnavailable };
 
       // Jika layanan berbayar dan gateway dikonfigurasi → buat transaksi
       let paymentUrl: string | undefined;
