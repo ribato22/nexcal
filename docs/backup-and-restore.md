@@ -18,17 +18,38 @@ Set `live` to the same Compose file, project name and environment file used to s
   dest=$(mktemp -d "$root/nexcal-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
   stage=$(live exec -T db mktemp /tmp/nexcal-dump-XXXXXXXX)
   trap 'live exec -T db rm -f "$stage"' EXIT
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$dest/backup-started-at.utc"
   live exec -T db sh -ec '
     pg_dump --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" --file="$1"
     pg_restore --list "$1" >/dev/null
   ' sh "$stage"
   live cp "db:$stage" "$dest/clinic.dump"
-  (cd "$dest" && sha256sum clinic.dump > SHA256SUMS)
+  (cd "$dest" && sha256sum clinic.dump backup-started-at.utc > SHA256SUMS)
   printf 'Completed backup: %s\n' "$dest"
 )
 ```
 
-Keep the archive and checksum together in encrypted storage with access restricted to your recovery operators. The archive contains private patient details, management links, password hashes and integration credentials stored in the database. Keep a separate protected copy of the deployment environment file, secret-manager entries and the deployed NexCal revision or image digest. Custom PostgreSQL roles and grants managed outside the stock Compose installation also need their own recovery record.
+Keep the archive, UTC timestamp and checksums together in encrypted storage with access restricted to your recovery operators. The archive contains private patient details, management links, password hashes and integration credentials stored in the database. Keep a separate protected copy of the deployment environment file, secret-manager entries and the deployed NexCal revision or image digest. Custom PostgreSQL roles and grants managed outside the stock Compose installation also need their own recovery record.
+
+## Uji pulih cadangan dengan satu perintah
+
+Dari checkout NexCal di Linux atau WSL, berikan direktori cadangan klinik kepada skrip berikut. Siapkan Docker dengan ruang kosong untuk arsip dan satu salinan basis data yang dipulihkan.
+
+```sh
+sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN"
+```
+
+Skrip memeriksa SHA-256, memulihkan arsip ke PostgreSQL 16 sementara, lalu menampilkan jumlah reservasi dan penerimaan bruto bertanggal dalam rupiah. Angka bruto menjumlahkan penerimaan asli sebelum biaya dan pengembalian dana. Entri historis tanpa tanggal dihitung terpisah. Cadangan dari versi sebelum tabel penerimaan tersedia masih dapat diperiksa jumlah reservasinya.
+
+Waktu mulai pencadangan diambil dari `backup-started-at.utc`, yang ikut diverifikasi. Untuk arsip lama yang hanya menyertakan `clinic.dump` dan `SHA256SUMS`, skrip menampilkan waktu modifikasi berkas. Waktu itu bisa berubah saat berkas disalin.
+
+Untuk memeriksa hasil terhadap catatan yang sudah diketahui, tambahkan jumlah reservasi dan bruto bertanggal dari seluruh cadangan. Contoh berikut mengharapkan satu reservasi dengan DP Rp175.000 dan pelunasan Rp175.000.
+
+```sh
+sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 1 350000
+```
+
+Nilai pembanding yang berbeda, arsip rusak, atau proses pemulihan yang gagal menghasilkan kode keluar selain nol. Latihan ini memakai kontainer baru tanpa akses jaringan, memakai volume tersendiri, dan menghapus keduanya saat selesai. Untuk menyiapkan basis data pengganti yang akan dipakai klinik, ikuti prosedur berikut.
 
 ## Restore into a fresh volume
 
