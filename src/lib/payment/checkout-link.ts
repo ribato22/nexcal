@@ -4,10 +4,11 @@ interface SnapBooking {
   totalPrice: number;
   paymentGateway: string | null;
   paymentUrl: string | null;
+  paymentDueAt?: Date | null;
 }
 
 export function activeSnapUrl(booking: SnapBooking, hasReceipts: boolean): string | null {
-  if (booking.status !== "PENDING" || booking.paymentStatus !== "UNPAID" ||
+  if (booking.status !== "PENDING" || booking.paymentStatus !== "UNPAID" || (booking.paymentDueAt && +booking.paymentDueAt <= Date.now()) ||
       booking.totalPrice <= 0 || hasReceipts || booking.paymentGateway !== "MIDTRANS" || !booking.paymentUrl) {
     return null;
   }

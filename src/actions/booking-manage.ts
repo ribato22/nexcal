@@ -11,12 +11,16 @@
 
 import { prisma } from "@/lib/prisma";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
-import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
+import { toDatabaseDate } from "@/lib/booking-date";
+import { earliestPatientChange, patientBookingPermissions } from "@/lib/patient-booking-policy";
+import { lockProviderSchedule, readProviderSlots } from "@/lib/provider-slots";
 import { totalReceived } from "@/lib/payment/receipts";
 import { activeSnapUrl } from "@/lib/payment/checkout-link";
+import { expireDepositHolds } from "@/lib/payment/deposit-hold";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
-import { getAvailableSlots, ScheduleSession, DateOverrideData, ExistingBooking } from "@/lib/slots";
-import { parse, startOfDay, addMinutes } from "date-fns";
+import type { ExistingBooking } from "@/lib/slots";
+import type { Prisma } from "@prisma/client";
+import { parse, addMinutes, format } from "date-fns";
 import { revalidatePath } from "next/cache";
 
 // ============================================================
@@ -26,6 +30,7 @@ import { revalidatePath } from "next/cache";
 export interface ManagedBooking {
   id: string;
   status: string;
+  confirmationRequested: boolean;
   date: Date;
   startTime: Date;
   endTime: Date;
@@ -33,6 +38,7 @@ export interface ManagedBooking {
   patientPhone: string;
   patientNotes: string | null;
   paymentStatus: string;
+  paymentDueAt: Date | null;
   totalPrice: number;
   dpAmount: number;
   amountReceived: number;
@@ -61,23 +67,27 @@ export interface ManagedBooking {
 
 export async function getBookingByToken(token: string): Promise<ManagedBooking | null> {
   if (!token || token.length < 10) return null;
+  await expireDepositHolds(prisma, { managementToken: token });
 
   const booking = await prisma.booking.findUnique({
     where: { managementToken: token },
     select: {
       id: true,
       status: true,
+      confirmationRequested: true,
       startTime: true,
       endTime: true,
       patientName: true,
       patientPhone: true,
       patientNotes: true,
       paymentStatus: true,
+      paymentDueAt: true,
       totalPrice: true,
       dpAmount: true,
       receipts: { select: { amount: true } },
       cancelReason: true,
       meetingUrl: true,
+      googleEventId: true,
       paymentUrl: true,
       paymentGateway: true,
       rescheduleCount: true,
@@ -94,188 +104,133 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
 
   // Older installations may have saved the preceding day in the DATE column.
   if (!booking) return null;
-  const { receipts, paymentUrl, paymentGateway, ...details } = booking;
+  const { receipts, paymentUrl, paymentGateway, googleEventId, ...details } = booking;
+  // New confirmations bind the visit mode at booking time. The service catalogue can change later.
+  const bound = googleEventId && (details.confirmationRequested || details.status === "CONFIRMED");
+  const isVirtual = bound ? details.confirmationRequested || Boolean(details.meetingUrl) : details.serviceType.isVirtual;
   const amountReceived = totalReceived(receipts);
   const checkoutUrl = activeSnapUrl({ ...details, paymentUrl, paymentGateway }, receipts.length > 0);
   return {
     ...details,
+    serviceType: { ...details.serviceType, isVirtual },
+    meetingUrl: details.status === "CONFIRMED" && isVirtual ? details.meetingUrl : null,
     date: toDatabaseDate(booking.startTime),
     amountReceived,
     paymentUrl: checkoutUrl ? `/booking/manage/${encodeURIComponent(token)}/pay` : null,
   };
 }
 
-// ============================================================
-// canModifyBooking — Check 24h rule + status (private, used by server actions below)
-// ============================================================
-
-async function canModifyBooking(booking: ManagedBooking): Promise<{
-  canCancel: boolean;
-  canReschedule: boolean;
-  reason?: string;
-}> {
-  const isActive = ["PENDING", "CONFIRMED"].includes(booking.status);
-  if (!isActive) {
-    return { canCancel: false, canReschedule: false, reason: "Booking sudah tidak aktif." };
-  }
-  const now = new Date();
-  const hoursUntilStart = (new Date(booking.startTime).getTime() - now.getTime()) / (1000 * 60 * 60);
-  if (hoursUntilStart < 24) {
-    return {
-      canCancel: false,
-      canReschedule: false,
-      reason: "Perubahan hanya bisa dilakukan minimal 24 jam sebelum jadwal.",
-    };
-  }
-  const canReschedule = booking.rescheduleCount < 1;
-  return {
-    canCancel: true,
-    canReschedule,
-    reason: canReschedule ? undefined : "Batas perubahan jadwal telah habis. Silakan hubungi admin.",
-  };
-}
-
-// ============================================================
-// cancelBookingByPatient
-// ============================================================
-
-export async function cancelBookingByPatient(
-  token: string
-): Promise<{ success: boolean; error?: string }> {
+export async function cancelBookingByPatient(token: string): Promise<{ success: boolean; error?: string }> {
   const booking = await getBookingByToken(token);
-  if (!booking) return { success: false, error: "Booking tidak ditemukan." };
-
-  const { canCancel, reason } = await canModifyBooking(booking);
+  if (!booking) return { success: false, error: "Reservasi tidak ditemukan." };
+  const { canCancel, reason } = patientBookingPermissions(booking);
   if (!canCancel) return { success: false, error: reason };
 
-  await prisma.booking.update({
-    where: { id: booking.id },
+  const result = await prisma.booking.updateMany({
+    where: {
+      id: booking.id, status: { in: ["PENDING", "CONFIRMED"] },
+      startTime: { equals: booking.startTime, gte: earliestPatientChange() },
+    },
     data: {
-      status: "CANCELLED",
-      cancelReason: "Dibatalkan oleh pasien melalui portal",
+      status: "CANCELLED", cancelReason: "Dibatalkan oleh pasien melalui portal", confirmationRequested: false, meetingUrl: null,
     },
   });
-
+  if (!result.count) return { success: false, error: "Reservasi telah berubah. Muat ulang halaman untuk melihat jadwal terbaru." };
   revalidatePath(`/booking/manage/${token}`);
+  revalidatePath("/admin/bookings");
   return { success: true };
 }
 
-// ============================================================
-// rescheduleBookingByPatient
-// ============================================================
-
-export async function rescheduleBookingByPatient(
-  token: string,
-  newDate: string,   // "YYYY-MM-DD"
-  newTime: string    // "HH:mm"
-): Promise<{ success: boolean; error?: string }> {
-  const booking = await getBookingByToken(token);
-  if (!booking) return { success: false, error: "Booking tidak ditemukan." };
-
-  const { canReschedule, reason } = await canModifyBooking(booking);
-  if (!canReschedule) return { success: false, error: reason };
-
-  // Parse new datetime
-  const refDate = startOfDay(parse(newDate, "yyyy-MM-dd", new Date()));
-  const slotStart = parse(`${newDate} ${newTime}`, "yyyy-MM-dd HH:mm", new Date());
-  const slotEnd = addMinutes(slotStart, booking.serviceType.duration);
-  if (!Number.isFinite(+slotStart)) return { success: false, error: "Tanggal atau waktu tidak valid." };
-
-  // Verify new slot is in the future (>= 24h from now)
-  const now = new Date();
-  if (slotStart.getTime() - now.getTime() < 24 * 60 * 60 * 1000) {
-    return { success: false, error: "Jadwal baru harus minimal 24 jam dari sekarang." };
-  }
-
-  // Get the provider's userId from the booking
-  const fullBooking = await prisma.booking.findUnique({
+async function findReschedulableBooking(token: string) {
+  if (typeof token !== "string" || token.length < 10) return null;
+  return prisma.booking.findUnique({
     where: { managementToken: token },
     select: {
-      id: true, userId: true,
-      user: { select: { calendarFeedUrl: true } },
-      serviceType: { select: { bufferTime: true } },
+      id: true, status: true, startTime: true, rescheduleCount: true, userId: true,
+      user: { select: { calendarFeedUrl: true } }, serviceType: { select: { duration: true, bufferTime: true } },
     },
   });
-  if (!fullBooking) return { success: false, error: "Booking tidak ditemukan." };
+}
 
-  const dayOfWeek = refDate.getDay();
-  const buffer = fullBooking.serviceType.bufferTime;
-  let calendarBusy: ExistingBooking[];
+function parsePortalDate(value: string) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const day = parse(value, "yyyy-MM-dd", new Date());
+  return Number.isFinite(+day) && format(day, "yyyy-MM-dd") === value ? day : null;
+}
+
+type RescheduleBooking = NonNullable<Awaited<ReturnType<typeof findReschedulableBooking>>>;
+function rescheduleError(booking: RescheduleBooking | null) {
+  if (!booking) return "Reservasi tidak ditemukan.";
+  const { canReschedule, reason } = patientBookingPermissions(booking);
+  if (!canReschedule) return reason ?? "Batas perubahan jadwal telah habis. Silakan hubungi pengelola.";
+  return null;
+}
+
+async function availableTimes(booking: RescheduleBooking, day: Date, calendarBusy: ExistingBooking[], db: Prisma.TransactionClient) {
+  const service = { userId: booking.userId, ...booking.serviceType };
+  const slots = await readProviderSlots(day, service, calendarBusy, db, booking.id);
+  const earliest = earliestPatientChange();
+  const times = slots.filter(slot => {
+    if (!slot.available) return false;
+    const start = parse(slot.startTime, "HH:mm", day);
+    return start >= earliest && +start !== +booking.startTime && format(start, "HH:mm") === slot.startTime;
+  }).map(slot => slot.startTime);
+  return [...new Set(times)].sort();
+}
+
+export async function getRescheduleTimes(token: string, newDate: string): Promise<{ times: string[]; error: string | null }> {
+  const day = parsePortalDate(newDate);
+  if (!day) return { times: [], error: "Tanggal tidak valid." };
   try {
-    calendarBusy = await getCalendarBusyPeriods(fullBooking.user.calendarFeedUrl, refDate, buffer, true);
+    const booking = await findReschedulableBooking(token);
+    const error = rescheduleError(booking);
+    if (!booking || error) return { times: [], error };
+    const busy = await getCalendarBusyPeriods(booking.user.calendarFeedUrl, day, booking.serviceType.bufferTime);
+    return { times: await availableTimes(booking, day, busy, prisma), error: null };
+  } catch (error) {
+    return { times: [], error: error instanceof CalendarFeedError ? error.message : "Jadwal belum dapat dimuat. Silakan coba lagi." };
+  }
+}
+
+export async function rescheduleBookingByPatient(
+  token: string, newDate: string, newTime: string,
+): Promise<{ success: boolean; error?: string }> {
+  const day = parsePortalDate(newDate);
+  if (!day || typeof newTime !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(newTime)) {
+    return { success: false, error: "Tanggal atau waktu tidak valid." };
+  }
+  const start = parse(newTime, "HH:mm", day);
+  try {
+    const booking = await findReschedulableBooking(token);
+    if (!booking) return { success: false, error: "Reservasi tidak ditemukan." };
+    const error = rescheduleError(booking);
+    if (error) return { success: false, error };
+    if (start < earliestPatientChange()) return { success: false, error: "Jadwal baru harus minimal 24 jam dari sekarang." };
+
+    const busy = await getCalendarBusyPeriods(booking.user.calendarFeedUrl, day, booking.serviceType.bufferTime, true);
+    const result = await prisma.$transaction(async tx => {
+      await lockProviderSchedule(tx, booking.userId);
+      const times = await availableTimes(booking, day, busy, tx);
+      if (!times.includes(newTime)) return { success: false, error: "Waktu tersebut sudah tidak tersedia. Silakan pilih waktu lain." };
+      const updated = await tx.booking.updateMany({
+        where: {
+          id: booking.id, status: { in: ["PENDING", "CONFIRMED"] }, rescheduleCount: { lt: 1 },
+          startTime: { equals: booking.startTime, gte: earliestPatientChange() },
+        },
+        data: {
+          date: toDatabaseDate(day), startTime: start, endTime: addMinutes(start, booking.serviceType.duration),
+          rescheduleCount: { increment: 1 },
+        },
+      });
+      return updated.count ? { success: true } : { success: false, error: "Reservasi telah berubah. Muat ulang halaman untuk melihat jadwal terbaru." };
+    });
+    if (result.success) {
+      revalidatePath(`/booking/manage/${token}`);
+      revalidatePath("/admin/bookings");
+    }
+    return result;
   } catch (error) {
     if (error instanceof CalendarFeedError) return { success: false, error: error.message };
-    throw error;
+    return { success: false, error: isBookingSlotConflict(error) ? "Waktu tersebut baru saja dipesan pasien lain." : "Jadwal belum dapat disimpan. Silakan coba lagi." };
   }
-
-  // Get schedules, overrides, and existing bookings for the new date
-  const [userSchedules, dateOverrides, existingBookings] = await Promise.all([
-    prisma.schedule.findMany({
-      where: { userId: fullBooking.userId, dayOfWeek, isActive: true },
-      select: { dayOfWeek: true, startTime: true, endTime: true },
-    }),
-    prisma.dateOverride.findMany({
-      where: { userId: fullBooking.userId, date: toDatabaseDate(refDate) },
-      select: { date: true, isBlocked: true, startTime: true, endTime: true },
-    }),
-    prisma.booking.findMany({
-      where: {
-        userId: fullBooking.userId,
-        startTime: bookingDayRange(refDate),
-        status: { in: ["PENDING", "CONFIRMED"] },
-        id: { not: fullBooking.id }, // Exclude current booking from conflict check
-      },
-      select: { startTime: true, endTime: true, serviceType: { select: { bufferTime: true } } },
-    }),
-  ]);
-
-  // Check slot availability
-  const sessions: ScheduleSession[] = userSchedules.map((s) => ({
-    dayOfWeek: s.dayOfWeek,
-    startTime: s.startTime,
-    endTime: s.endTime,
-  }));
-
-  const overrides: DateOverrideData[] = dateOverrides.map((o) => ({
-    date: o.date,
-    isBlocked: o.isBlocked,
-    startTime: o.startTime,
-    endTime: o.endTime,
-  }));
-
-  const booked: ExistingBooking[] = existingBookings.map((b) => ({
-    startTime: b.startTime,
-    endTime: b.endTime,
-    bufferTime: b.serviceType.bufferTime,
-  }));
-
-  const slots = getAvailableSlots(refDate, sessions, overrides, [...booked, ...calendarBusy], booking.serviceType.duration, buffer);
-  const isAvailable = slots.some((s) => s.startTime === newTime && s.available);
-
-  if (!isAvailable) {
-    return { success: false, error: "Slot yang dipilih tidak tersedia. Silakan pilih waktu lain." };
-  }
-
-  // Update booking with new datetime + increment rescheduleCount
-  try {
-    await prisma.booking.update({
-      where: { id: fullBooking.id },
-      data: {
-        date: toDatabaseDate(refDate),
-        startTime: slotStart,
-        endTime: slotEnd,
-        rescheduleCount: { increment: 1 },
-      },
-    });
-  } catch (error) {
-    return {
-      success: false,
-      error: isBookingSlotConflict(error)
-        ? "Slot ini baru saja dipesan oleh orang lain."
-        : "Terjadi kesalahan sistem. Silakan coba lagi.",
-    };
-  }
-
-  revalidatePath(`/booking/manage/${token}`);
-  return { success: true };
 }

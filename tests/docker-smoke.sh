@@ -6,33 +6,54 @@ test_dir=$(mktemp -d)
 project="nexcal-smoke-$(openssl rand -hex 5)"
 port="${NEXCAL_TEST_PORT:-3300}"
 
-cat > "$test_dir/.env" <<EOF
-POSTGRES_PASSWORD=$(openssl rand -hex 16)
-AUTH_SECRET=$(openssl rand -hex 32)
-APP_BIND_ADDRESS=127.0.0.1
-APP_PORT=$port
-NEXT_PUBLIC_APP_URL=http://127.0.0.1:$port
-SEED_PASSWORD=$(openssl rand -hex 16)
-EOF
-
 set -- docker compose -p "$project" --env-file "$test_dir/.env" -f docker-compose.prod.yml "$@"
+if [ -n "${NEXCAL_SMOKE_IMAGE:-}" ]; then
+  export NEXCAL_IMAGE="$NEXCAL_SMOKE_IMAGE"
+  set -- "$@" -f docker-compose.image.yml
+fi
 cleanup() {
-  "$@" down --volumes || true
-  rm -rf "$test_dir"
+  if [ -f "$test_dir/.env" ]; then "$@" down --volumes || true; fi
+  rm -f "$test_dir/.env" "$test_dir/page.html"
+  rmdir "$test_dir"
 }
 trap 'cleanup "$@"' EXIT
 trap 'exit 1' INT TERM
 
-"$@" up -d --build
-attempt=0
-until curl -fsS --max-time 3 "http://127.0.0.1:$port/" > "$test_dir/page.html"; do
-  attempt=$((attempt + 1))
-  if [ "$attempt" -ge 30 ]; then
-    "$@" logs app
-    exit 1
-  fi
-  sleep 2
-done
+unset POSTGRES_PASSWORD POSTGRES_USER POSTGRES_DB AUTH_SECRET NEXCAL_TIMEZONE
+if docker compose --env-file .env.production.example -f docker-compose.prod.yml config --quiet 2>/dev/null; then
+  echo 'The blank production template must require credentials.' >&2
+  exit 1
+fi
+sh scripts/init-env.sh "$test_dir/.env"
+export APP_PORT="$port" NEXT_PUBLIC_APP_URL="http://127.0.0.1:$port" APP_BIND_ADDRESS=127.0.0.1
+SEED_PASSWORD=$(openssl rand -hex 16)
+export SEED_PASSWORD
+if [ -n "${NEXCAL_SMOKE_IMAGE:-}" ]; then
+  "$@" up -d --no-build --wait
+else
+  "$@" up -d --build --wait
+fi
+"$@" exec -T app node -e '
+  const date = new Date("2026-03-31T18:30:00Z");
+  if (Intl.DateTimeFormat().resolvedOptions().timeZone !== "Asia/Jakarta" ||
+      date.getMonth() !== 3 || date.getDate() !== 1 || date.getHours() !== 1) process.exit(1);
+'
+curl -fsS --max-time 5 "http://127.0.0.1:$port/" > "$test_dir/page.html"
+grep -q 'Asia/Jakarta' "$test_dir/page.html"
+
+# Deployments predating the setting used UTC. A typo must stop startup before migrations.
+NEXCAL_TIMEZONE='' "$@" run --rm --no-deps -T app node -e '
+  if (Intl.DateTimeFormat().resolvedOptions().timeZone !== "UTC") process.exit(1);
+'
+if invalid_zone=$(NEXCAL_TIMEZONE='Invalid/Clinic' "$@" run --rm --no-deps -T app true 2>&1); then
+  echo 'An invalid practice time zone was accepted.' >&2
+  exit 1
+fi
+case "$invalid_zone" in
+  *"Running database migrations"*) exit 1 ;;
+  *NEXCAL_TIMEZONE*) ;;
+  *) echo 'Missing time zone configuration error.' >&2; exit 1 ;;
+esac
 
 db() {
   "$@" exec -T db psql -X -v ON_ERROR_STOP=1 -U nexcal_admin -d nexcal_db
@@ -89,9 +110,22 @@ BEGIN
 END $$;
 SQL
 
+# Exercise the first-owner CLI inside the final application image on its own install.
+"$@" exec -T db createdb -U nexcal_admin nexcal_first_owner
+"$@" exec -T app sh -ec '
+  export DATABASE_URL="${DATABASE_URL%/*}/nexcal_first_owner"
+  ./node_modules/.bin/prisma migrate deploy
+  node prisma/first-owner.mjs --stdin
+' <<'JSON'
+{"organization":"Smoke practice","name":"Smoke Owner","email":"owner@example.invalid","password":"local smoke fixture only"}
+JSON
+test "$("$@" exec -T db psql -XAt -U nexcal_admin -d nexcal_first_owner -c \
+  "SELECT count(*) FROM users WHERE role = 'OWNER' AND email = 'owner@example.invalid'")" = 1
+test "$("$@" exec -T db psql -XAt -U nexcal_admin -d nexcal_first_owner -c 'SELECT count(*) FROM bookings')" = 0
+
 "$@" exec -T app ./node_modules/.bin/prisma db seed
 curl -fsS --max-time 5 "http://127.0.0.1:$port/" > "$test_dir/page.html"
 grep -q 'Dr. Budi Santoso' "$test_dir/page.html"
 grep -q 'Bidan Sari Dewi' "$test_dir/page.html"
 
-echo 'Docker startup, migrations, booking constraints, and explicit demo seed passed.'
+echo 'Docker startup, migrations, first owner, booking constraints, and explicit demo seed passed.'

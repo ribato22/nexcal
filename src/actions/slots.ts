@@ -1,9 +1,10 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
+import { readNearestProviderSlots, readProviderSlots } from "@/lib/provider-slots";
+import { isPaymentEnabled, calculatePaymentAmount } from "@/lib/payment/core";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
-import { getAvailableSlots, type TimeSlot, type ScheduleSession, type DateOverrideData, type ExistingBooking } from "@/lib/slots";
+import type { TimeSlot } from "@/lib/slots";
 import { parse } from "date-fns";
 
 /**
@@ -30,75 +31,42 @@ export async function getProviders(): Promise<
  * Mengambil slot yang tersedia untuk tanggal dan layanan tertentu.
  * Dipanggil dari halaman publik booking (tanpa auth).
  */
+function findActiveService(serviceTypeId: string) {
+  return prisma.serviceType.findUnique({
+    where: { id: serviceTypeId, isActive: true },
+    select: { duration: true, bufferTime: true, userId: true, user: { select: { calendarFeedUrl: true } } },
+  });
+}
+
 export async function getAvailableSlotsAction(
   dateStr: string,
   serviceTypeId: string
 ): Promise<{ slots: TimeSlot[]; error: string | null }> {
   try {
-    const service = await prisma.serviceType.findUnique({
-      where: { id: serviceTypeId },
-      select: { duration: true, bufferTime: true, userId: true, user: { select: { calendarFeedUrl: true } } },
-    });
+    const service = await findActiveService(serviceTypeId);
 
     if (!service) {
-      return { slots: [], error: "Layanan tidak ditemukan." };
+      return { slots: [], error: "Layanan sudah tidak tersedia. Muat ulang halaman untuk memilih layanan lain." };
     }
 
     const targetDate = parse(dateStr, "yyyy-MM-dd", new Date());
     if (!Number.isFinite(+targetDate)) return { slots: [], error: "Tanggal tidak valid." };
-    const userId = service.userId;
-
-    const [schedules, overrides, bookings, calendarBusy] = await Promise.all([
-      prisma.schedule.findMany({
-        where: { userId, isActive: true },
-        select: { dayOfWeek: true, startTime: true, endTime: true },
-      }),
-      prisma.dateOverride.findMany({
-        where: { userId, date: toDatabaseDate(targetDate) },
-        select: { date: true, isBlocked: true, startTime: true, endTime: true },
-      }),
-      prisma.booking.findMany({
-        where: {
-          userId,
-          startTime: bookingDayRange(targetDate),
-          status: { in: ["PENDING", "CONFIRMED"] },
-        },
-        select: { startTime: true, endTime: true, serviceType: { select: { bufferTime: true } } },
-      }),
-      getCalendarBusyPeriods(service.user.calendarFeedUrl, targetDate, service.bufferTime),
-    ]);
-
-    const scheduleSessions: ScheduleSession[] = schedules.map((s: { dayOfWeek: number; startTime: string; endTime: string }) => ({
-      dayOfWeek: s.dayOfWeek,
-      startTime: s.startTime,
-      endTime: s.endTime,
-    }));
-
-    const dateOverrides: DateOverrideData[] = overrides.map((o: { date: Date; isBlocked: boolean; startTime: string | null; endTime: string | null }) => ({
-      date: o.date,
-      isBlocked: o.isBlocked,
-      startTime: o.startTime,
-      endTime: o.endTime,
-    }));
-
-    const existingBookings: ExistingBooking[] = bookings.map((b: { startTime: Date; endTime: Date; serviceType: { bufferTime: number } }) => ({
-      startTime: b.startTime,
-      endTime: b.endTime,
-      bufferTime: b.serviceType.bufferTime,
-    }));
-
-    const slots = getAvailableSlots(
-      targetDate,
-      scheduleSessions,
-      dateOverrides,
-      [...existingBookings, ...calendarBusy],
-      service.duration,
-      service.bufferTime
-    );
-
+    const calendarBusy = await getCalendarBusyPeriods(service.user.calendarFeedUrl, targetDate, service.bufferTime);
+    const slots = await readProviderSlots(targetDate, service, calendarBusy);
     return { slots, error: null };
   } catch (error) {
     return { slots: [], error: error instanceof CalendarFeedError ? error.message : "Gagal memuat slot. Silakan coba lagi." };
+  }
+}
+
+export async function getNearestSlotsAction(serviceTypeId: string) {
+  try {
+    const service = await findActiveService(serviceTypeId);
+    if (!service) return { suggestions: [], error: "Layanan sudah tidak tersedia." };
+    const suggestions = await readNearestProviderSlots(service, service.user.calendarFeedUrl);
+    return { suggestions, error: null };
+  } catch (error) {
+    return { suggestions: [], error: error instanceof CalendarFeedError ? error.message : "Jadwal terdekat belum dapat dimuat." };
   }
 }
 
@@ -106,7 +74,7 @@ export async function getAvailableSlotsAction(
  * Mengambil daftar layanan aktif milik provider tertentu (untuk halaman publik).
  */
 export async function getActiveServices(providerId?: string) {
-  return prisma.serviceType.findMany({
+  const services = await prisma.serviceType.findMany({
     where: {
       isActive: true,
       ...(providerId ? { userId: providerId } : {}),
@@ -120,8 +88,14 @@ export async function getActiveServices(providerId?: string) {
       description: true,
       color: true,
       userId: true,
-      user: { select: { name: true } },
+      user: { select: { name: true, organizationId: true } },
     },
     orderBy: { name: "asc" },
   });
+  const merchants = new Set(services.filter(s => s.price > 0).map(s => s.user.organizationId));
+  const enabled = new Map(await Promise.all([...merchants].map(async id => [id, await isPaymentEnabled(id)] as const)));
+  return services.map(({ user, ...service }) => ({
+    ...service, user: { name: user.name },
+    dueNow: enabled.get(user.organizationId) ? calculatePaymentAmount(service.price, service.dpPercentage) : 0,
+  }));
 }

@@ -1,0 +1,75 @@
+# Back up and restore a NexCal installation
+
+The production Compose stack stores appointments, payment receipts, users and organization settings in PostgreSQL 16. A custom-format PostgreSQL archive captures a consistent snapshot while NexCal is running. Store a copy on a different host. Your backup interval determines how much recent activity you may need to reconcile after a failure.
+
+Run the shell examples in Bash from the NexCal checkout. On Windows, use WSL with Docker Desktop integration. The commands transfer the binary archive using `docker compose cp`, which also avoids corruption from text redirection in older PowerShell versions.
+
+## Back up the running clinic
+
+Set `live` to the same Compose file, project name and environment file used to start the clinic. For the default production installation, use the following block. It prints the completed backup directory and uses a fresh directory for every backup.
+
+```bash
+(
+  set -eu
+  umask 077
+  live() { docker compose -f docker-compose.prod.yml "$@"; }
+  root="${HOME}/nexcal-backups"
+  mkdir -p "$root"
+  dest=$(mktemp -d "$root/nexcal-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+  stage=$(live exec -T db mktemp /tmp/nexcal-dump-XXXXXXXX)
+  trap 'live exec -T db rm -f "$stage"' EXIT
+  live exec -T db sh -ec '
+    pg_dump --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" --file="$1"
+    pg_restore --list "$1" >/dev/null
+  ' sh "$stage"
+  live cp "db:$stage" "$dest/clinic.dump"
+  (cd "$dest" && sha256sum clinic.dump > SHA256SUMS)
+  printf 'Completed backup: %s\n' "$dest"
+)
+```
+
+Keep the archive and checksum together in encrypted storage with access restricted to your recovery operators. The archive contains private patient details, management links, password hashes and integration credentials stored in the database. Keep a separate protected copy of the deployment environment file, secret-manager entries and the deployed NexCal revision or image digest. Custom PostgreSQL roles and grants managed outside the stock Compose installation also need their own recovery record.
+
+## Restore into a fresh volume
+
+Use the same NexCal revision and PostgreSQL major version as the source. Set `archive_dir` to the directory recovered from backup storage. The commands create a new Compose project and start only its database. The source app and its volume continue serving the clinic.
+
+```bash
+(
+  set -eu
+  archive_dir="$HOME/nexcal-backups/REPLACE-WITH-BACKUP-DIRECTORY"
+  (cd "$archive_dir" && sha256sum -c SHA256SUMS)
+  project="nexcal-recovery-$(openssl rand -hex 12)"
+  recovery() { docker compose -p "$project" -f docker-compose.prod.yml "$@"; }
+  printf 'Recovery project: %s\n' "$project"
+  recovery up -d --wait db
+  recovery cp "$archive_dir/clinic.dump" db:/tmp/clinic.dump
+  trap 'recovery exec -T db rm -f /tmp/clinic.dump' EXIT
+  recovery exec -T db sh -ec '
+    pg_restore --exit-on-error --single-transaction --no-owner --no-privileges \
+      --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" /tmp/clinic.dump
+  '
+  recovery exec -T db sh -ec '
+    psql -X --set=ON_ERROR_STOP=on --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" \
+      -c "SELECT count(*) AS bookings FROM bookings" \
+      -c "SELECT source, count(*) AS receipts, sum(amount) AS gross_idr FROM payment_receipts GROUP BY source ORDER BY source"
+  '
+)
+```
+
+On a recovery host, provide the protected environment file chosen for that installation to the `recovery` function with `--env-file`. Keep the printed project name to address the recovered volume. The restore applies schema, Prisma migration history and data in one transaction. The target database user becomes the owner of the restored objects.
+
+Compare the restored counts and gross receipts with records from the snapshot period. Verify a known booking's payment status, outstanding balance and individual receipts. Before an actual cutover, stop writes to the former deployment and account for any bookings, cashier payments or Midtrans transactions accepted after the snapshot. On the recovery host, start the app using the printed recovery project name so it connects to the restored volume. Use the clinic's public URL and application secrets. Verify owner login, staff visibility and a private booking in the portal before switching traffic. During a rehearsal, keep the recovered data private and payment and messaging integrations disconnected. When the rehearsal is complete, remove its temporary project and volume according to your retention policy.
+
+For a rehearsal, set both `NEXCAL_WEBHOOK_DELIVERY_DISABLED=true` and `NEXCAL_LIFECYCLE_DELIVERY_DISABLED=true` before starting the recovered app. These settings pause outbound webhooks, Google Calendar and WhatsApp delivery, and the scheduled payment expiry sweep. Opening a patient portal or checking availability still enforces the local payment deadline. At cutover, run only one live installation with delivery enabled. Receivers should remember processed webhook IDs across recovery. Check the messaging provider's history if a restored WhatsApp delivery has an unknown outcome.
+
+## Exercise the procedure with sample data
+
+Run the drill from the repository root with Docker, Node.js and the project dependencies installed.
+
+```sh
+npx prisma generate
+node --import tsx --test tests/backup-restore.integration.test.ts
+```
+
+The drill starts two disposable PostgreSQL 16 servers with different database names and owners. It restores a paid booking with one Rp175,000 Midtrans receipt and one Rp175,000 cashier receipt. It verifies the original timestamps and Rp350,000 total through the report, the database constraints protecting the receipts, and access for the correct owner and provider. A colleague and the owner of another organization both see an empty report for that booking. The drill removes its archive and containers on completion.

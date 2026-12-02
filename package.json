@@ -1,6 +1,6 @@
 {
   "name": "nexcal",
-  "version": "2.1.0",
+  "version": "2.7.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -8,7 +8,12 @@
     "start": "next start",
     "lint": "eslint",
     "test:calendar": "node --import tsx --test tests/calendar-feed.test.ts tests/calendar-date.test.ts",
+    "test:lifecycle": "node --import tsx --test tests/google-calendar-event.test.ts tests/booking-lifecycle-queue.integration.test.ts tests/booking-lifecycle-actions.integration.test.ts tests/lifecycle-whatsapp.test.ts tests/deposit-hold.integration.test.ts",
+    "test:booking-browser": "node --import tsx --test tests/booking-browser.test.ts",
+    "test:integrations": "node --import tsx --test tests/ical-export.test.ts tests/calendar-subscription.integration.test.ts tests/outbound-webhook.test.ts tests/outbound-webhook.integration.test.ts tests/patient-calendar.integration.test.ts tests/patient-nearest-slots.integration.test.ts",
     "test:booking-dates": "node --import tsx --test tests/booking-dates.integration.test.ts",
+    "test:first-owner": "node --test tests/first-owner.integration.test.mjs",
+    "test:gcal": "node --import tsx --test tests/gcal-login.test.mjs tests/gcal-link.integration.test.ts tests/gcal-refresh.integration.test.ts",
     "test:payments": "node --import tsx --test tests/midtrans-notification.test.ts tests/midtrans-settings.integration.test.ts tests/midtrans-webhook.integration.test.ts tests/payment-receipts.integration.test.ts tests/payment-analytics.integration.test.ts tests/payment-details.test.tsx",
     "db:migrate": "npx prisma migrate dev",
     "db:seed": "npx prisma db seed",
@@ -18,22 +23,26 @@
   "prisma": {
     "seed": "tsx prisma/seed.ts"
   },
+  "overrides": {
+    "@prisma/config@7.10.1": {
+      "effect": "3.22.1"
+    }
+  },
   "dependencies": {
-    "@auth/prisma-adapter": "^2.11.1",
-    "@prisma/adapter-pg": "^7.4.1",
-    "@prisma/client": "^7.4.1",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
     "bcryptjs": "^3.0.3",
     "date-fns": "^4.1.0",
     "dotenv": "^16.6.1",
     "ipaddr.js": "2.5.0",
-    "next": "16.1.6",
-    "next-auth": "^5.0.0-beta.30",
+    "next": "16.4.6",
+    "next-auth": "5.0.0-beta.32",
     "node-ical": "0.27.6",
     "pg": "^8.18.0",
-    "prisma": "^7.4.1",
-    "react": "19.2.3",
-    "react-dom": "19.2.3",
-    "zod": "^4.3.6"
+    "prisma": "7.10.1",
+    "react": "19.2.9",
+    "react-dom": "19.2.9",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
@@ -44,9 +53,10 @@
     "@types/react-dom": "^19",
     "babel-plugin-react-compiler": "1.0.0",
     "eslint": "^9",
-    "eslint-config-next": "16.1.6",
+    "eslint-config-next": "16.4.6",
+    "playwright-core": "1.65.2",
     "tailwindcss": "^4",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }

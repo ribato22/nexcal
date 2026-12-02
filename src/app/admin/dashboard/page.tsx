@@ -20,8 +20,26 @@ export default async function DashboardPage() {
     <div className={`nc-page ${styles.finance}`}>
       <header className={`nc-page-head ${styles.header}`}>
         <div><h1 className="nc-title">Dashboard</h1><p>{date.format(now)}</p></div>
-        <Link href="/admin/reports" className="nc-btn">Laporan penerimaan <span aria-hidden="true">↗</span></Link>
+        <div className={styles.headerActions}>
+          <Link href="/admin/bookings?payment=REVIEW" className={styles.textLink}>Tinjau pembayaran <span aria-hidden="true">→</span></Link>
+          <Link href="/admin/reports" className="nc-btn">Laporan penerimaan <span aria-hidden="true">↗</span></Link>
+        </div>
       </header>
+
+      {analytics.isOwner && stats.activeServices === 0 && (
+        <section className={styles.panel} aria-labelledby="setup-heading">
+          <div className={styles.sectionHead}>
+            <div>
+              <h2 id="setup-heading">Siapkan reservasi online</h2>
+              <p>Belum ada layanan aktif. Tambahkan layanan dan tentukan jam praktik agar pasien dapat memilih jadwal.</p>
+            </div>
+          </div>
+          <div className={styles.headerActions}>
+            <Link href="/admin/services" className="nc-btn">Kelola layanan</Link>
+            <Link href="/admin/schedule" className={styles.textLink}>Atur jam praktik <span aria-hidden="true">→</span></Link>
+          </div>
+        </section>
+      )}
 
       <div className={styles.overview}>
         <section className={styles.cashCard}>

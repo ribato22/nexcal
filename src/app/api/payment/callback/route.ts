@@ -1,8 +1,5 @@
-import { after, NextRequest, NextResponse } from "next/server";
-import { format } from "date-fns";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { notifyBookingConfirmed } from "@/lib/whatsapp";
-import { pushBookingToCalendar } from "@/lib/gcal";
 import { MidtransProvider, parseMidtransNotification } from "@/lib/payment/midtrans";
 import { applyMidtransStatus, recordMidtransPayment } from "@/lib/payment/receipts";
 
@@ -18,18 +15,10 @@ export async function POST(request: NextRequest) {
       where: { id: bookingId },
       select: {
         id: true,
-        userId: true,
         paymentGateway: true,
         dpAmount: true,
         totalPrice: true,
-        patientName: true,
-        patientPhone: true,
-        patientNotes: true,
-        startTime: true,
-        endTime: true,
-        managementToken: true,
-        serviceType: { select: { name: true, duration: true, isVirtual: true } },
-        user: { select: { clinicName: true, organizationId: true } },
+        user: { select: { organizationId: true } },
       },
     });
     if (booking?.paymentGateway !== "MIDTRANS") {
@@ -48,47 +37,16 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Verification unavailable" }, { status: 503 });
       case "PENDING":
       case "FAILED":
+      case "EXPIRED":
       case "DENIED_OR_CANCELLED":
       case "REVIEW":
         await applyMidtransStatus(booking.id, verified.status);
         break;
       case "IGNORED":
         break;
-      case "PAID": {
-        const { confirmed } = await recordMidtransPayment(booking.id, verified.amount, verified.receivedAt);
-        if (!confirmed) break;
-
-        after(async () => {
-          const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-          const organizationId = booking.user.organizationId;
-          const notification = notifyBookingConfirmed({
-            patientName: booking.patientName,
-            patientPhone: booking.patientPhone,
-            serviceName: booking.serviceType.name,
-            date: booking.startTime,
-            startTime: format(booking.startTime, "HH:mm"),
-            duration: booking.serviceType.duration,
-            clinicName: booking.user.clinicName || undefined,
-            organizationId,
-            manageUrl: `${appUrl}/booking/manage/${booking.managementToken}`,
-          });
-          const calendar = pushBookingToCalendar({
-            userId: booking.userId,
-            patientName: booking.patientName,
-            patientPhone: booking.patientPhone,
-            serviceName: booking.serviceType.name,
-            startTime: booking.startTime,
-            endTime: booking.endTime,
-            notes: booking.patientNotes,
-            clinicName: booking.user.clinicName,
-            organizationId,
-            isVirtual: booking.serviceType.isVirtual,
-            bookingId: booking.id,
-          }).catch(() => console.warn("[Midtrans] Calendar confirmation unavailable."));
-          await Promise.all([notification, calendar]);
-        });
+      case "PAID":
+        await recordMidtransPayment(booking.id, verified.amount, verified.receivedAt);
         break;
-      }
     }
 
     return NextResponse.json({ status: "ok" });

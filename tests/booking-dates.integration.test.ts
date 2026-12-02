@@ -4,6 +4,77 @@ import test from "node:test";
 import { addDays, addWeeks, format, nextMonday } from "date-fns";
 import nextCache from "next/cache";
 
+test("Google Calendar receives private appointments at the correct instants, including virtual bookings", async (t) => {
+  assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide NEXCAL_TEST_DATABASE_URL for a disposable, migrated database");
+  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  const { reconcileBookingCalendar } = await import("../src/lib/gcal");
+  const { prisma } = await import("../src/lib/prisma");
+  const fixture = randomUUID();
+  const grantId = randomUUID();
+  const clinic = await prisma.organization.create({
+    data: {
+      name: "Calendar fixture", slug: fixture, gcalClientId: "fixture", gcalClientSecret: "fixture",
+      members: { create: {
+        name: "Provider", email: `${fixture}@example.invalid`, hashedPassword: "unused",
+        googleAccessToken: "fixture", googleRefreshToken: "fixture", googleTokenExpiry: addDays(new Date(), 1),
+        googleCalendarGrantId: grantId,
+      } },
+    },
+    select: { id: true, members: { select: { id: true } } },
+  });
+  const userId = clinic.members[0].id;
+  t.after(async () => {
+    try {
+      await prisma.user.delete({ where: { id: userId } });
+      await prisma.organization.delete({ where: { id: clinic.id } });
+    } finally { await prisma.$disconnect(); }
+  });
+  const startTime = new Date(2035, 0, 9, 0, 15);
+  const endTime = new Date(2035, 0, 9, 0, 45);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const service = await prisma.serviceType.create({ data: { userId, name: "Private consultation", duration: 30, isVirtual: true } });
+  const booking = await prisma.booking.create({ data: {
+    userId, serviceTypeId: service.id, date: startTime, startTime, endTime,
+    patientName: "Private patient", patientPhone: "0000000000", patientNotes: "Sensitive fixture note",
+  } });
+  const details = {
+    grantId, eventId: randomUUID().replaceAll("-", ""), revision: 1, operation: "upsert" as const,
+    userId, organizationId: clinic.id, startTime, endTime, bookingId: booking.id,
+    patientName: booking.patientName, patientPhone: booking.patientPhone, serviceName: service.name,
+    notes: booking.patientNotes, clinicName: "Private clinic",
+  };
+  const createEventsUrl = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+  const mockMeetUrl = "https://meet.google.com/fixture";
+  const post = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const target = new URL(url);
+    if (init.method === "GET") {
+      assert.equal(target.origin + target.pathname, createEventsUrl + "/" + details.eventId);
+      return new Response(null, { status: 404 });
+    }
+    assert.equal(init.method, "POST");
+    assert.equal(target.origin + target.pathname, createEventsUrl);
+    const event = JSON.parse(String(init.body));
+    return Response.json({ ...event, etag: '"fixture"', hangoutLink: mockMeetUrl });
+  });
+  const expected = {
+    id: details.eventId, summary: "Janji terkonfirmasi", visibility: "private",
+    start: { dateTime: startTime.toISOString(), timeZone }, end: { dateTime: endTime.toISOString(), timeZone },
+    extendedProperties: { private: { nexcalEvent: details.eventId, nexcalRevision: "1" } },
+    reminders: { useDefault: false, overrides: [{ method: "popup", minutes: 30 }] },
+  };
+  assert.deepEqual(await reconcileBookingCalendar({ ...details, isVirtual: false }), { meetingUrl: null });
+  assert.equal(new URL(String(post.mock.calls[1].arguments[0])).searchParams.has("conferenceDataVersion"), false);
+  assert.deepEqual(JSON.parse(String(post.mock.calls[1].arguments[1]?.body)), expected);
+
+  assert.deepEqual(await reconcileBookingCalendar({ ...details, isVirtual: true }), { meetingUrl: mockMeetUrl });
+  assert.equal(new URL(String(post.mock.calls[3].arguments[0])).searchParams.get("conferenceDataVersion"), "1");
+  const virtualEvent = JSON.parse(String(post.mock.calls[3].arguments[1]?.body));
+  assert.deepEqual(virtualEvent, {
+    ...expected, summary: "Janji NexCal", conferenceData: { createRequest: { requestId: details.eventId, conferenceSolutionKey: { type: "hangoutsMeet" } } },
+  });
+  assert.equal(post.mock.callCount(), 4);
+});
+
 test("booking and rescheduling preserve the selected calendar date in PostgreSQL", async (t) => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide NEXCAL_TEST_DATABASE_URL for a disposable, migrated database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
@@ -82,4 +153,143 @@ test("booking and rescheduling preserve the selected calendar date in PostgreSQL
     await prisma.booking.deleteMany({ where: { userId: provider.id } });
     await prisma.user.delete({ where: { id: provider.id } });
   }
+});
+
+test("deactivating a service closes new bookings and keeps an existing patient's appointment manageable", async (t) => {
+  assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide NEXCAL_TEST_DATABASE_URL for a disposable, migrated database");
+  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  const { prisma } = await import("../src/lib/prisma");
+  const { createBookingAction } = await import("../src/actions/booking");
+  const { getAvailableSlotsAction } = await import("../src/actions/slots");
+  const { getBookingByToken, rescheduleBookingByPatient } = await import("../src/actions/booking-manage");
+  t.mock.method(nextCache, "revalidatePath", () => {});
+  const outbound = t.mock.method(globalThis, "fetch", async () => { throw new Error("Unexpected outbound request"); });
+  const monday = nextMonday(addWeeks(new Date(), 1));
+  const day = format(monday, "yyyy-MM-dd");
+  const provider = await prisma.user.create({
+    data: {
+      email: `service-availability-${randomUUID()}@example.invalid`, name: "Service availability fixture", hashedPassword: "unused",
+      serviceTypes: { create: { name: "Consultation", duration: 30, price: 350000, dpPercentage: 50 } },
+      schedules: { create: { dayOfWeek: 1, startTime: "09:00", endTime: "11:00" } },
+    },
+    include: { serviceTypes: true },
+  });
+  t.after(async () => {
+    try {
+      await prisma.booking.deleteMany({ where: { userId: provider.id } });
+      await prisma.user.delete({ where: { id: provider.id } });
+    } finally { await prisma.$disconnect(); }
+  });
+  const serviceId = provider.serviceTypes[0].id;
+  const existing = await prisma.booking.create({
+    data: {
+      serviceTypeId: serviceId, userId: provider.id, date: new Date(day),
+      startTime: new Date(monday.getFullYear(), monday.getMonth(), monday.getDate(), 9),
+      endTime: new Date(monday.getFullYear(), monday.getMonth(), monday.getDate(), 9, 30),
+      patientName: "Existing patient", patientPhone: "0000000000",
+    },
+  });
+  const form = new FormData();
+  for (const [key, value] of Object.entries({
+    serviceTypeId: serviceId, date: day, startTime: "10:00", patientName: "New patient", patientPhone: "0000000000",
+  })) form.set(key, value);
+
+  const open = await getAvailableSlotsAction(day, serviceId);
+  assert.ok(open.slots.some(slot => slot.startTime === "10:00" && slot.available));
+  await prisma.serviceType.update({ where: { id: serviceId }, data: { isActive: false } });
+  const attempt = await createBookingAction({ success: false, error: null, bookingId: null, summary: null }, form);
+  assert.equal(attempt.success, false);
+  assert.match(attempt.error ?? "", /layanan/i);
+  assert.equal(attempt.bookingId, null);
+  assert.equal(attempt.summary, null);
+  const closed = await getAvailableSlotsAction(day, serviceId);
+  assert.deepEqual(closed.slots, []);
+  assert.match(closed.error ?? "", /layanan/i);
+  assert.equal(await prisma.booking.count({ where: { serviceTypeId: serviceId } }), 1);
+  assert.equal(outbound.mock.callCount(), 0);
+
+  assert.ok(await getBookingByToken(existing.managementToken));
+  const moved = await rescheduleBookingByPatient(existing.managementToken, day, "10:00");
+  assert.equal(moved.success, true, moved.error);
+});
+
+test("the private slot picker and final change apply the same schedule, booking and notice rules", async (t) => {
+  assert.ok(process.env.NEXCAL_TEST_DATABASE_URL);
+  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  const { prisma } = await import("../src/lib/prisma");
+  const { getRescheduleTimes, rescheduleBookingByPatient } = await import("../src/actions/booking-manage");
+  t.mock.method(nextCache, "revalidatePath", () => {});
+  const monday = nextMonday(addWeeks(new Date(), 2));
+  const day = format(monday, "yyyy-MM-dd");
+  const at = (hour: number, minute = 0) => new Date(monday.getFullYear(), monday.getMonth(), monday.getDate(), hour, minute);
+  const provider = await prisma.user.create({
+    data: {
+      email: `reschedule-${randomUUID()}@example.invalid`, name: "Reschedule fixture", hashedPassword: "unused",
+      serviceTypes: { create: { name: "Archived consultation", duration: 30, bufferTime: 15, isActive: false } },
+      schedules: { create: { dayOfWeek: 1, startTime: "15:00", endTime: "16:00" } },
+      dateOverrides: { create: { date: new Date(day), isBlocked: false, startTime: "09:00", endTime: "13:00" } },
+    },
+    include: { serviceTypes: true },
+  });
+  t.after(async () => {
+    try {
+      await prisma.booking.deleteMany({ where: { userId: provider.id } });
+      await prisma.user.delete({ where: { id: provider.id } });
+    } finally { await prisma.$disconnect(); }
+  });
+  const base = { userId: provider.id, serviceTypeId: provider.serviceTypes[0].id, date: new Date(day), patientPhone: "0000000000" };
+  const visit = await prisma.booking.create({ data: { ...base, patientName: "Patient", startTime: at(9), endTime: at(9,30) } });
+  const token = visit.managementToken;
+  await prisma.booking.create({ data: { ...base, patientName: "Booked", startTime: at(10), endTime: at(10,30) } });
+  assert.deepEqual((await getRescheduleTimes(token, day)).times, ["11:00", "11:30", "12:00", "12:30"]);
+  const later = await prisma.booking.create({ data: {
+    ...base, date: new Date(format(addWeeks(monday, 2), "yyyy-MM-dd")), patientName: "Later visit",
+    startTime: addWeeks(at(9), 2), endTime: addWeeks(at(9, 30), 2),
+  } });
+  assert.ok((await getRescheduleTimes("invalid-token", day)).error);
+  assert.ok((await getRescheduleTimes(token, "2030-02-31")).error);
+  const today = format(new Date(), "yyyy-MM-dd");
+  assert.deepEqual((await getRescheduleTimes(token, today)).times, []);
+  assert.equal((await rescheduleBookingByPatient(token, day, "09:00")).success, false);
+  await prisma.booking.create({ data: { ...base, patientName: "New booking", startTime: at(11), endTime: at(11,30) } });
+  assert.equal((await rescheduleBookingByPatient(token, day, "11:00")).success, false);
+  const attempts = await Promise.all(["12:00", "12:30"].map(time => rescheduleBookingByPatient(token, day, time)));
+  assert.equal(attempts.filter(result => result.success).length, 1);
+  assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: visit.id } })).rescheduleCount, 1);
+  assert.ok((await getRescheduleTimes(token, day)).error);
+
+  await t.test("availability includes buffers crossing the start of the selected day", async () => {
+    const tuesday = format(addDays(monday, 1), "yyyy-MM-dd");
+    await prisma.dateOverride.create({ data: { userId: provider.id, date: new Date(tuesday), startTime: "00:00", endTime: "01:00", isBlocked: false } });
+    await prisma.booking.create({ data: { ...base, patientName: "Late appointment", startTime: at(23, 25), endTime: at(23, 55) } });
+    assert.deepEqual((await getRescheduleTimes(later.managementToken, tuesday)).times, ["00:30"]);
+  });
+  await t.test("the notice period applies to the current appointment and the proposed time", async (st) => {
+    await prisma.dateOverride.updateMany({ where: { userId: provider.id, date: new Date(day) }, data: { endTime: "14:00" } });
+    assert.ok((await getRescheduleTimes(later.managementToken, day)).times.includes("09:00"));
+    st.mock.timers.enable({ apis: ["Date"], now: addDays(at(11, 45), -1) });
+    const early = await prisma.booking.findFirstOrThrow({ where: { userId: provider.id, patientName: "Booked" } });
+    assert.ok((await getRescheduleTimes(early.managementToken, day)).error);
+    const offered = await getRescheduleTimes(later.managementToken, day);
+    assert.equal(offered.error, null);
+    assert.ok(offered.times.includes("13:30"));
+    assert.ok(offered.times.every(time => time >= "11:45"));
+    assert.equal((await rescheduleBookingByPatient(later.managementToken, day, "09:00")).success, false);
+  });
+  await t.test("a new booking and simultaneous reschedule cannot claim adjacent slots inside the buffer", async () => {
+    const { createBookingAction } = await import("../src/actions/booking");
+    await prisma.serviceType.update({ where: { id: base.serviceTypeId }, data: { isActive: true } });
+    const targetDay = format(addWeeks(monday, 1), "yyyy-MM-dd");
+    assert.deepEqual((await getRescheduleTimes(later.managementToken, targetDay)).times, ["15:00", "15:30"]);
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      serviceTypeId: base.serviceTypeId, date: targetDay, startTime: "15:00", patientName: "Another patient", patientPhone: "0000000000",
+    })) form.set(key, value);
+    const attempts = await Promise.all([
+      createBookingAction({ success: false, error: null, summary: null, bookingId: null }, form),
+      rescheduleBookingByPatient(later.managementToken, targetDay, "15:30"),
+    ]);
+    assert.equal(attempts.filter(result => result.success).length, 1);
+    assert.equal(await prisma.booking.count({ where: { userId: provider.id, date: new Date(targetDay) } }), 1);
+  });
 });

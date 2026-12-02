@@ -177,6 +177,27 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     }
   });
 
+  await t.test("the review queue combines reservation filters without crossing staff or organization scopes", async () => {
+    const { getBookings } = await import("../src/actions/admin-bookings");
+    const awaitingReview = await makeBooking(owner.id, owner.serviceTypes[0].id, oldDate, "COMPLETED", "REVIEW");
+    await prisma.booking.update({ where: { id: awaitingReview.id }, data: { legacyPaymentReview: true, patientName: "Owner review" } });
+    await makeBooking(other.id, other.serviceTypes[0].id, oldDate, "CANCELLED", "REVIEW");
+    const ids = (rows: { id: string }[]) => rows.map(row => row.id).sort();
+    try {
+      signedIn = { id: staff.id, role: "STAFF", organizationId: org.id };
+      assert.deepEqual(ids(await getBookings({ reviewOnly: true })), [cancelled.id]);
+      assert.deepEqual(ids(await getBookings({ reviewOnly: true, search: "Owner review" })), []);
+
+      signedIn = { id: owner.id, role: "OWNER", organizationId: org.id };
+      assert.deepEqual(ids(await getBookings({ reviewOnly: true })), [cancelled.id, awaitingReview.id].sort());
+      assert.deepEqual(ids(await getBookings({ reviewOnly: true, status: "CANCELLED", search: "fixture" })), [cancelled.id]);
+      assert.deepEqual(ids(await getBookings({ reviewOnly: true, status: "CANCELLED", search: "Owner review" })), []);
+      assert.ok(ids(await getBookings({})).includes(deposit.id));
+    } finally {
+      signedIn = { id: owner.id, role: "OWNER", organizationId: org.id };
+    }
+  });
+
   await t.test("payment history survives booking and staff deletion attempts", async () => {
     t.mock.method(nextCache, "revalidatePath", () => {});
     const { deleteStaffAction } = await import("../src/actions/staff");

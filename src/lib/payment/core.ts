@@ -32,6 +32,7 @@ export interface CreateTransactionInput {
   serviceName: string;
   /** Nama klinik/bisnis (untuk branding di halaman pembayaran) */
   merchantName?: string;
+  hold?: { minutes: number; dueAt: Date };
 }
 
 /**

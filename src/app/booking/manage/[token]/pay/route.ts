@@ -8,7 +8,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
   const booking = token.length >= 10 ? await prisma.booking.findUnique({
     where: { managementToken: token },
     select: {
-      status: true, paymentStatus: true, paymentGateway: true, paymentUrl: true, totalPrice: true,
+      status: true, paymentStatus: true, paymentGateway: true, paymentUrl: true, totalPrice: true, paymentDueAt: true,
       _count: { select: { receipts: true } },
     },
   }) : null;

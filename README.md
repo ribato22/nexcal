@@ -1,9 +1,8 @@
 <h1 align="center">🗓️ NexCal</h1>
 
 <p align="center">
-  <strong>The Self-Hosted Booking Platform That Rivals Premium SaaS</strong><br/>
-  Multi-provider scheduling, built-in payments, Google Calendar sync, WhatsApp notifications — all in a single Docker container you own.<br/>
-  Zero subscription fees. Zero vendor lock-in. 100% yours.
+  <strong>Self-hosted booking and payment tracking for Indonesian clinics</strong><br/>
+  Patients book a practitioner. Staff collect deposits and settle the balance. Owners see the clinic’s receipts in rupiah.
 </p>
 
 <p align="center">
@@ -20,11 +19,24 @@
 
 ## ✨ What is NexCal?
 
-**NexCal** is a production-grade, self-hosted appointment scheduling platform built for **teams** — clinics with multiple doctors, salons with many stylists, consulting firms, studios, and any business with multiple practitioners.
+Run one NexCal installation per practice. Its public booking page brings the practice’s active practitioners together, and patients use a private link to manage their appointments. The interface is in Indonesian. Other service teams with the same workflow can use it too.
 
-Unlike other open-source booking tools, NexCal ships with features you'd normally pay $50+/month for: **built-in payment gateway, virtual consultations via Google Meet, business intelligence dashboard, smart scheduling engine, and WhatsApp notifications** — all running on your own server.
+Docker Compose runs the application and PostgreSQL on a server you choose. Booking and cashier payments work on their own. Connecting Midtrans, Google Calendar or WhatsApp shares the data needed for that integration with the configured provider.
 
-> **One `docker compose up` and you're live.** No sign-ups. No monthly fees. No data leaving your server.
+[Install NexCal and create the clinic’s first owner](#self-hosting-guide)
+
+### Follow one booking from the patient to the cashier
+
+| In NexCal | What happens to the example booking |
+|---|---|
+| Public booking page | A patient chooses a Rp350,000 service with a 50% deposit and selects an available time. |
+| Midtrans Snap | Midtrans confirms Rp175,000. NexCal records the deposit and leaves Rp175,000 due. |
+| **Admin → Reservasi** | The cashier opens the same booking and selects **Catat pelunasan kasir** after receiving the remaining Rp175,000. The balance becomes zero. |
+| **Laporan penerimaan** | The booking filter shows two receipts, one from Midtrans and one from the cashier, with a gross total of Rp350,000. |
+
+![Phone views of the clinic dashboard and the selected Sandbox booking’s receipt report, with two Rp175,000 payments](docs/screenshots/buku-janji/mobile.png)
+
+The dashboard in this Sandbox example includes other bookings and shows Rp450,000 for the month. The selected booking contributes Rp350,000. [View the desktop dashboard and report](docs/screenshots/buku-janji/desktop.png)
 
 ---
 
@@ -36,7 +48,7 @@ Patients can pay a deposit or the full service price through Midtrans Snap.
 
 | Feature | Detail |
 |---------|--------|
-| **SaaS-Ready Config** | Server Key, Client Key, and Production mode configured via Admin → Settings (no `.env` needed!) |
+| **Clinic settings** | The owner configures Midtrans keys and environment under **Admin → Settings**. |
 | **Gateway** | Midtrans Snap checkout with server-side verification |
 | **DP (Down Payment) Support** | Set a deposit percentage per service. A verified deposit confirms the appointment and leaves the balance due. |
 | **Cashier** | Record the outstanding balance once, including after the appointment. The portal and admin show how much has been received. |
@@ -45,21 +57,29 @@ Patients can pay a deposit or the full service price through Midtrans Snap.
 
 In **Admin → Settings**, select Sandbox or Production. From **Settings → Access Keys** in the same Midtrans environment, copy the **Server Key** and **Signature Secret Key** into their matching fields. The Server Key needs **Snap Checkout** write access to create a checkout and access to read transaction status. The Client Key can be left empty for redirect checkout. Older integrations can leave the signing secret unset if Midtrans still uses their original Server Key to sign notifications. [Midtrans access keys and permissions](https://docs.midtrans.com/docs/access-keys)
 
+The settings page shows whether a Midtrans Server Key or Signature Secret Key, MultiWA API Key, or Google Client Secret has been saved. Leave a secret field blank to keep its current value. Enter a replacement or select the option to remove the saved value. When changing a Google OAuth client or a MultiWA destination, supply the matching secret or explicitly remove the old one. Removing a saved key clears the organization's override. A separately configured set of environment credentials may still apply.
+
 Set the **Payment Notification URL** in Midtrans to `https://YOUR-DOMAIN/api/payment/callback`. NexCal checks the notification signature with the signing secret, then uses the Server Key to confirm the order, IDR amount and payment state with the Get Status API. Replacing the stored signing secret takes effect immediately, so retries signed with the previous key will fail verification. The browser return page directs the patient to their private booking link. [Midtrans access keys](https://docs.midtrans.com/docs/access-keys) · [Midtrans notification setup](https://docs.midtrans.com/docs/https-notification-webhooks) · [Get transaction status](https://docs.midtrans.com/reference/get-transaction-status)
 
 For a Rp200,000 service with a 50% deposit, a successful checkout records Rp100,000. The cashier can then record the remaining Rp100,000. The dashboard reports gross receipts in the period received, including receipts on subsequently cancelled appointments. A current checkout without a provider timestamp uses the first verified observation. A payment received after cancellation stays on the cancelled booking for review. Check it, refunds, chargebacks, reversals and excess payments against the merchant statement. Fees and refunds are excluded from the gross-receipts calculation.
 
 **Upgrading an existing installation.** Older releases stored a single paid flag without an auditable amount or payment time. During migration, previously paid bookings with a positive price are marked **Perlu rekonsiliasi**. They keep their appointment status and are excluded from collection while under review. For online payments, resend the notification from the Midtrans dashboard. If the verified payment covers only a deposit, use **Admin → Reservasi → Rekonsiliasi pembayaran lama** to confirm the remaining balance against the cash records. For offline payments, use the same action to confirm the amount supported by records. Historical amounts with unknown receipt dates count towards the booking balance and are excluded from period reports.
 
+Open **Dashboard → Tinjau pembayaran** to find bookings with a payment that needs review, including older or cancelled appointments. Search by patient or filter by appointment status to narrow the list. Staff see their own bookings and organization owners see their team's bookings.
+
 ### 💻 Virtual Consultations (Google Meet)
 
 Turn any service into a virtual consultation with auto-generated Google Meet links.
+
+**Connect a practitioner's calendar.** Enable the Google Calendar API for the clinic’s Google Cloud project and create an OAuth client of type **Web application**. Register the exact redirect URI `https://YOUR-DOMAIN/api/gcal/callback`, using the same public origin as `NEXT_PUBLIC_APP_URL`. The clinic owner saves the client ID and secret under **Pengaturan → Integrasi organisasi**. Each practitioner then signs into their own NexCal account and selects **Hubungkan Google Calendar**. [Google’s web-server OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server)
+
+Complete consent in the browser where you started, within ten minutes. Starting again replaces the previous request. If consent expires or you switched NexCal accounts, return to **Pengaturan** and start again. Existing connected calendars survive the upgrade. Use a test calendar and a synthetic appointment to check your Google Cloud configuration before enabling virtual consultations for patients.
 
 | Feature | Detail |
 |---------|--------|
 | **Per-Service Toggle** | Mark services as "Konsultasi Online" from the service editor |
 | **Auto-Generated Meet Links** | Google Meet link created automatically when admin confirms booking |
-| **Confirmation Guard** | Virtual bookings cannot be confirmed if staff hasn't connected Google Calendar |
+| **Confirmation Guard** | A virtual appointment remains pending until its Meet link is ready. A verified deposit is recorded immediately. |
 | **Patient Portal** | Meet link displayed in patient's self-service portal after confirmation |
 | **Fallback UX** | Before confirmation, patients see "Tautan sedang diproses" placeholder |
 
@@ -106,7 +126,7 @@ Patients get a unique management link (`/booking/manage/[token]`) to:
 - 📋 View booking details, status, and payment info
 - 💳 Pay the initial deposit or full online charge and check the balance due at the cashier
 - 💻 Access Google Meet link (for virtual services)
-- 📅 Reschedule appointments (up to 24 hours before)
+- 📅 Reschedule once by choosing an available time for the same practitioner. Both the current appointment and the new time must be at least 24 hours away.
 - ❌ Cancel appointments (up to 24 hours before)
 
 ### 🏥 Admin Dashboard & Operations
@@ -118,19 +138,22 @@ Patients get a unique management link (`/booking/manage/[token]`) to:
 - 📅 **Date Overrides** — Block holidays, vacations, special dates
 - 🏷️ **Service Management** — Custom prices, durations, colors, buffer times, virtual toggle
 
-### ⚙️ Admin Settings (SaaS-Ready)
+### ⚙️ Integration settings
 
-All integrations configured from the UI — **no `.env` file editing required for tenants**.
+The clinic owner manages integration credentials from the admin interface.
 
 | Integration | Configuration |
 |-------------|---------------|
 | 💬 **WhatsApp** | MultiWA API URL, API Key, Session ID |
 | 📆 **Google Calendar** | OAuth Client ID & Secret |
 | 💳 **Midtrans** | Server Key, Signature Secret Key, optional Client Key, Production/Sandbox toggle |
+| **Calendar subscriptions** | Each practitioner can publish a private, read-only schedule for Outlook or Apple Calendar |
+| **Booking webhooks** | Each organization can configure an HTTPS receiver and signing key for booking events |
 
 ### 🔗 Integrations
-- 📢 **WhatsApp Notifications** — Auto-notify via [MultiWA](https://github.com/ribato22/MultiWA) on booking + payment confirmation
-- 📆 **Google Calendar Sync** — Confirmed bookings → provider's Google Calendar with Meet link
+- **WhatsApp notifications** follow booking creation, confirmation, rescheduling and cancellation. Google and WhatsApp jobs survive restarts. In **Reservasi**, staff can retry a failed job. If WhatsApp may already have accepted a message, check its delivery history before contacting the patient. [MultiWA](https://github.com/ribato22/MultiWA)
+- **Google Calendar** moves or removes the same event when a booking changes. New in-person events use **Janji terkonfirmasi** and virtual events use **Janji NexCal** while Meet is prepared. Patient names, contact details, service names and clinical notes stay out of the event. Staff must adjust events created before v2.7 manually because the previous version did not retain their IDs.
+- **Online payment deadlines** default to 30 minutes. Owners can change the window for new bookings under **Pengaturan → Midtrans**. The patient portal shows the deadline in the practice time zone. When it passes, the slot becomes available again. A verified payment received after release is recorded once and appears in **Reservasi → Pembayaran perlu ditinjau**. The clinic can contact the patient to arrange another appointment or resolve the payment. Existing bookings retain their previous terms. [Midtrans Snap expiry](https://docs.midtrans.com/reference/expire-a-snap-session)
 - 💳 **Midtrans Payment** — Snap API with redirect-based payment flow
 - 🔒 **Secure Auth** — Cookie-based authentication with bcrypt hashing
 
@@ -165,48 +188,58 @@ Cancelled and no-show bookings are automatically excluded, freeing up slots for 
 
 ---
 
-## 🚀 Self-Hosting Guide
+## Self-hosting guide
 
-### Prerequisites
-- [Docker](https://docs.docker.com/get-docker/) & [Docker Compose](https://docs.docker.com/compose/install/)
-- That's it! 🎉
+### Install a new clinic
 
-### Quick Start (Docker — Recommended)
+Use a Linux host with Git, Docker Compose v2 and OpenSSL. On Windows, run the same commands from your WSL home directory with Docker Desktop integration so the generated configuration uses Linux file permissions. [Docker Compose installation](https://docs.docker.com/compose/install/)
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/ribato22/nexcal.git
+git clone --branch v2.7.0 --depth 1 https://github.com/ribato22/nexcal.git
 cd nexcal
-
-# 2. Create environment file
-cp .env.production.example .env
-
-# 3. Edit .env — set your passwords and auth secret
-#    Generate auth secret: openssl rand -base64 32
-nano .env
-
-# 4. Launch! 🚀
-docker compose -f docker-compose.prod.yml up -d --build
-
-# 5. Open in browser
-open http://localhost:3000
+sh scripts/init-env.sh
 ```
 
-The app applies Prisma migrations at startup. On a fresh demo instance, set a custom `SEED_PASSWORD` in `.env` before starting Compose, then load the demo organization, users, schedules, and bookings:
+The setup script creates a private `.env` with a new database password and session secret. For manual setup on another platform, copy `.env.production.example` to a new `.env` and set both required secrets to independently generated values as described in the template. For an existing installation, keep its original `.env`. Keep a protected copy with your recovery records.
+
+Before first startup, edit `NEXCAL_TIMEZONE` to match the practice. New configurations use `Asia/Jakarta` (WIB). Use `Asia/Makassar` for WITA or `Asia/Jayapura` for WIT. For patients accessing the site remotely, set `NEXT_PUBLIC_APP_URL` to the clinic’s public HTTPS address and configure a reverse proxy before sharing the booking page. For a local trial, the supplied URL works as written.
+
+On an x86-64 Linux host with Docker Compose 2.24.4 or later, start the versioned application image with the release override. Keep both Compose files in the same checkout. The override uses the same network, PostgreSQL volume and environment as the source build.
+
+```bash
+nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
+release=https://github.com/ribato22/nexcal/releases/download/v2.7.0
+curl -fLO "$release/nexcal-2.7.0-linux-amd64.tar.gz"
+curl -fLO "$release/SHA256SUMS"
+sha256sum -c SHA256SUMS && docker load -i nexcal-2.7.0-linux-amd64.tar.gz
+docker pull postgres:16-alpine
+nexcal up -d --no-build --pull never --wait
+nexcal exec app node prisma/first-owner.mjs
+```
+
+To build locally, including on ARM64 hosts, run `docker compose -f docker-compose.prod.yml up -d --build --wait` in the tagged checkout. On a new installation, run `docker compose -f docker-compose.prod.yml exec app node prisma/first-owner.mjs` once the application is healthy. [Release notes](CHANGELOG.md) · [Upgrades and rollback](docs/upgrades.md)
+
+Hosts with registry access can use `nexcal pull app` to fetch the same image from GHCR. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.7.0)
+
+The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
+
+For a first check, book a free test service from the public page in a private browser window. Open the patient’s management link and compare the appointment time with **Admin → Reservasi**. Before accepting real bookings, practice restoring the database on a separate instance. [Backup and restore guide](docs/backup-and-restore.md)
+
+The booking migration uses PostgreSQL's `btree_gist` extension. For an existing deployment, ensure the migration role can install it or ask the database administrator to install it first. Resolve overlapping active bookings for the same provider before upgrading.
+
+**Upgrading an existing clinic.** Check the time zone in the running app before upgrading with `docker compose -f docker-compose.prod.yml exec app node -p "Intl.DateTimeFormat().resolvedOptions().timeZone"`. Preserve that zone in the new deployment. The original stock image used UTC, and Compose keeps UTC when `NEXCAL_TIMEZONE` is absent. Changing zones can move the displayed time of an existing appointment or the reporting day of a receipt.
+
+If an older installation still uses the credentials shipped in its example file, rotate them during maintenance. Change the existing PostgreSQL role’s password and the matching value in `.env` together. Changing `AUTH_SECRET` also signs current users out.
+
+> 💡 **After first login**, go to **Admin → Settings** to configure Midtrans, WhatsApp, and Google Calendar — all from the UI!
+
+### Optional multi-provider demo
+
+For a separate, empty demo installation, set a custom `SEED_PASSWORD` in `.env` before starting Compose. Skip first-owner setup on that instance and run the following command to load example staff, services, schedules and bookings. Running the seed again resets the demo providers' schedules.
 
 ```bash
 docker compose -f docker-compose.prod.yml exec app ./node_modules/.bin/prisma db seed
 ```
-
-Use the seed command on an empty demo database. It resets the demo providers' schedules if run again. For remote hosting, set `NEXT_PUBLIC_APP_URL` to the public URL and configure `APP_BIND_ADDRESS` for your reverse proxy.
-
-The booking migration uses PostgreSQL's `btree_gist` extension. For an existing deployment, ensure the migration role can install it or ask the database administrator to install it first. Resolve overlapping active bookings for the same provider before upgrading.
-
-Keep the application server in the same scheduling time zone when upgrading or moving an existing installation. New bookings and reschedules store the selected calendar date explicitly. The portal, availability checks, and reports use the scheduled start time to handle older bookings whose stored date may be one day early. The upgrade adds an index and leaves historical rows intact. If an installation has used several server time zones, check appointments near midnight against their original confirmations before correcting historical records.
-
-> 💡 **After first login**, go to **Admin → Settings** to configure Midtrans, WhatsApp, and Google Calendar — all from the UI!
-
-### Default Logins (Multi-Provider Demo)
 
 | Role | Email |
 |------|-------|
@@ -227,25 +260,49 @@ docker compose up -d
 # Install dependencies
 npm install
 
-# Apply the project migrations, then seed with a custom SEED_PASSWORD
+# Apply the project migrations and create the first owner on an empty database
 npx prisma migrate deploy
-npx prisma db seed
+node --env-file=.env prisma/first-owner.mjs
 
 # Start dev server
 npm run dev
 ```
 
-Run `sh tests/docker-smoke.sh` to verify startup, demo seeding, legacy booking migration, and slot reuse against a temporary PostgreSQL database.
+Run `sh tests/docker-smoke.sh` to verify startup, first-owner creation, optional demo seeding, legacy booking migration and slot reuse on an isolated Docker installation.
 
 Run `npm run test:calendar` for calendar and timezone unit tests. To exercise booking creation, rescheduling, and the patient portal data with PostgreSQL, set `NEXCAL_TEST_DATABASE_URL` to a disposable database with the project migrations applied, then run `npm run test:booking-dates`. CI repeats the integration test in UTC, Jakarta, and Los Angeles.
 
 With the same disposable database, run `npm run test:payments` for checkout, webhook retries, deposit and cashier balances, historical reconciliation and dashboard totals. The tests substitute local fixtures for Midtrans and send no real transactions.
+
+Run `npm run test:integrations` against the migrated test database to check private subscriptions, patient calendar downloads and outbound webhook delivery using a simulated receiver.
 
 ### External calendar availability (Outlook / ICS)
 
 In Outlook, open **Settings → Calendar → Shared calendars → Publish a calendar**, choose the smallest permission that exposes busy times, and copy the **ICS** link. In NexCal, sign in as the provider and paste it under **Admin → Settings → Kalender Eksternal (ICS)**. Other providers can use their public HTTPS or `webcal://` calendar link. Treat published links as private, since anyone with the link can read the published calendar.
 
 NexCal reads busy times for that provider. Slot browsing may use a feed downloaded in the last minute. Booking and patient rescheduling recheck the feed before saving. If the feed cannot be read, those bookings wait until it is reachable again or the provider disconnects it. Calendar changes must first appear in the feed published by Outlook or the other provider. Timed events use their calendar time zones and all-day events use the NexCal server's calendar day. Feeds using `RDATE`, `RECURRENCE-ID;RANGE=THISANDFUTURE`, or recurrences every second or minute are unsupported. Run `npm run test:calendar` to check ICS handling.
+
+### Subscribe to a practitioner's NexCal schedule
+
+Under **Pengaturan → Kalender pribadi**, activate the subscription and copy the private URL. In Outlook, choose **Add calendar → Subscribe from web**. On a Mac, choose **File → New Calendar Subscription**. Set `NEXT_PUBLIC_APP_URL` to the clinic's HTTPS address so the calendar service can reach it. [Outlook subscriptions](https://support.microsoft.com/en-us/outlook/add-a-calendar-in-outlook-on-the-web) · [Apple Calendar subscriptions](https://support.apple.com/guide/calendar/subscribe-to-calendars-icl1022/mac)
+
+The feed publishes confirmed appointment times with a generic title. Each refresh reflects the practitioner's current schedule, including rescheduled and cancelled bookings. Refresh timing depends on the calendar app. Anyone with the private URL can read it. The practitioner can replace a lost link or revoke access from the same settings card. Revocation prevents future downloads. Previously downloaded entries may remain on the subscriber's device.
+
+### Send booking events to n8n or another webhook receiver
+
+1. Configure a receiver that accepts HTTPS POST requests. For n8n, choose the **Webhook** trigger, enable **Raw Body**, publish the workflow and copy its production URL. [n8n Webhook trigger](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.webhook/)
+2. As the clinic owner, open **Pengaturan → Integrasi organisasi → Webhook reservasi**. Enter the receiver's public HTTPS URL and a random shared signing key of 32–256 characters. For example, generate one with `openssl rand -hex 32` and store it at both ends.
+3. Select **Kirim uji**. Check the incoming `webhook.test` event in the receiver, then select **Perbarui status** in NexCal. A successful receiver returns HTTP 2xx.
+
+Each JSON message has an event `id`, `type`, `occurredAt` and a `booking` object containing only `id`, `status`, `startAt` and `endAt`. The test message sets `booking` to `null`. Automations can filter on `booking.created`, `booking.confirmed`, `booking.rescheduled`, `booking.cancelled`, `booking.completed`, `booking.no_show` or `booking.pending`. Delivery begins when the owner enables the endpoint.
+
+Verify the `X-NexCal-Signature` header against `sha256=` followed by the lowercase hex HMAC-SHA256 of the ASCII value of `X-NexCal-Timestamp`, a period, and the exact raw request body, using the shared key. Compare in constant time, check that the Unix timestamp is recent, and handle each event ID only once.
+
+The self-hosted app retries failed deliveries after 1 minute, 5 minutes, 30 minutes and 2 hours. Each request has a 5-second deadline. Replacing or disabling the endpoint discards its outstanding queue. A request already in flight can still reach the old receiver.
+
+### Save one appointment to a patient's calendar
+
+Patients can download an `.ics` file from their private booking page once the clinic confirms the appointment. Opening it in a calendar app saves a copy of the appointment. After a reschedule, download the updated file. After a cancellation, remove the saved appointment from the calendar.
 
 ---
 
@@ -280,7 +337,7 @@ nexcal/
 ├── Dockerfile                  # Multi-stage production build (standalone)
 ├── docker-compose.yml          # Dev (PostgreSQL only)
 ├── docker-compose.prod.yml     # Production (app + PostgreSQL)
-└── docker-entrypoint.sh        # Auto-migration + seed on startup
+└── docker-entrypoint.sh        # Apply migrations and start the app
 ```
 
 ---
@@ -291,18 +348,18 @@ Owners configure Midtrans, Google Calendar and WhatsApp for their organization i
 
 NexCal checks the Server Key and optional Client Key against the selected environment before contacting Midtrans. If an existing organization has mismatched keys, correct them in **Admin → Settings** to resume online payments. Bookings and cashier payments remain available in the meantime.
 
-### Server-Level (Required in `.env`)
+### Production Compose settings
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `DATABASE_URL` | ✅ | PostgreSQL connection string |
-| `AUTH_SECRET` | ✅ | Secret for signing auth tokens (`openssl rand -base64 32`) |
-| `AUTH_TRUST_HOST` | ✅ | Set `true` behind a reverse proxy |
+| `POSTGRES_PASSWORD` | ✅ | Generated password for the bundled database. Compose builds the app’s connection string from the PostgreSQL settings. |
+| `AUTH_SECRET` | ✅ | Generated session secret. Preserve it across upgrades. |
+| `NEXCAL_TIMEZONE` | ❌ | Practice’s IANA time zone for scheduling and receipt reporting. |
 | `NEXT_PUBLIC_APP_URL` | ✅ | Public URL (e.g., `https://booking.yourdomain.com`) |
 | `NEXT_PUBLIC_APP_NAME` | ❌ | Display name (default: "NexCal") |
 | `SEED_PASSWORD` | ❌ | Custom password required when running the demo seed |
 
-### Tenant-Level (Configured via Admin → Settings UI)
+### Clinic settings under Admin → Settings
 
 | Integration | Fields |
 |-------------|--------|
@@ -314,15 +371,11 @@ NexCal checks the Server Key and optional Client Key against the selected enviro
 
 ---
 
-## 🌐 Deployment Recommendations
+## Operating a clinic installation
 
-| Strategy | Best For | Pros | Cons |
-|----------|----------|------|------|
-| **Docker on VPS** (DigitalOcean, Hetzner, AWS EC2) | Full control, single-tenant | Complete ownership, predictable cost ($5-10/mo), easy backup | Manual SSL/updates |
-| **Vercel + Neon/Supabase** | Serverless, zero-ops | Auto-scaling, free tier, built-in CDN | Cold starts, function timeouts, vendor lock-in |
-| **Docker on Coolify/CapRover** | Self-hosted PaaS | Git-push deploy, auto-SSL, still your server | Learning curve |
+The clinic can run the Docker installation itself or ask an IT partner to operate it. Give each independent clinic its own Compose project, database, domain and integration credentials. The public directory lists the practitioners in that installation.
 
-**Our recommendation:** For an Indonesian SaaS MVP, **Docker on a $6/mo Hetzner VPS** with Caddy (auto-SSL) gives you the best cost-to-performance ratio. Add Cloudflare as CDN for free.
+Agree who maintains HTTPS, installs updates, monitors backups and performs a recovery drill. The clinic owner manages practitioners, schedules and payment review in NexCal. Keep the domain and a recoverable copy of the database accessible to the clinic if its operator changes. [Backup and restore guide](docs/backup-and-restore.md)
 
 ---
 
@@ -346,24 +399,23 @@ Contributions, issues, and feature requests are welcome!
 
 ## 💡 Roadmap
 
-### ✅ Completed (v1.0 – v2.5)
+### Completed through v2.7.0
 - [x] Multi-provider support (organizations with OWNER/STAFF roles)
 - [x] Staff management UI & provider-aware booking wizard
-- [x] WhatsApp booking reminders (via [MultiWA](https://github.com/ribato22/MultiWA))
-- [x] Google Calendar sync (1-way push on confirm)
+- [x] WhatsApp booking status notifications via MultiWA
+- [x] Google Calendar event creation, rescheduling and cancellation
 - [x] ⏱️ Smart buffer time scheduling engine (v2.2)
 - [x] 💳 Gateway-agnostic payment system + Midtrans plugin (v2.3)
 - [x] 📊 Analytics dashboard with revenue tracking & BI (v2.4)
 - [x] 💻 Virtual consultations with auto Google Meet links (v2.5)
 - [x] 🏥 Patient self-service portal with reschedule/cancel (v2.5)
-- [x] ⚙️ SaaS-ready admin settings — Midtrans, GCal, WhatsApp via UI (v2.5)
+- [x] ⚙️ Clinic integration settings for Midtrans, Google Calendar and WhatsApp (v2.5)
 - [x] 🛡️ Payment guard, GCal error handling, past-time filter (v2.5)
+- [x] External calendar availability through Outlook and other ICS feeds (v2.6)
+- [x] Buku Janji interface, per-booking receipt ledger and first-owner setup (v2.7)
+- [x] Private calendar exports, signed booking webhooks and versioned Docker images (v2.7)
 
-### 🔮 Future (v3.0+)
-- [ ] 🔄 Recurring bookings — Weekly/monthly subscription schedules
-- [ ] 🌍 Multi-language support (i18n)
-- [ ] 📱 Progressive Web App (PWA) with push notifications
-- [ ] 🏪 Multi-tenant SaaS mode (shared instance, org isolation)
+The [roadmap](ROADMAP.md) lists workflows under consideration and the questions clinics can help answer.
 
 ---
 

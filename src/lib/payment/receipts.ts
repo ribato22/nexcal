@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { DataScope } from "@/lib/rbac";
+import { expiredBeforeCollection, paymentExpiredReason } from "./deposit-hold";
 
 export class PaymentActionError extends Error {}
 
@@ -13,7 +14,8 @@ async function lockBooking(tx: Prisma.TransactionClient, id: string, scope?: Boo
     where: { id, ...scope },
     select: {
       id: true, status: true, paymentStatus: true, totalPrice: true, dpAmount: true,
-      paymentGateway: true, legacyPaymentReview: true,
+      paymentGateway: true, legacyPaymentReview: true, paymentDueAt: true,
+      serviceType: { select: { isVirtual: true } },
       receipts: { select: { source: true, amount: true, receivedAt: true } },
     },
   });
@@ -54,26 +56,41 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
     const received = totalReceived(booking.receipts) + amount;
     const legacyPaymentReview = booking.legacyPaymentReview && received < booking.totalPrice;
     // Confirming an old DP establishes only the online portion of the historical balance.
-    const unresolved = booking.status === "CANCELLED" || booking.paymentStatus === "REFUNDED" ||
+    const expired = expiredBeforeCollection(booking);
+    const unresolved = expired || booking.status === "CANCELLED" || booking.paymentStatus === "REFUNDED" ||
       (booking.paymentStatus === "REVIEW" && !booking.legacyPaymentReview) || legacyPaymentReview;
     const paymentStatus = unresolved ? "REVIEW" : balanceStatus(received, booking.totalPrice);
-    const confirmed = booking.status === "PENDING" && (paymentStatus === "PAID" || paymentStatus === "PARTIAL");
+    const canConfirm = booking.status === "PENDING" && (paymentStatus === "PAID" || paymentStatus === "PARTIAL");
+    const confirmed = canConfirm && !booking.serviceType.isVirtual;
     await tx.booking.update({
       where: { id: bookingId },
-      data: { paymentStatus, legacyPaymentReview, ...(confirmed && { status: "CONFIRMED" }) },
+      data: {
+        paymentStatus, legacyPaymentReview, confirmationRequested: canConfirm && booking.serviceType.isVirtual,
+        ...(canConfirm && { meetingUrl: null }),
+        ...(expired && { status: "CANCELLED", cancelReason: paymentExpiredReason, paymentUrl: null }),
+        ...(confirmed && { status: "CONFIRMED" }),
+      },
     });
     return { confirmed };
   });
 }
 
-export function applyMidtransStatus(bookingId: string, event: "PENDING" | "FAILED" | "REVIEW" | "DENIED_OR_CANCELLED") {
+export function applyMidtransStatus(bookingId: string, event: "PENDING" | "FAILED" | "EXPIRED" | "REVIEW" | "DENIED_OR_CANCELLED") {
   if (event === "PENDING") return Promise.resolve();
   return prisma.$transaction(async tx => {
     const booking = await lockBooking(tx, bookingId);
     if (booking.paymentGateway !== "MIDTRANS" || booking.paymentStatus === "REFUNDED") return;
     const hasOnlineReceipt = booking.receipts.some(r => r.source === "MIDTRANS");
+    if (event === "EXPIRED" && booking.status === "PENDING" && !booking.receipts.length &&
+        ["UNPAID", "FAILED"].includes(booking.paymentStatus)) {
+      await tx.booking.update({ where: { id: bookingId }, data: { status: "CANCELLED", paymentStatus: "FAILED",
+        paymentUrl: null, confirmationRequested: false, cancelReason: paymentExpiredReason } });
+      return;
+    }
     if (event === "REVIEW" || (event === "DENIED_OR_CANCELLED" && hasOnlineReceipt)) {
-      await tx.booking.update({ where: { id: bookingId }, data: { paymentStatus: "REVIEW", legacyPaymentReview: false } });
+      await tx.booking.update({ where: { id: bookingId }, data: {
+        paymentStatus: "REVIEW", legacyPaymentReview: false, confirmationRequested: false,
+      } });
     } else if (!booking.receipts.length && booking.paymentStatus === "UNPAID") {
       await tx.booking.update({ where: { id: bookingId }, data: { paymentStatus: "FAILED" } });
     }
@@ -87,6 +104,7 @@ function checkDisplayedAmount(actual: number, displayed: number) {
 export function recordCashBalance(bookingId: string, scope: BookingScope, displayedBalance: number) {
   return prisma.$transaction(async tx => {
     const booking = await lockBooking(tx, bookingId, scope);
+    if (expiredBeforeCollection(booking)) throw new PaymentActionError("Batas waktu pembayaran sudah berakhir. Periksa reservasi sebelum menerima uang.");
     if (booking.paymentStatus === "PAID" &&
         booking.receipts.some(r => r.source === "MANUAL" && r.amount === displayedBalance)) return;
     if (["REFUNDED", "REVIEW"].includes(booking.paymentStatus) || ["CANCELLED", "NO_SHOW"].includes(booking.status)) {

@@ -167,7 +167,7 @@ test("distinguishes confirmed receipts, transitions, and unavailable verificatio
     [{ transaction_status: "deny", status_code: "500" }, "UNAVAILABLE"],
     [{ transaction_status: "deny" }, "DENIED_OR_CANCELLED"],
     [{ transaction_status: "cancel" }, "DENIED_OR_CANCELLED"],
-    [{ transaction_status: "expire" }, "FAILED"],
+    [{ transaction_status: "expire" }, "EXPIRED"],
     [{ transaction_status: "partial_refund" }, "REVIEW"],
     [{ transaction_status: "chargeback" }, "REVIEW"],
     [{ transaction_status: "unrecognized" }, "IGNORED"],

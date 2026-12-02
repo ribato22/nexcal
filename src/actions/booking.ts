@@ -2,12 +2,12 @@
 
 import { prisma } from "@/lib/prisma";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
-import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
+import { toDatabaseDate } from "@/lib/booking-date";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
 import { z } from "zod";
-import { getAvailableSlots, ScheduleSession, DateOverrideData, ExistingBooking } from "@/lib/slots";
-import { parse, startOfDay, addMinutes, format } from "date-fns";
-import { notifyBookingReceived } from "@/lib/whatsapp";
+import { lockProviderSchedule, readProviderSlots } from "@/lib/provider-slots";
+import { parse, startOfDay, addMinutes } from "date-fns";
+import { queueBookingReceived } from "@/lib/booking-lifecycle-queue";
 import { getPaymentProvider, isPaymentEnabled, calculatePaymentAmount } from "@/lib/payment/core";
 
 
@@ -51,6 +51,7 @@ export interface BookingResult {
     paymentUrl?: string; // URL redirect ke gateway pembayaran
     totalPrice?: number;
     paymentAmount?: number;
+    paymentDueAt?: string;
     manageUrl?: string;  // URL portal pasien (self-service)
   } | null;
 }
@@ -84,18 +85,17 @@ export async function createBookingAction(
 
     // Ambil data layanan
     const service = await prisma.serviceType.findUnique({
-      where: { id: serviceTypeId },
+      where: { id: serviceTypeId, isActive: true },
       select: { duration: true, bufferTime: true, userId: true, name: true, price: true, dpPercentage: true },
     });
 
-    if (!service) {
-      return { ...empty, error: "Layanan tidak ditemukan." };
-    }
+    const serviceUnavailable = "Layanan sudah tidak tersedia. Muat ulang halaman untuk memilih layanan lain.";
+    if (!service) return { ...empty, error: serviceUnavailable };
 
     // Ambil nama klinik/bisnis dan orgId dari pemilik
     const owner = await prisma.user.findUnique({
       where: { id: service.userId },
-      select: { clinicName: true, organizationId: true, calendarFeedUrl: true },
+      select: { clinicName: true, organizationId: true, calendarFeedUrl: true, organization: { select: { paymentHoldMinutes: true } } },
     });
 
     // Hitung waktu mulai dan selesai
@@ -108,64 +108,8 @@ export async function createBookingAction(
     // ============================================
     // LAPIS 2: Re-check slot sebelum insert
     // ============================================
-    const [schedules, overrides, bookings, calendarBusy] = await Promise.all([
-      prisma.schedule.findMany({
-        where: { userId: service.userId, isActive: true },
-        select: { dayOfWeek: true, startTime: true, endTime: true },
-      }),
-      prisma.dateOverride.findMany({
-        where: { userId: service.userId, date: toDatabaseDate(targetDate) },
-        select: { date: true, isBlocked: true, startTime: true, endTime: true },
-      }),
-      prisma.booking.findMany({
-        where: {
-          userId: service.userId,
-          startTime: bookingDayRange(targetDate),
-          status: { in: ["PENDING", "CONFIRMED"] },
-        },
-        select: { startTime: true, endTime: true, serviceType: { select: { bufferTime: true } } },
-      }),
-      getCalendarBusyPeriods(owner?.calendarFeedUrl, targetDate, service.bufferTime, true),
-    ]);
-
-    const scheduleSessions: ScheduleSession[] = schedules.map((s: { dayOfWeek: number; startTime: string; endTime: string }) => ({
-      dayOfWeek: s.dayOfWeek,
-      startTime: s.startTime,
-      endTime: s.endTime,
-    }));
-
-    const dateOverrides: DateOverrideData[] = overrides.map((o: { date: Date; isBlocked: boolean; startTime: string | null; endTime: string | null }) => ({
-      date: o.date,
-      isBlocked: o.isBlocked,
-      startTime: o.startTime,
-      endTime: o.endTime,
-    }));
-
-    const existingBookings: ExistingBooking[] = bookings.map((b: { startTime: Date; endTime: Date; serviceType: { bufferTime: number } }) => ({
-      startTime: b.startTime,
-      endTime: b.endTime,
-      bufferTime: b.serviceType.bufferTime,
-    }));
-
-    const availableSlots = getAvailableSlots(
-      targetDate,
-      scheduleSessions,
-      dateOverrides,
-      [...existingBookings, ...calendarBusy],
-      service.duration,
-      service.bufferTime
-    );
-
-    const isSlotAvailable = availableSlots.some(
-      (slot) => slot.startTime === startTime && slot.available
-    );
-
-    if (!isSlotAvailable) {
-      return {
-        ...empty,
-        error: "Maaf, slot ini sudah tidak tersedia. Silakan pilih waktu lain.",
-      };
-    }
+    const calendarBusy = await getCalendarBusyPeriods(owner?.calendarFeedUrl, targetDate, service.bufferTime, true);
+    const slotUnavailable = "Maaf, slot ini sudah tidak tersedia. Silakan pilih waktu lain.";
 
     // ============================================
     // LAPIS 3: Insert dengan DB constraint catch
@@ -173,35 +117,60 @@ export async function createBookingAction(
     try {
       // Hitung harga & DP
       const isPaid = service.price > 0;
+      const online = isPaid && await isPaymentEnabled(owner?.organizationId);
+      const holdMinutes = owner?.organization?.paymentHoldMinutes ?? 30;
       const paymentAmount = isPaid
         ? calculatePaymentAmount(service.price, service.dpPercentage)
         : 0;
+      const quoteChanged = "Rincian biaya telah berubah. Muat ulang halaman untuk memeriksa biaya terbaru sebelum memesan.";
+      const expectedTotal = formData.get("expectedTotal");
+      const expectedDueNow = formData.get("expectedDueNow");
+      if ((expectedTotal !== null || expectedDueNow !== null) &&
+          (expectedTotal !== String(service.price) || expectedDueNow !== String(online ? paymentAmount : 0))) {
+        return { ...empty, error: quoteChanged };
+      }
 
-      const booking = await prisma.booking.create({
-        data: {
-          userId: service.userId,
-          serviceTypeId,
-          date: toDatabaseDate(targetDate),
-          startTime: slotStart,
-          endTime: slotEnd,
-          patientName,
-          patientPhone,
-          patientNotes: patientNotes || null,
-          status: "PENDING",
-          // Payment fields
-          paymentStatus: isPaid ? "UNPAID" : "PAID", // Gratis = otomatis PAID
-          totalPrice: service.price,
-          dpAmount: paymentAmount,
-        },
+      const booking = await prisma.$transaction(async tx => {
+        // An admin can retire the service while the calendar is being checked.
+        // Hold a shared lock only through the insert, before contacting the payment gateway.
+        await lockProviderSchedule(tx, service.userId);
+        const active = await tx.$queryRaw<{ price: number; dp_percentage: number; duration: number; buffer_time: number }[]>`
+          SELECT price, dp_percentage, duration, buffer_time FROM service_types WHERE id = ${serviceTypeId} AND is_active FOR SHARE
+        `;
+        if (!active.length) return { error: serviceUnavailable };
+        const current = active[0];
+        if (current.price !== service.price || current.dp_percentage !== service.dpPercentage) return { error: quoteChanged };
+        if (current.duration !== service.duration || current.buffer_time !== service.bufferTime) return { error: slotUnavailable };
+        const slots = await readProviderSlots(targetDate, service, calendarBusy, tx);
+        if (!slots.some(slot => slot.startTime === startTime && slot.available)) return { error: slotUnavailable };
+        const created = await tx.booking.create({
+          data: {
+            userId: service.userId,
+            serviceTypeId,
+            date: toDatabaseDate(targetDate),
+            startTime: slotStart,
+            endTime: slotEnd,
+            patientName,
+            patientPhone,
+            patientNotes: patientNotes || null,
+            status: "PENDING",
+            paymentStatus: isPaid ? "UNPAID" : "PAID",
+            totalPrice: service.price,
+            dpAmount: paymentAmount,
+            paymentGateway: online ? "MIDTRANS" : null,
+            paymentDueAt: online ? addMinutes(new Date(), holdMinutes) : null,
+          },
+        });
+        await queueBookingReceived(tx, created.id);
+        return created;
       });
+      if ("error" in booking) return { ...empty, error: booking.error };
 
       // Jika layanan berbayar dan gateway dikonfigurasi → buat transaksi
       let paymentUrl: string | undefined;
-      if (isPaid && await isPaymentEnabled(owner?.organizationId)) {
+      if (online && booking.paymentDueAt) {
         try {
           const provider = getPaymentProvider(owner?.organizationId);
-          // A notification can arrive before Snap returns the checkout token.
-          await prisma.booking.update({ where: { id: booking.id }, data: { paymentGateway: provider.name } });
           const txResult = await provider.createTransaction({
             bookingId: booking.id,
             amount: paymentAmount,
@@ -209,18 +178,19 @@ export async function createBookingAction(
             customerPhone: patientPhone,
             serviceName: service.name,
             merchantName: owner?.clinicName || undefined,
+            hold: { minutes: holdMinutes, dueAt: booking.paymentDueAt },
           });
 
           if (txResult.success && txResult.paymentRefId) {
-            // Update booking dengan data pembayaran
-            await prisma.booking.update({
-              where: { id: booking.id },
+            const saved = await prisma.booking.updateMany({
+              where: { id: booking.id, status: "PENDING", paymentStatus: "UNPAID",
+                paymentDueAt: { gt: new Date() }, receipts: { none: {} } },
               data: {
                 paymentRefId: txResult.paymentRefId,
                 paymentUrl: txResult.paymentUrl || null,
               },
             });
-            paymentUrl = txResult.paymentUrl;
+            if (saved.count) paymentUrl = txResult.paymentUrl;
           }
         } catch (paymentErr) {
           // Payment gateway error tidak membatalkan booking
@@ -228,21 +198,8 @@ export async function createBookingAction(
         }
       }
 
-      // Fire-and-forget WhatsApp notification
       const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
       const manageUrl = `${appUrl}/booking/manage/${booking.managementToken}`;
-
-      notifyBookingReceived({
-        patientName,
-        patientPhone,
-        serviceName: service.name,
-        date: refDate,
-        startTime: format(slotStart, "HH:mm"),
-        duration: service.duration,
-        clinicName: owner?.clinicName || undefined,
-        organizationId: owner?.organizationId,
-        manageUrl,
-      });
 
       return {
         success: true,
@@ -255,7 +212,8 @@ export async function createBookingAction(
           patientName,
           paymentUrl: paymentUrl ? `${manageUrl}/pay` : undefined,
           totalPrice: isPaid ? service.price : undefined,
-          paymentAmount: isPaid ? paymentAmount : undefined,
+          paymentAmount: online ? paymentAmount : 0,
+          paymentDueAt: booking.paymentDueAt?.toISOString(),
           manageUrl,
         },
       };

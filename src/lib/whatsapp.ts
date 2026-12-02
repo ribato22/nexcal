@@ -1,14 +1,3 @@
-/**
- * ============================================================
- * NexCal — WhatsApp Notification via MultiWA
- * ============================================================
- * Non-blocking WhatsApp messaging via the MultiWA API Gateway.
- * Config priority: Organization DB settings → env vars fallback.
- * All functions are fire-and-forget: they will NEVER throw or
- * block the main booking flow, even if MultiWA is unreachable.
- * ============================================================
- */
-
 import { format } from "date-fns";
 import { id } from "date-fns/locale";
 import { prisma } from "@/lib/prisma";
@@ -35,20 +24,12 @@ interface WhatsAppConfig {
  */
 async function getConfig(organizationId?: string | null): Promise<WhatsAppConfig> {
   if (organizationId) {
-    try {
-      const org = await prisma.organization.findUnique({
-        where: { id: organizationId },
-        select: { multiwaUrl: true, multiwaApiKey: true, multiwaSessionId: true },
-      });
-      if (org?.multiwaUrl && org?.multiwaApiKey && org?.multiwaSessionId) {
-        return {
-          apiUrl: org.multiwaUrl,
-          apiKey: org.multiwaApiKey,
-          sessionId: org.multiwaSessionId,
-        };
-      }
-    } catch {
-      // Fall through to env
+    const org = await prisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { multiwaUrl: true, multiwaApiKey: true, multiwaSessionId: true },
+    });
+    if (org?.multiwaUrl && org?.multiwaApiKey && org?.multiwaSessionId) {
+      return { apiUrl: org.multiwaUrl, apiKey: org.multiwaApiKey, sessionId: org.multiwaSessionId };
     }
   }
   return {
@@ -58,38 +39,35 @@ async function getConfig(organizationId?: string | null): Promise<WhatsAppConfig
   };
 }
 
-// ============================================================
-// Core: sendWhatsApp — fire-and-forget HTTP POST
-// ============================================================
+export class WhatsAppDeliveryUncertainError extends Error {}
 
 async function sendWhatsApp(phone: string, message: string, config: WhatsAppConfig): Promise<void> {
   if (!config.apiUrl || !config.apiKey || !config.sessionId) return;
 
+  const url = `${config.apiUrl.replace(/\/+$/, "")}/api/sessions/${encodeURIComponent(config.sessionId)}/messages/send`;
+  let response: Response;
   try {
-    const normalizedPhone = normalizePhone(phone);
-    const url = `${config.apiUrl}/api/sessions/${config.sessionId}/messages/send`;
-
-    const response = await fetch(url, {
+    response = await fetch(url, {
       method: "POST",
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
         "X-API-Key": config.apiKey,
       },
       body: JSON.stringify({
-        to: normalizedPhone,
+        to: normalizePhone(phone),
         text: message,
       }),
       signal: AbortSignal.timeout(10_000),
     });
-
-    if (!response.ok) {
-      console.warn(
-        `[WhatsApp] Failed to send message to ${normalizedPhone}: ${response.status} ${response.statusText}`
-      );
-    }
-  } catch (err) {
-    console.warn(`[WhatsApp] Send failed (non-blocking):`, err instanceof Error ? err.message : err);
+  } catch {
+    // A lost acknowledgement may follow a successful send. A blind retry could deliver twice.
+    throw new WhatsAppDeliveryUncertainError("MultiWA delivery could not be verified.");
   }
+  if (response.status === 408 || response.status >= 500) {
+    throw new WhatsAppDeliveryUncertainError(`MultiWA delivery could not be verified (HTTP ${response.status}).`);
+  }
+  if (!response.ok) throw new Error(`MultiWA returned HTTP ${response.status}.`);
 }
 
 // ============================================================
@@ -111,13 +89,15 @@ function normalizePhone(phone: string): string {
 // Message Templates
 // ============================================================
 
-interface BookingInfo {
+export interface BookingInfo {
   patientName: string;
   patientPhone: string;
   serviceName: string;
   date: Date;
   startTime: string;
   duration: number;
+  isVirtual?: boolean;
+  status?: string;
   clinicName?: string;
   organizationId?: string | null;
   manageUrl?: string;
@@ -155,14 +135,14 @@ function buildBookingConfirmedMessage(info: BookingInfo): string {
     `🎉 *Booking Dikonfirmasi!*`,
     ``,
     `Halo *${info.patientName}*,`,
-    `Booking Anda telah *dikonfirmasi*. Silakan datang sesuai jadwal berikut:`,
+    `Booking Anda telah *dikonfirmasi*.`,
     ``,
     `📋 *Detail Booking:*`,
     `• Layanan: ${info.serviceName}`,
     `• Tanggal: ${formatDate(info.date)}`,
     `• Jam: ${info.startTime} (${info.duration} menit)`,
     ``,
-    `Mohon datang 10 menit sebelum jadwal.`,
+    info.isVirtual ? `Buka portal reservasi untuk bergabung melalui Google Meet.` : `Mohon datang 10 menit sebelum jadwal.`,
   ];
   if (info.manageUrl) {
     lines.push(``, `🔗 *Kelola Booking:* ${info.manageUrl}`);
@@ -189,28 +169,24 @@ function buildBookingCancelledMessage(info: BookingInfo, reason?: string | null)
   return lines.join("\n");
 }
 
-// ============================================================
-// Public API — Fire-and-Forget Notification Senders
-// ============================================================
-
-export function notifyBookingReceived(info: BookingInfo): void {
-  const message = buildBookingReceivedMessage(info);
-  (async () => {
-    const config = await getConfig(info.organizationId);
-    sendWhatsApp(info.patientPhone, message, config).catch(() => {});
-  })();
+function buildRescheduledMessage(info: BookingInfo): string {
+  return [
+    "*Jadwal reservasi berubah*", "", `Halo *${info.patientName}*,`,
+    `Jadwal baru untuk ${info.serviceName} ialah ${formatDate(info.date)}, pukul ${info.startTime} (${info.duration} menit).`,
+    ...(info.status === "CONFIRMED" ? ["Reservasi Anda sudah dikonfirmasi."]
+      : info.status === "PENDING" ? ["Reservasi Anda menunggu konfirmasi."] : []),
+    ...(info.manageUrl ? ["", `Kelola reservasi: ${info.manageUrl}`] : []),
+    "", `— ${info.clinicName || APP_NAME}`,
+  ].join("\n");
 }
 
-export async function notifyBookingConfirmed(info: BookingInfo): Promise<void> {
-  const message = buildBookingConfirmedMessage(info);
+export async function sendLifecycleWhatsApp(
+  kind: "received" | "confirmed" | "rescheduled" | "cancelled", info: BookingInfo, reason?: string | null,
+): Promise<void> {
+  const messages = {
+    received: buildBookingReceivedMessage, confirmed: buildBookingConfirmedMessage,
+    rescheduled: buildRescheduledMessage, cancelled: buildBookingCancelledMessage,
+  };
   const config = await getConfig(info.organizationId);
-  await sendWhatsApp(info.patientPhone, message, config);
-}
-
-export function notifyBookingCancelled(info: BookingInfo, reason?: string | null): void {
-  const message = buildBookingCancelledMessage(info, reason);
-  (async () => {
-    const config = await getConfig(info.organizationId);
-    sendWhatsApp(info.patientPhone, message, config).catch(() => {});
-  })();
+  await sendWhatsApp(info.patientPhone, messages[kind](info, reason), config);
 }

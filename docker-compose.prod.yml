@@ -2,8 +2,8 @@
 # NexCal — Production Docker Compose
 # ============================================================
 # Usage:
-#   cp .env.production.example .env    # Edit your secrets
-#   docker compose -f docker-compose.prod.yml up -d --build
+#   sh scripts/init-env.sh    # New clinic only. Then set the practice time zone and URL.
+#   docker compose -f docker-compose.prod.yml up -d --build --wait
 # ============================================================
 
 services:
@@ -30,12 +30,21 @@ services:
     ports:
       - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-3000}:3000"
     environment:
+      TZ: ${NEXCAL_TIMEZONE:-UTC}
+      NEXCAL_WEBHOOK_DELIVERY_DISABLED: "${NEXCAL_WEBHOOK_DELIVERY_DISABLED:-false}"
+      NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "${NEXCAL_LIFECYCLE_DELIVERY_DISABLED:-false}"
       DATABASE_URL: "postgresql://${POSTGRES_USER:-nexcal_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-nexcal_db}?schema=public"
       AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET in .env}
       AUTH_TRUST_HOST: "true"
       NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-NexCal}
       NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
       SEED_PASSWORD: ${SEED_PASSWORD:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login', { redirect: 'error' }).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 6
     depends_on:
       db:
         condition: service_healthy

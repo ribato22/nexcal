@@ -1,47 +1,21 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { buildGoogleAuthUrl } from "@/lib/gcal";
-import { prisma } from "@/lib/prisma";
+import { buildGoogleAuthUrl, getGCalConfig } from "@/lib/gcal";
+import { calendarActor, calendarCallbackUrl, startCalendarLink } from "@/lib/gcal-link";
 
-/**
- * GET /api/gcal/authorize
- * Redirects the authenticated admin to Google OAuth consent page.
- * Reads GCal credentials from Organization DB or env vars.
- */
 export async function GET() {
-  const session = await auth();
-  if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const actor = calendarActor(await auth());
+  if (!actor) return NextResponse.json({ error: "Silakan masuk terlebih dahulu." }, { status: 401 });
+
+  const config = await getGCalConfig(actor.organizationId);
+  if (!config.clientId || !config.clientSecret) {
+    return NextResponse.json({ error: "Isi Client ID dan Client Secret Google Calendar di Pengaturan." }, { status: 503 });
   }
+  const attempt = await startCalendarLink(actor);
+  if (!attempt) return NextResponse.json({ error: "Silakan masuk kembali." }, { status: 403 });
 
-  // Check if GCal is configured: DB first, then env
-  const orgId = session.user.organizationId;
-  let hasConfig = false;
-
-  if (orgId) {
-    const org = await prisma.organization.findUnique({
-      where: { id: orgId },
-      select: { gcalClientId: true, gcalClientSecret: true },
-    });
-    hasConfig = !!(org?.gcalClientId && org?.gcalClientSecret);
-  }
-
-  if (!hasConfig) {
-    // Fallback: check env vars
-    hasConfig = !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
-  }
-
-  if (!hasConfig) {
-    return NextResponse.json(
-      { error: "Google Calendar not configured. Silakan isi Client ID dan Client Secret di Settings terlebih dahulu." },
-      { status: 503 }
-    );
-  }
-
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-  const redirectUri = `${appUrl}/api/gcal/callback`;
-  const state = session.user.id; // Pass user ID as state for callback
-
-  const authUrl = await buildGoogleAuthUrl(redirectUri, state, orgId);
-  return NextResponse.redirect(authUrl);
+  const consentUrl = buildGoogleAuthUrl(calendarCallbackUrl(), attempt.state, attempt.challenge, config);
+  return NextResponse.redirect(consentUrl, {
+    headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
+  });
 }

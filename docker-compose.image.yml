@@ -1,0 +1,5 @@
+# Production services and volumes come from docker-compose.prod.yml.
+services:
+  app:
+    build: !reset null
+    image: ${NEXCAL_IMAGE:-ghcr.io/ribato22/nexcal:2.7.0}

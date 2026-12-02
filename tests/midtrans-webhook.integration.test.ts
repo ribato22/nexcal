@@ -28,8 +28,6 @@ test("Midtrans checkout and callbacks isolate merchants, recover from outages, a
   const { GET: openCheckout } = await import("../src/app/booking/manage/[token]/pay/route");
   const { getBookingByToken } = await import("../src/actions/booking-manage");
   const { createBookingAction } = await import("../src/actions/booking");
-  // Stub Next's post-response scheduler so tests never send calendar or WhatsApp messages.
-  const scheduled = t.mock.method(nextServer, "after", () => {});
   const servicePrice = 350_000;
   const amounts = [175_000, servicePrice];
   const fixtureIds: string[] = [];
@@ -58,7 +56,7 @@ test("Midtrans checkout and callbacks isolate merchants, recover from outages, a
     const signatureSecret = index === 0 ? "fixture-signature-secret" : null;
     const org = await prisma.organization.create({
       data: {
-        slug, name: "Webhook fixture", midtransServerKey: key,
+        slug, name: "Webhook fixture", midtransServerKey: key, paymentHoldMinutes: 18 + index,
         midtransSignatureSecretKey: signatureSecret, midtransIsProd: isProd,
       },
     });
@@ -67,7 +65,7 @@ test("Midtrans checkout and callbacks isolate merchants, recover from outages, a
       data: {
         name: "Fixture", email: slug + "@example.invalid", hashedPassword: "unused",
         organizationId: org.id,
-        serviceTypes: { create: { name: "Session", duration: 30, price: servicePrice, dpPercentage: index === 0 ? 50 : 0 } },
+        serviceTypes: { create: { name: "Session", duration: 30, price: servicePrice, dpPercentage: index === 0 ? 50 : 0, isVirtual: index === 1 } },
         schedules: { create: { dayOfWeek: 1, startTime: "09:00", endTime: "10:00" } },
       },
       include: { serviceTypes: true },
@@ -81,6 +79,11 @@ test("Midtrans checkout and callbacks isolate merchants, recover from outages, a
       const pending = await prisma.booking.findFirstOrThrow({ where: { userId: user.id } });
       assert.equal(pending.paymentGateway, "MIDTRANS");
       assert.equal(pending.paymentRefId, null);
+      assert.ok(pending.paymentDueAt);
+      assert.equal(payload.expiry.duration, 18 + index);
+      assert.equal(payload.expiry.unit, "minutes");
+      const opening = Date.parse(payload.expiry.start_time.replace(" ", "T").replace(" +0700", "+07:00"));
+      assert.ok(Math.abs(opening + payload.expiry.duration * 60000 - +pending.paymentDueAt) < 1000);
       assert.deepEqual(payload.transaction_details, { order_id: "NEXCAL-" + pending.id, gross_amount: amount });
       assert.equal(String(options?.body).includes(pending.managementToken), false);
       return Response.json({ token: "snap-token-" + index, redirect_url: paymentUrl });
@@ -152,7 +155,7 @@ test("Midtrans checkout and callbacks isolate merchants, recover from outages, a
     assert.equal(lookup.mock.callCount(), callsBefore);
     assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: { in: bookings } } }), 0);
     assert.equal(await prisma.booking.count({ where: { id: { in: bookings }, paymentStatus: "UNPAID", status: "PENDING" } }), 2);
-    assert.equal(scheduled.mock.callCount(), 0);
+    assert.equal(await prisma.bookingLifecycleJob.count({ where: { bookingId: { in: bookings }, kind: "received" } }), 2);
   });
 
   lookup.mock.mockImplementationOnce(async () => Response.error());
@@ -160,16 +163,20 @@ test("Midtrans checkout and callbacks isolate merchants, recover from outages, a
   const first = await prisma.booking.findUniqueOrThrow({ where: { id: bookings[0] } });
   assert.equal(first.paymentStatus, "UNPAID");
   assert.equal(first.status, "PENDING");
-  assert.equal(scheduled.mock.callCount(), 0);
+  assert.equal(await prisma.bookingLifecycleJob.count({ where: { bookingId: { in: bookings }, channel: "calendar" } }), 0);
 
   for (const id of bookings) {
     const responses = await Promise.all([notify(id), notify(id)]);
     assert.deepEqual(responses.map(r => r.status), [200, 200]);
   }
-  assert.equal(scheduled.mock.callCount(), 2);
   for (const [index, id] of bookings.entries()) {
     const booking = await prisma.booking.findUniqueOrThrow({ where: { id } });
-    assert.equal(booking.status, "CONFIRMED");
+    assert.equal(booking.status, index === 0 ? "CONFIRMED" : "PENDING");
+    assert.equal(booking.confirmationRequested, index === 1);
+    const calendarJob = await prisma.bookingLifecycleJob.findUniqueOrThrow({ where: { bookingId_channel: { bookingId: id, channel: "calendar" } } });
+    assert.deepEqual([calendarJob.kind, calendarJob.revision], [index === 0 ? "confirmed" : "prepare", 1]);
+    const whatsAppJob = await prisma.bookingLifecycleJob.findUniqueOrThrow({ where: { bookingId_channel: { bookingId: id, channel: "whatsapp" } } });
+    assert.equal(whatsAppJob.kind, index === 0 ? "confirmed" : "received");
     assert.equal(booking.paymentStatus, index === 0 ? "PARTIAL" : "PAID");
     const token = booking.managementToken;
     const closed = await openCheckout(new Request(`http://localhost/booking/manage/${token}/pay`), { params: Promise.resolve({ token }) });
@@ -191,6 +198,9 @@ test("Midtrans checkout and callbacks isolate merchants, recover from outages, a
     assert.equal(current.status, "CONFIRMED");
     assert.equal(current.paymentStatus, ["pending", "expire"].includes(status) ? "PARTIAL" : "REVIEW");
   }
-  assert.equal(scheduled.mock.callCount(), 2);
   assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: bookings[0] } }), 1);
+  state.get("NEXCAL-" + bookings[1])!.status = "deny";
+  assert.equal((await notify(bookings[1])).status, 200);
+  const disputed = await prisma.booking.findUniqueOrThrow({ where: { id: bookings[1] } });
+  assert.deepEqual([disputed.status, disputed.paymentStatus, disputed.confirmationRequested], ["PENDING", "REVIEW", false]);
 });

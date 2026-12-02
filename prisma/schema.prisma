@@ -34,12 +34,14 @@ model Organization {
   midtransClientKey          String? @map("midtrans_client_key")
   midtransSignatureSecretKey String? @map("midtrans_signature_secret_key")
   midtransIsProd             Boolean @default(false) @map("midtrans_is_prod")
+  paymentHoldMinutes         Int @default(30) @map("payment_hold_minutes")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
   // Relations
   members User[]
+  outboundWebhook OutboundWebhook?
 
   @@map("organizations")
 }
@@ -67,8 +69,13 @@ model User {
   googleAccessToken  String?  @map("google_access_token")
   googleRefreshToken String?  @map("google_refresh_token")
   googleTokenExpiry  DateTime? @map("google_token_expiry")
+  googleCalendarGrantId String? @map("google_calendar_grant_id") @db.Uuid
+  googleLinkHash      String?   @map("google_link_hash")
+  googleLinkVerifier  String?   @map("google_link_verifier")
+  googleLinkExpiresAt DateTime? @map("google_link_expires_at")
 
   calendarFeedUrl String? @map("calendar_feed_url")
+  calendarSubscriptionHash String? @unique @map("calendar_subscription_hash")
 
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
@@ -169,6 +176,7 @@ model Booking {
   paymentStatus   PaymentStatus @default(UNPAID) @map("payment_status")
   totalPrice      Int           @default(0) @map("total_price")       // Jumlah yang harus dibayar (Rupiah)
   dpAmount        Int           @default(0) @map("dp_amount")         // Jumlah DP (Rupiah)
+  paymentDueAt    DateTime?     @map("payment_due_at") @db.Timestamptz(3)
   paymentGateway  String?       @map("payment_gateway")              // 'MIDTRANS', 'XENDIT', dll
   paymentRefId    String?       @map("payment_ref_id")               // Token checkout Snap, berbeda dari order_id
   paymentUrl      String?       @map("payment_url")                  // Redirect URL pembayaran
@@ -178,6 +186,11 @@ model Booking {
   // Metadata
   cancelReason    String?       @map("cancel_reason")
   managementToken String        @unique @default(uuid()) @map("management_token")
+  calendarUid     String        @unique @default(dbgenerated("gen_random_uuid()")) @map("calendar_uid") @db.Uuid
+  confirmationRequested Boolean @default(false) @map("confirmation_requested")
+  googleEventId      String? @unique @map("google_event_id")
+  googleEventGrantId String? @map("google_event_grant_id") @db.Uuid
+  lifecycleJobs BookingLifecycleJob[]
   meetingUrl      String?       @map("meeting_url")
   rescheduleCount Int           @default(0) @map("reschedule_count")
   createdAt       DateTime      @default(now()) @map("created_at")
@@ -223,4 +236,52 @@ model PaymentReceipt {
   @@unique([bookingId, source])
   @@index([receivedAt])
   @@map("payment_receipts")
+}
+
+model BookingLifecycleJob {
+  bookingId String @map("booking_id")
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  channel String
+  kind String
+  revision Int @default(1)
+  state String @default("pending")
+  reason String?
+  attempts Int @default(0)
+  nextAttemptAt DateTime @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  leaseId String? @map("lease_id") @db.Uuid
+  leaseUntil DateTime? @map("lease_until") @db.Timestamptz(3)
+  sendingRevision Int? @map("sending_revision")
+
+  @@id([bookingId, channel])
+  @@index([state, nextAttemptAt])
+  @@map("booking_lifecycle_jobs")
+}
+
+model OutboundWebhook {
+  id             String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String @unique @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  url            String
+  secret         String
+  deliveries     WebhookDelivery[]
+
+  @@map("outbound_webhooks")
+}
+
+model WebhookDelivery {
+  id            String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sequence      BigInt @unique @default(autoincrement())
+  endpointId    String @map("endpoint_id") @db.Uuid
+  endpoint      OutboundWebhook @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  eventType     String @map("event_type")
+  bookingId     String? @map("booking_id")
+  booking       Json?
+  occurredAt    DateTime @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  state         String @default("pending")
+  attempts      Int @default(0)
+  nextAttemptAt DateTime @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+
+  @@index([state, nextAttemptAt])
+  @@index([endpointId, bookingId, sequence])
+  @@map("webhook_deliveries")
 }

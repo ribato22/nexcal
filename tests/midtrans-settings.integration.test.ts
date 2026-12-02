@@ -12,16 +12,20 @@ test("Midtrans settings validate the complete submission before updating the own
   const sandboxClient = "SB-Mid-client-fixtureB-456";
   const productionServer = "Mid-server-fixtureC_789";
   const productionClient = "Mid-client-fixtureD-123";
+  const ownerFixture = () => ({ name: "Owner", email: randomUUID() + "@example.invalid", hashedPassword: "unused", role: "OWNER" as const });
 
   // Reproduce a mixed configuration already saved by an older installation.
   const organization = await prisma.organization.create({
     data: {
       name: "Settings fixture", slug: randomUUID(),
       midtransIsProd: false, midtransServerKey: sandboxServer, midtransClientKey: productionClient,
+      members: { create: ownerFixture() },
     },
+    include: { members: { select: { id: true } } },
   });
   t.after(async () => {
     try {
+      await prisma.user.delete({ where: { id: organization.members[0].id } });
       await prisma.organization.delete({ where: { id: organization.id } });
     } finally {
       await prisma.$disconnect();
@@ -33,7 +37,8 @@ test("Midtrans settings validate the complete submission before updating the own
   const authModule = new Module(authPath);
   let role = "OWNER";
   let organizationId = organization.id;
-  authModule.exports = { auth: async () => ({ user: { id: "fixture-user", role, organizationId } }) };
+  let userId = organization.members[0].id;
+  authModule.exports = { auth: async () => ({ user: { id: userId, role, organizationId } }) };
   loader.cache[authPath] = authModule;
   t.after(() => {
     if (previousAuth) loader.cache[authPath] = previousAuth;
@@ -48,13 +53,14 @@ test("Midtrans settings validate the complete submission before updating the own
       select: { midtransIsProd: true, midtransServerKey: true, midtransClientKey: true },
     });
   }
-  function submit(server: string, client: string, production: boolean, signingKey?: string, removeSigningKey = false) {
+  function submit(server: string, client: string, production: boolean, signingKey?: string, removeSigningKey = false, removeServerKey = false) {
     const form = new FormData();
     form.set("midtransServerKey", server);
     form.set("midtransClientKey", client);
     if (production) form.set("midtransIsProd", "true");
     if (signingKey !== undefined) form.set("midtransSignatureSecretKey", signingKey);
     if (removeSigningKey) form.set("removeMidtransSignatureSecretKey", "true");
+    if (removeServerKey) form.set("removeMidtransServerKey", "true");
     return saveMidtransSettings({ error: null, success: false }, form);
   }
   async function storedSigningKey() {
@@ -131,7 +137,7 @@ test("Midtrans settings validate the complete submission before updating the own
     ["clears the configuration", "", "  ", false, null, null],
   ] as const) {
     await t.test(description, async () => {
-      const result = await submit(server, client, production);
+      const result = await submit(server, client, production, undefined, false, storedServer === null);
       assert.deepEqual(result, { error: null, success: true });
       assert.deepEqual(await readSettings(), {
         midtransIsProd: production, midtransServerKey: storedServer, midtransClientKey: storedClient,
@@ -154,15 +160,21 @@ test("Midtrans settings validate the complete submission before updating the own
     }
   });
   await t.test("another owner manages only their own organization's signing key", async () => {
-    const other = await prisma.organization.create({ data: { name: "Second merchant", slug: randomUUID() } });
+    const other = await prisma.organization.create({
+      data: { name: "Second merchant", slug: randomUUID(), members: { create: ownerFixture() } },
+      include: { members: { select: { id: true } } },
+    });
     try {
       organizationId = other.id;
+      userId = other.members[0].id;
       assert.equal((await getOrgSettings())?.hasMidtransSignatureSecretKey, false);
       assert.equal((await submit(productionServer, "", true, productionSigningKey)).success, true);
       assert.equal((await getOrgSettings())?.hasMidtransSignatureSecretKey, true);
       assert.equal(await storedSigningKey(), sandboxSigningKey);
     } finally {
       organizationId = organization.id;
+      userId = organization.members[0].id;
+      await prisma.user.delete({ where: { id: other.members[0].id } });
       await prisma.organization.delete({ where: { id: other.id } });
     }
   });
