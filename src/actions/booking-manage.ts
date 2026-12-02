@@ -87,6 +87,7 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
       receipts: { select: { amount: true } },
       cancelReason: true,
       meetingUrl: true,
+      googleEventId: true,
       paymentUrl: true,
       paymentGateway: true,
       rescheduleCount: true,
@@ -103,12 +104,16 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
 
   // Older installations may have saved the preceding day in the DATE column.
   if (!booking) return null;
-  const { receipts, paymentUrl, paymentGateway, ...details } = booking;
+  const { receipts, paymentUrl, paymentGateway, googleEventId, ...details } = booking;
+  // New confirmations bind the visit mode at booking time. The service catalogue can change later.
+  const bound = googleEventId && (details.confirmationRequested || details.status === "CONFIRMED");
+  const isVirtual = bound ? details.confirmationRequested || Boolean(details.meetingUrl) : details.serviceType.isVirtual;
   const amountReceived = totalReceived(receipts);
   const checkoutUrl = activeSnapUrl({ ...details, paymentUrl, paymentGateway }, receipts.length > 0);
   return {
     ...details,
-    meetingUrl: booking.status === "CONFIRMED" && booking.serviceType.isVirtual ? booking.meetingUrl : null,
+    serviceType: { ...details.serviceType, isVirtual },
+    meetingUrl: details.status === "CONFIRMED" && isVirtual ? details.meetingUrl : null,
     date: toDatabaseDate(booking.startTime),
     amountReceived,
     paymentUrl: checkoutUrl ? `/booking/manage/${encodeURIComponent(token)}/pay` : null,

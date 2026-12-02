@@ -207,7 +207,7 @@ export async function updateBookingStatus(
       data: {
         status: requiresMeet ? "PENDING" : status,
         confirmationRequested: requiresMeet,
-        meetingUrl: null,
+        ...((status === "CONFIRMED" || status === "CANCELLED") && { meetingUrl: null }),
         cancelReason: status === "CANCELLED" ? (cancelReason || null) : null,
       },
     });

@@ -2,6 +2,8 @@
 
 ## 2.7.0
 
+- Patients can choose from the three nearest available slots. Before confirmation, the patient sees the amount due now and the remaining cashier balance. If the clinic changes the quoted price, the patient can review the new amount before booking.
+
 - The Buku Janji interface brings the public booking page, patient portal, cashier, dashboard and receipt report into one workflow. A booking keeps individual Midtrans and cashier receipts with their amounts and payment times. Owners can review older payments before collecting a balance.
 - Midtrans settings validate the selected environment. NexCal verifies signed notifications with Midtrans and records a verified payment once, including deposits followed by cashier settlement.
 - New pending Midtrans checkouts release an unpaid appointment slot when the payment hold expires. Late verified receipts remain visible for staff review.

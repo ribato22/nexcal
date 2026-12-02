@@ -66,6 +66,7 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
       where: { id: bookingId },
       data: {
         paymentStatus, legacyPaymentReview, confirmationRequested: canConfirm && booking.serviceType.isVirtual,
+        ...(canConfirm && { meetingUrl: null }),
         ...(expired && { status: "CANCELLED", cancelReason: paymentExpiredReason, paymentUrl: null }),
         ...(confirmed && { status: "CONFIRMED" }),
       },

@@ -17,8 +17,9 @@ These Bash commands assume a clean Git checkout in the existing Compose project 
 git fetch origin tag v2.7.0
 git switch --detach v2.7.0
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
-nexcal pull app
-nexcal up -d --no-build --wait
+# Load the verified GitHub release archive from the installation guide, or fetch from GHCR:
+# nexcal pull app
+nexcal up -d --no-build --pull never --wait
 nexcal ps
 nexcal logs --tail 50 app
 ```

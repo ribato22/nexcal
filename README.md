@@ -208,14 +208,18 @@ On an x86-64 Linux host with Docker Compose 2.24.4 or later, start the versioned
 
 ```bash
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
-nexcal pull app
-nexcal up -d --no-build --wait
+release=https://github.com/ribato22/nexcal/releases/download/v2.7.0
+curl -fLO "$release/nexcal-2.7.0-linux-amd64.tar.gz"
+curl -fLO "$release/SHA256SUMS"
+sha256sum -c SHA256SUMS && docker load -i nexcal-2.7.0-linux-amd64.tar.gz
+docker pull postgres:16-alpine
+nexcal up -d --no-build --pull never --wait
 nexcal exec app node prisma/first-owner.mjs
 ```
 
 To build locally, including on ARM64 hosts, run `docker compose -f docker-compose.prod.yml up -d --build --wait` in the tagged checkout. On a new installation, run `docker compose -f docker-compose.prod.yml exec app node prisma/first-owner.mjs` once the application is healthy. [Release notes](CHANGELOG.md) · [Upgrades and rollback](docs/upgrades.md)
 
-The GitHub release also distributes the tested Linux amd64 image as an archive. Download `nexcal-2.7.0-linux-amd64.tar.gz` and `SHA256SUMS` to the same directory. Run `sha256sum -c SHA256SUMS`, then `docker load -i nexcal-2.7.0-linux-amd64.tar.gz`. From the tagged checkout, run `nexcal up -d --no-build --pull never --wait` with the Compose function above after pulling `postgres:16-alpine` once. This installation path works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.7.0)
+Hosts with registry access can use `nexcal pull app` to fetch the same image from GHCR. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.7.0)
 
 The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
 

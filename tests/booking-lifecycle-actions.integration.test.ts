@@ -83,5 +83,29 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   assert.equal(cancelled.confirmationRequested, false);
   assert.equal(cancelled.meetingUrl, null);
   assert.equal((await updateBookingStatus(command)).success, false);
+  const startTime = new Date(accepted.startTime.getTime() + 7200000);
+  const other = await prisma.booking.create({ data: {
+    userId: provider.id, serviceTypeId: provider.serviceTypes[0].id, date: accepted.date,
+    startTime, endTime: new Date(+startTime + 1800000), patientName: "Test Patient", patientPhone: "0000000000",
+  } });
+  command.set("bookingId", other.id);
+  assert.ok((await updateBookingStatus(command)).success);
+  const meet = "https://meet.google.com/abc-defg-hij";
+  await prisma.booking.update({ where: { id: other.id }, data: { status: "CONFIRMED", meetingUrl: meet, confirmationRequested: false } });
+  await prisma.serviceType.update({ where: { id: other.serviceTypeId }, data: { isVirtual: false } });
+  const linked = await getBookingByToken(other.managementToken);
+  assert.equal(linked?.serviceType.isVirtual, true);
+  assert.equal(linked.meetingUrl, meet);
+  assert.ok(!Object.hasOwn(linked, "googleEventId"));
+  command.set("status", "COMPLETED");
+  assert.ok((await updateBookingStatus(command)).success);
+  assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: other.id } })).meetingUrl, meet);
+  assert.equal((await getBookingByToken(other.managementToken))?.meetingUrl, null);
+
+  const legacy = await prisma.booking.create({ data: {
+    userId: provider.id, serviceTypeId: other.serviceTypeId, date: other.date, startTime, endTime: other.endTime,
+    status: "CONFIRMED", meetingUrl: meet, patientName: "Legacy patient", patientPhone: "0000000000",
+  } });
+  assert.equal((await getBookingByToken(legacy.managementToken))?.meetingUrl, null);
   assert.equal(outbound.mock.callCount(), 0);
 });
