@@ -1,0 +1,28 @@
+name: Laporkan masalah
+description: Bantu kami mengulangi masalah pada demo atau instalasi NexCal.
+body:
+  - type: markdown
+    attributes:
+      value: "Laporan ini bersifat publik. Gunakan data contoh dan samarkan identitas pasien. Simpan sandi, kunci integrasi, dan tautan pribadi reservasi di tempat aman."
+  - type: input
+    id: version
+    attributes:
+      label: Versi atau tempat mencoba
+      description: Untuk instalasi sendiri, cantumkan versi NexCal. Untuk demo publik, tulis “demo browser”.
+      placeholder: "Contoh: v2.9.0, Docker Compose, Chrome di Android"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Langkah untuk mengulangi masalah
+      placeholder: "1. Buka halaman …\n2. Pilih …"
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Apa yang terjadi dan apa yang seharusnya terjadi?
+      description: Sebutkan pesan yang muncul atau perubahan yang terlihat.
+    validations:
+      required: true

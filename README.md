@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="#demo-reservasi-dan-pembayaran">Lihat demo</a> ·
+  <a href="https://ribato22.github.io/nexcal/">Coba demo di browser</a> ·
   <a href="#coba-dengan-data-contoh">Coba dengan data contoh</a> ·
   <a href="#pasang-untuk-klinik">Pasang untuk klinik</a>
 </p>
@@ -31,7 +31,7 @@ Docker Compose runs the application and PostgreSQL on a server you choose. Booki
 
 ### Demo reservasi dan pembayaran
 
-Ikuti satu reservasi contoh senilai **Rp350.000**. [Lihat rekaman pemilihan jadwal](docs/screenshots/buku-janji/booking-motion.webm) · [Lihat rincian biaya di HP](docs/screenshots/buku-janji/booking-costs-phone.png)
+Di demo interaktif, pilih jadwal sebagai pasien, catat pelunasan sebagai kasir, lalu cocokkan kedua penerimaan di laporan. Demo berjalan di browser HP atau desktop dengan data fiktif, tanpa akun atau transaksi nyata. [Mulai demo](https://ribato22.github.io/nexcal/) · [Lihat rekaman pemilihan jadwal](docs/screenshots/buku-janji/booking-motion.webm) · [Lihat rincian biaya di HP](docs/screenshots/buku-janji/booking-costs-phone.png)
 
 | Tahap | Yang terlihat di NexCal |
 |---|---|
@@ -405,7 +405,7 @@ This project is licensed under the [MIT License](LICENSE).
 
 ## 🤝 Contributing
 
-Contributions, issues, and feature requests are welcome!
+Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fitur, ceritakan pekerjaan klinik yang ingin dipermudah, cara staf melakukannya sekarang, dan contoh hasil yang diharapkan. Gunakan data fiktif. [Laporkan masalah](https://github.com/ribato22/nexcal/issues/new?template=laporkan-masalah.yml) · [Usulkan alur klinik](https://github.com/ribato22/nexcal/issues/new?template=usulkan-alur-klinik.yml)
 
 1. Fork the repository
 2. Create your feature branch (`git checkout -b feature/amazing-feature`)
