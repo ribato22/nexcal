@@ -12,7 +12,7 @@ export default async function BookingsPage({ searchParams }: PageProps) {
   const status = params.status || "ALL";
   const search = params.search || "";
   const reviewOnly = params.payment === "REVIEW";
-  const isOwner = session?.user?.role === "OWNER";
+  const reception = session?.user?.role === "RECEPTIONIST";
 
   const bookings = await getBookings({
     status: status !== "ALL" ? status : undefined,
@@ -24,13 +24,13 @@ export default async function BookingsPage({ searchParams }: PageProps) {
     <div className="nc-page ops-page">
       <header className="ops-header">
         <div><h1 className="nc-title">Reservasi</h1>
-          <p>Kelola jadwal kunjungan, status reservasi, dan pelunasan pasien.</p></div>
+          <p>{reception ? "Cari pasien dan jadwalkan ulang kunjungan dengan praktisi yang sama." : "Kelola jadwal kunjungan, status reservasi, dan pelunasan pasien."}</p></div>
       </header>
       <section className="ops-sheet ops-reservations" aria-label="Daftar reservasi">
         <div className="ops-sheet-head"><h2>{reviewOnly ? "Pembayaran perlu ditinjau" : "Daftar reservasi"}</h2>
           <span className="ops-count">{bookings.length} reservasi</span></div>
         <BookingFilters key={JSON.stringify([status, search, reviewOnly])} currentStatus={status} currentSearch={search} reviewOnly={reviewOnly} />
-        <BookingTable bookings={bookings} isOwner={isOwner} timeZone={Intl.DateTimeFormat().resolvedOptions().timeZone} />
+        <BookingTable bookings={bookings} reception={reception} showProvider={reception || session?.user?.role === "OWNER"} timeZone={Intl.DateTimeFormat().resolvedOptions().timeZone} />
       </section>
     </div>
   );

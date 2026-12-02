@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { CashierMethod, Prisma } from "@prisma/client";
 import { addDays, addMonths, format, isValid, parseISO, startOfMonth } from "date-fns";
 import type { DataScope } from "@/lib/rbac";
 
@@ -30,4 +30,10 @@ export function receiptSourceLabel(source: string) {
   if (source === "MANUAL") return "Kasir";
   if (source === "LEGACY") return "Historis";
   return source;
+}
+
+export function cashierMethodLabel(method: CashierMethod | null) {
+  if (method === "CASH") return "Tunai";
+  if (method === "BANK_TRANSFER") return "Transfer bank";
+  return "Metode belum tercatat";
 }

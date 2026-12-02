@@ -73,6 +73,8 @@ For a Rp200,000 service with a 50% deposit, a successful checkout records Rp100,
 
 Open **Dashboard → Tinjau pembayaran** to find bookings with a payment that needs review, including older or cancelled appointments. Search by patient or filter by appointment status to narrow the list. Staff see their own bookings and organization owners see their team's bookings.
 
+**Front desk (current source builds).** An owner can open **Tim Staf → Tambah Staf** and choose **Resepsionis**. The receptionist can search the clinic's practitioners' appointments under **Reservasi**, open the patient's visit, and save a new date and time. The patient keeps their own rescheduling allowance. Cash collection, financial reports and integration settings require a separate authorized account.
+
 **Recording refunds.** After the clinic has returned money to a patient, select the booking in **Laporan penerimaan** and choose **Catat pengembalian dana**. Select the original receipt, enter the amount, the time the money was returned in the clinic’s time zone, and the reason. NexCal records the staff member and keeps the original receipt. A repeated Midtrans notification does not create a refund entry. For daily closing, compare the gross receipts and refund totals for that day. For example, two receipts of Rp175,000 on Monday produce Monday gross receipts of Rp350,000. Returning Rp175,000 on Tuesday appears in Tuesday’s refund column and leaves Rp175,000 across the booking before fees.
 
 ### 💻 Virtual Consultations (Google Meet)
@@ -92,6 +94,8 @@ Complete consent in the browser where you started, within ten minutes. Starting 
 | **Fallback UX** | Before confirmation, patients see "Tautan sedang diproses" placeholder |
 
 ### 📊 Business Intelligence Dashboard
+
+In builds from the current source, select **Tunai** or **Transfer bank** when recording a cashier settlement. In **Laporan penerimaan**, **Tunai masuk laci** sums dated cash receipts before refunds. Online deposits, transfers and older cashier receipts with an unknown method stay in their own categories. The daily CSV downloaded from this page includes the cashier method.
 
 Your admin dashboard is a **command center**, not just a schedule viewer.
 
@@ -234,6 +238,8 @@ Hosts with registry access can use `nexcal pull app` to fetch the same image fro
 The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
 
 For a first check, book a free test service from the public page in a private browser window. Open the patient’s management link and compare the appointment time with **Admin → Reservasi**. Before accepting real bookings, practice restoring the database on a separate instance. [Backup and restore guide](docs/backup-and-restore.md)
+
+Images built from the current source expose `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
 
 The booking migration uses PostgreSQL's `btree_gist` extension. For an existing deployment, ensure the migration role can install it or ask the database administrator to install it first. Resolve overlapping active bookings for the same provider before upgrading.
 

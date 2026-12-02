@@ -1,13 +1,13 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import type { Prisma } from "@prisma/client";
+import type { CashierMethod, Prisma } from "@prisma/client";
 import { retryBookingLifecycle } from "@/lib/booking-lifecycle-queue";
 import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { startOfWeek, endOfWeek } from "date-fns";
-import { getDashboardScope, getDataScope } from "@/lib/rbac";
+import { getDashboardScope, getDataScope, getReceptionBookingFilter } from "@/lib/rbac";
 import { PaymentActionError, recordCashBalance, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
 // ============================================================
@@ -21,6 +21,7 @@ export interface BookingFilters {
 }
 
 export interface BookingWithService {
+  canRescheduleAtDesk: boolean;
   id: string;
   status: string;
   confirmationRequested: boolean;
@@ -60,10 +61,11 @@ export async function getBookings(
   filters?: BookingFilters
 ): Promise<BookingWithService[]> {
   const scope = await getDataScope();
-  if (!scope) throw new Error("Unauthorized");
+  const bookingFilter = scope?.userFilter ?? await getReceptionBookingFilter();
+  if (!bookingFilter) throw new Error("Unauthorized");
 
   const where: Record<string, unknown> = {
-    ...scope.userFilter,
+    ...bookingFilter,
   };
   if (filters?.reviewOnly === true) where.paymentStatus = "REVIEW";
 
@@ -119,7 +121,8 @@ async function findBookingRows(where: Prisma.BookingWhereInput, order: "asc" | "
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
   return bookings.map(({ receipts, ...booking }) => ({
-    ...booking, date: toDatabaseDate(booking.startTime), amountReceived: totalReceived(receipts),
+    ...booking, canRescheduleAtDesk: ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now(),
+    date: toDatabaseDate(booking.startTime), amountReceived: totalReceived(receipts),
   }));
 }
 
@@ -233,21 +236,22 @@ export async function updateBookingStatus(
 // markAsPaid — Admin marks booking as paid (cash at counter)
 // ============================================================
 
-export async function markAsPaidAction(bookingId: string, displayedBalance: number): Promise<UpdateStatusResult> {
-  return applyCashierAction(bookingId, { kind: "collect", amount: displayedBalance });
+export async function markAsPaidAction(bookingId: string, displayedBalance: number, method: CashierMethod): Promise<UpdateStatusResult> {
+  return applyCashierAction(bookingId, { kind: "collect", amount: displayedBalance, method });
 }
 
 export async function reconcileLegacyPaymentAction(bookingId: string, decision: LegacyDecision, displayedReceived: number): Promise<UpdateStatusResult> {
   return applyCashierAction(bookingId, { kind: "reconcile", decision, amount: displayedReceived });
 }
 
-async function applyCashierAction(bookingId: string, action: { kind: "collect"; amount: number } | { kind: "reconcile"; decision: LegacyDecision; amount: number }): Promise<UpdateStatusResult> {
+async function applyCashierAction(bookingId: string, action: { kind: "collect"; amount: number; method: CashierMethod } | { kind: "reconcile"; decision: LegacyDecision; amount: number }): Promise<UpdateStatusResult> {
   try {
     const scope = await getDataScope();
     if (!scope) return { success: false, error: "Unauthorized" };
 
-    if (action.kind === "collect") await recordCashBalance(bookingId, scope.userFilter, action.amount);
+    if (action.kind === "collect") await recordCashBalance(bookingId, scope.userFilter, action.amount, action.method);
     else await reconcileLegacyPayment(bookingId, scope.userFilter, action.decision, action.amount);
+    revalidatePath("/admin/reports");
     revalidatePath("/admin/bookings");
     revalidatePath("/admin/dashboard");
     return { success: true, error: null };

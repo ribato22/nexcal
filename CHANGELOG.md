@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## Unreleased
+
+- An owner can create a receptionist account in **Tim Staf**. A receptionist can find and reschedule appointments across the clinic's practitioners. Desk changes preserve the patient's own rescheduling allowance.
+- Cashiers choose cash or bank transfer when collecting a balance. Receipt reports distinguish money received in cash from transfers and online deposits. Older cashier receipts with no recorded method remain identifiable.
+- New source builds check the application's connection to PostgreSQL at `/api/health/ready`. The endpoint returns HTTP 503 during a database outage and HTTP 200 when the connection recovers.
+
 ## 2.9.0
 
 - Owners of new clinics can follow **Siap menerima reservasi** to publish a service, set practitioner hours and try an available slot as a patient. The guide closes after the first booking.

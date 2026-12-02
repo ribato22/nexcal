@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import Module, { createRequire } from "node:module";
+import test from "node:test";
+import { addWeeks, format, nextMonday, parse } from "date-fns";
+import nextCache from "next/cache";
+
+test("a clinic receptionist searches and moves visits across practitioners with booking-only access", async t => {
+  assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Use a migrated, disposable PostgreSQL database");
+  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  const { prisma } = await import("../src/lib/prisma");
+  const fixture = randomUUID();
+  const orgs = await Promise.all(["clinic", "other"].map(name =>
+    prisma.organization.create({ data: { name, slug: fixture + name } })));
+  const [clinic, other] = orgs;
+  const selector = { organizationId: { in: orgs.map(org => org.id) } };
+  t.after(async () => {
+    try {
+      await prisma.booking.deleteMany({ where: { user: selector } });
+      await prisma.user.deleteMany({ where: selector });
+      await prisma.organization.deleteMany({ where: { id: selector.organizationId } });
+    } finally { await prisma.$disconnect(); }
+  });
+
+  const owner = await prisma.user.create({ data: {
+    organizationId: clinic.id, role: "OWNER", name: "Owner", email: fixture + "owner@example.invalid", hashedPassword: "unused",
+  } });
+  let actor = { id: owner.id, role: owner.role, organizationId: owner.organizationId };
+  const loader = createRequire(__filename);
+  const authPath = loader.resolve("../src/lib/auth");
+  const previous = loader.cache[authPath];
+  const auth = new Module(authPath);
+  auth.exports = { auth: async () => ({ user: actor }) };
+  loader.cache[authPath] = auth;
+  t.after(() => { if (previous) loader.cache[authPath] = previous; else delete loader.cache[authPath]; });
+  t.mock.method(nextCache, "revalidatePath", () => {});
+
+  const { createStaffAction, getStaffMembers, updateStaffAction } = await import("../src/actions/staff");
+  const { getBookings, markAsPaidAction } = await import("../src/actions/admin-bookings");
+  const { getReceptionTimes, rescheduleBookingAtDesk, getBookingByToken, rescheduleBookingByPatient } = await import("../src/actions/booking-manage");
+  const { getOrgSettings, saveMultiwaSettings } = await import("../src/actions/settings");
+  const { getReceiptReport } = await import("../src/actions/analytics");
+  const { GET: exportReport } = await import("../src/app/api/reports/receipts/route");
+  const { getProviders, getActiveServices } = await import("../src/actions/slots");
+  const form = new FormData();
+  const email = fixture + "desk@example.invalid";
+  Object.entries({ name: "Front desk", email, password: "fixture password", role: "RECEPTIONIST" }).forEach(([k, v]) => form.set(k, v));
+  const initial = { success: false, error: null };
+  assert.ok((await createStaffAction(initial, form)).success);
+  const desk = await prisma.user.findUniqueOrThrow({ where: { email } });
+  assert.equal(desk.role, "RECEPTIONIST");
+
+  const day = format(nextMonday(addWeeks(new Date(), 1)), "yyyy-MM-dd");
+  const makeVisit = (userId: string, serviceId: string, patientName: string, at = "09:00") => {
+    const startTime = parse(day + " " + at, "yyyy-MM-dd HH:mm", new Date());
+    return prisma.booking.create({ data: { userId, serviceTypeId: serviceId, patientName, patientPhone: "0000000000",
+      date: new Date(day), startTime, endTime: new Date(+startTime + 1800000), status: "CONFIRMED" } });
+  };
+  const providers = await Promise.all([clinic, clinic, other].map((org, i) =>
+    prisma.user.create({ data: {
+      organizationId: org.id, name: "Practitioner " + i, email: fixture + i + "@example.invalid", hashedPassword: "unused",
+      schedules: { create: { dayOfWeek: 1, startTime: "09:00", endTime: "12:00" } },
+      serviceTypes: { create: { name: "Consultation", duration: 30 } },
+    }, include: { serviceTypes: true } })));
+  const [a, b, foreign] = await Promise.all(providers.map((p, i) => makeVisit(p.id, p.serviceTypes[0].id, fixture + i)));
+  await makeVisit(a.userId, a.serviceTypeId, "Occupied", "10:30");
+  actor = desk;
+
+  await t.test("two practitioners are searchable and another clinic is excluded", async () => {
+    const rows = await getBookings({ search: fixture });
+    assert.deepEqual(rows.map(row => row.id).sort(), [a.id, b.id].sort());
+    assert.ok(rows.every(row => !("managementToken" in row)));
+    assert.equal((await getReceptionTimes(foreign.id, foreign.startTime.toISOString(), day)).times.length, 0);
+    assert.equal((await rescheduleBookingAtDesk(foreign.id, foreign.startTime.toISOString(), day, "11:00")).success, false);
+  });
+
+  await t.test("slot conflicts, retries and the patient's change allowance are preserved", async () => {
+    const initialStart = a.startTime.toISOString();
+    const times = await getReceptionTimes(a.id, initialStart, day);
+    assert.equal(times.error, null);
+    assert.ok(times.times.includes("11:00"));
+    assert.ok(!times.times.includes("10:30"));
+    assert.equal((await rescheduleBookingAtDesk(a.id, initialStart, day, "10:30")).success, false);
+    for (const visit of [a, b]) {
+      const result = await rescheduleBookingAtDesk(visit.id, visit.startTime.toISOString(), day, "11:00");
+      assert.ok(result.success, result.error);
+      const moved = await prisma.booking.findUniqueOrThrow({ where: { id: visit.id } });
+      assert.deepEqual([moved.userId, moved.serviceTypeId, format(moved.startTime, "HH:mm"), moved.rescheduleCount, moved.deskRescheduleCount],
+        [visit.userId, visit.serviceTypeId, "11:00", 1, 1]);
+    }
+    assert.equal((await rescheduleBookingAtDesk(a.id, initialStart, day, "11:30")).success, false);
+    assert.equal((await getBookingByToken(a.managementToken))?.rescheduleCount, 0);
+    assert.ok((await rescheduleBookingByPatient(a.managementToken, day, "11:30")).success);
+    assert.equal((await rescheduleBookingByPatient(a.managementToken, day, "09:30")).success, false);
+  });
+
+  await t.test("the desk cannot edit team, configure integrations, collect payments or export finance", async () => {
+    assert.deepEqual(await getStaffMembers(), []);
+    assert.equal((await createStaffAction(initial, form)).success, false);
+    assert.equal((await updateStaffAction(owner.id, form)).success, false);
+    assert.equal(await getOrgSettings(), null);
+    assert.equal((await saveMultiwaSettings(initial, new FormData())).success, false);
+    assert.equal((await markAsPaidAction(a.id, 175000, "CASH")).success, false);
+    await assert.rejects(getReceiptReport(day), /Unauthorized/);
+    assert.equal((await exportReport(new Request("http://localhost/api/reports/receipts?period=" + day))).status, 401);
+    await prisma.serviceType.create({ data: { userId: desk.id, name: "Former service", duration: 30 } });
+    assert.ok(!(await getProviders()).some(p => p.id === desk.id));
+    assert.deepEqual(await getActiveServices(desk.id), []);
+  });
+
+  await t.test("a desk move retains the original payment deadline and an expired hold cannot move", async () => {
+    const pending = await makeVisit(b.userId, b.serviceTypeId, "Pending deposit");
+    const deadline = new Date(Date.now() + 600000);
+    await prisma.booking.update({ where: { id: pending.id }, data: {
+      status: "PENDING", paymentGateway: "MIDTRANS", paymentDueAt: deadline, dpAmount: 175000, totalPrice: 350000,
+    } });
+    assert.ok((await rescheduleBookingAtDesk(pending.id, pending.startTime.toISOString(), day, "09:30")).success);
+    const moved = await prisma.booking.findUniqueOrThrow({ where: { id: pending.id } });
+    assert.equal(moved.paymentDueAt?.getTime(), deadline.getTime());
+    await prisma.booking.update({ where: { id: pending.id }, data: { paymentDueAt: new Date(Date.now() - 50) } });
+    assert.deepEqual((await getReceptionTimes(pending.id, moved.startTime.toISOString(), day)).times, []);
+    assert.equal((await rescheduleBookingAtDesk(pending.id, moved.startTime.toISOString(), day, "10:00")).success, false);
+    assert.equal((await getBookingByToken(pending.managementToken))?.status, "CANCELLED");
+  });
+
+  await t.test("conversion preserves active practitioner visits and retires subscription and setup visibility", async () => {
+    actor = owner;
+    const change = (staff: { id: string; name: string; email: string }) => {
+      const edit = new FormData();
+      for (const [key, value] of Object.entries({ name: staff.name, email: staff.email, role: "RECEPTIONIST" })) edit.set(key, value);
+      return updateStaffAction(staff.id, edit);
+    };
+    assert.match((await change(providers[0])).error ?? "", /kunjungan aktif/);
+    assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: providers[0].id } })).role, "STAFF");
+    const { subscriptionHash } = await import("../src/lib/calendar-subscription");
+    const { GET: calendar } = await import("../src/app/api/calendar/subscriptions/[feed]/route");
+    const { readFirstBookingGuide } = await import("../src/lib/first-booking-guide");
+    const filename = randomBytes(32).toString("base64url") + ".ics";
+    const unused = await prisma.user.create({ data: { name: "Retired practitioner", email: fixture + "retired@example.invalid",
+      hashedPassword: "unused", organizationId: clinic.id, calendarSubscriptionHash: subscriptionHash(filename),
+      serviceTypes: { create: { name: "Old consultation", duration: 30 } },
+    } });
+    const readCalendar = () => calendar(new Request("http://localhost/"), { params: Promise.resolve({ feed: filename }) });
+    assert.equal((await readCalendar()).status, 200);
+    assert.ok((await change(unused)).success);
+    assert.equal((await readCalendar()).status, 404);
+    assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: unused.id } })).calendarSubscriptionHash, null);
+    assert.deepEqual(await readFirstBookingGuide({ role: "OWNER", organizationId: clinic.id, currentUserId: owner.id,
+      userFilter: { userId: unused.id } }), { step: "service" });
+  });
+
+  actor = providers[0];
+  assert.deepEqual((await getBookings({ search: fixture })).map(row => row.id), [a.id]);
+  assert.equal((await getReceptionTimes(b.id, b.startTime.toISOString(), day)).times.length, 0);
+  actor = desk;
+  await prisma.user.update({ where: { id: desk.id }, data: { organizationId: null } });
+  try { await assert.rejects(getBookings(), /Unauthorized/); }
+  finally { await prisma.user.update({ where: { id: desk.id }, data: { organizationId: clinic.id } }); }
+});

@@ -1,3 +1,4 @@
+import { redirectReceptionist } from "@/lib/rbac";
 import "@/components/admin/operations.css";
 import "./services.css";
 import { prisma } from "@/lib/prisma";
@@ -22,6 +23,7 @@ interface ServiceWithProvider {
 }
 
 export default async function ServicesPage() {
+  await redirectReceptionist();
   const scope = await getDataScope();
   if (!scope) return null;
 

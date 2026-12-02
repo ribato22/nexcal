@@ -128,7 +128,7 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     const before = await getReceiptReport("2026-01");
     await prisma.paymentReceipt.createMany({ data: [
       { bookingId: paid.id, source: "MIDTRANS", amount: 175000, receivedAt: received },
-      { bookingId: paid.id, source: "MANUAL", amount: 175000, receivedAt: addHours(received, 1) },
+      { bookingId: paid.id, source: "MANUAL", cashierMethod: "BANK_TRANSFER", amount: 175000, receivedAt: addHours(received, 1) },
     ] });
     const dashboard = await getAnalytics();
     const [month, day, focused] = await Promise.all([
@@ -140,6 +140,8 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     assert.equal(dashboard.revenue.midtrans, month.sources.find(g => g.source === "MIDTRANS")?.amount);
     assert.equal(dashboard.revenue.cashier, month.sources.find(g => g.source === "MANUAL")?.amount);
     assert.deepEqual([day.total, day.count, focused.total, focused.count], [350000, 2, 350000, 2]);
+    assert.deepEqual(day.cashier, { cash: 0, transfer: 175000, unknown: 0 });
+    assert.equal(month.cashier.unknown, 40000);
     assert.deepEqual(focused.rows.map(r => [r.source, r.amount]), [["MANUAL", 175000], ["MIDTRANS", 175000]]);
     const response = await download("2026-01-08", paid.id);
     assert.equal(response.status, 200);
@@ -152,6 +154,10 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     assert.equal(header, "ID penerimaan,ID reservasi,Waktu diterima,Layanan,Sumber,Nominal bruto (IDR)");
     assert.deepEqual(records, focused.rows.map(r =>
       `"${r.id}","${paid.id}","${formatISO(r.receivedAt!)}","owner","${r.source === "MANUAL" ? "Kasir" : "Midtrans"}",175000`));
+    const methodCSV = await downloadReceipts(new Request(`http://localhost/api/reports/receipts?period=2026-01-08&booking=${paid.id}&cashierMethod=1`));
+    const [methodHeader, ...methodRows] = (await methodCSV.text()).trimEnd().split("\r\n");
+    assert.equal(methodHeader, header + ",Metode kasir");
+    assert.deepEqual(methodRows, [records[0] + ',"Transfer bank"', records[1] + ',""']);
     assert.equal(records.reduce((sum, line) => sum + Number(line.split(",").at(-1)), 0), day.total);
     const refundId = randomUUID();
     const refundTime = new Date(2026, 0, 9, 11, 45);
@@ -191,6 +197,17 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     } finally {
       signedIn = { id: owner.id, role: "OWNER", organizationId: org.id };
     }
+  });
+
+  await t.test("a cash settlement goes entirely into gross drawer receipts once", async () => {
+    const { recordCashBalance, recordMidtransPayment } = await import("../src/lib/payment/receipts");
+    const booked = await makeBooking(owner.id, owner.serviceTypes[0].id, subMonths(now, 4), "COMPLETED", "UNPAID");
+    await prisma.booking.update({ where: { id: booked.id }, data: { totalPrice: 350000, dpAmount: 175000, paymentGateway: "MIDTRANS" } });
+    const paymentDay = new Date();
+    await recordMidtransPayment(booked.id, 175000, paymentDay);
+    await Promise.all([1, 2].map(() => recordCashBalance(booked.id, { userId: owner.id }, 175000, "CASH")));
+    const report = await getReceiptReport(format(paymentDay, "yyyy-MM-dd"), booked.id);
+    assert.deepEqual([report.count, report.total, report.cashier], [2, 350000, { cash: 175000, transfer: 0, unknown: 0 }]);
   });
 
   await t.test("receipt pages have a stable order, the local day boundary is exclusive and undated history stays outside the period", async () => {

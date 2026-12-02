@@ -38,22 +38,25 @@ test("receipts preserve deposits, cash balances, retries and legacy review under
   await applyMidtransStatus(deposit.id, "FAILED");
   const partial = await read(deposit.id);
   assert.deepEqual([partial.status, partial.paymentStatus, partial.receipts.length, partial.receipts[0].receivedAt], ["CONFIRMED", "PARTIAL", 1, received]);
-  await assert.rejects(() => recordCashBalance(deposit.id, { userId: "another-practice" }, 100000));
-  await assert.rejects(() => recordCashBalance(deposit.id, scope, 200000), /berubah/);
-  await Promise.all([recordCashBalance(deposit.id, scope, 100000), recordCashBalance(deposit.id, scope, 100000)]);
+  await assert.rejects(() => recordCashBalance(deposit.id, { userId: "another-practice" }, 100000, "CASH"));
+  await assert.rejects(() => recordCashBalance(deposit.id, scope, 200000, "CASH"), /berubah/);
+  await assert.rejects(() => recordCashBalance(deposit.id, scope, 100000, undefined as never), /Pilih metode/);
+  await Promise.all([1, 2].map(() => recordCashBalance(deposit.id, scope, 100000, "BANK_TRANSFER")));
+  await assert.rejects(() => recordCashBalance(deposit.id, scope, 100000, "CASH"), /metode berbeda/);
   const settled = await read(deposit.id);
   assert.equal(settled.paymentStatus, "PAID");
-  assert.deepEqual(settled.receipts.map(row => [row.source, row.amount]), [["MANUAL", 100000], ["MIDTRANS", 100000]]);
+  assert.deepEqual(settled.receipts.map(row => [row.source, row.amount, row.cashierMethod]), [["MANUAL", 100000, "BANK_TRANSFER"], ["MIDTRANS", 100000, null]]);
   await applyMidtransStatus(deposit.id, "DENIED_OR_CANCELLED");
   assert.equal((await read(deposit.id)).paymentStatus, "REVIEW");
 
   const cashFirst = await booking("COMPLETED");
-  await recordCashBalance(cashFirst.id, scope, 200000);
+  await recordCashBalance(cashFirst.id, scope, 200000, "CASH");
   await recordMidtransPayment(cashFirst.id, 100000, received);
   const excess = await read(cashFirst.id);
   assert.equal(excess.paymentStatus, "REVIEW");
   assert.equal(excess.receipts.reduce((sum, row) => sum + row.amount, 0), 300000);
-  await assert.rejects(() => recordCashBalance(cashFirst.id, scope, 200000));
+  assert.equal(excess.receipts.find(row => row.source === "MANUAL")?.cashierMethod, "CASH");
+  await assert.rejects(() => recordCashBalance(cashFirst.id, scope, 200000, "CASH"));
 
   const cancelled = await booking("CANCELLED", false, 200000);
   assert.equal((await recordMidtransPayment(cancelled.id, 200000, received)).confirmed, false);

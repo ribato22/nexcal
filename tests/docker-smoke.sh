@@ -13,7 +13,7 @@ if [ -n "${NEXCAL_SMOKE_IMAGE:-}" ]; then
 fi
 cleanup() {
   if [ -f "$test_dir/.env" ]; then "$@" down --volumes || true; fi
-  rm -f "$test_dir/.env" "$test_dir/page.html"
+  rm -f "$test_dir/.env" "$test_dir/page.html" "$test_dir/ready.headers" "$test_dir/ready.body"
   rmdir "$test_dir"
 }
 trap 'cleanup "$@"' EXIT
@@ -127,5 +127,31 @@ test "$("$@" exec -T db psql -XAt -U nexcal_admin -d nexcal_first_owner -c 'SELE
 curl -fsS --max-time 5 "http://127.0.0.1:$port/" > "$test_dir/page.html"
 grep -q 'Dr. Budi Santoso' "$test_dir/page.html"
 grep -q 'Bidan Sari Dewi' "$test_dir/page.html"
+
+# Older release images have no readiness route; their login probe was exercised at startup.
+if [ -z "${NEXCAL_SMOKE_IMAGE:-}" ] || "$@" exec -T app sh -c 'test -n "$NEXCAL_HEALTH_PATH"'; then
+  test "$("$@" exec -T app printenv NEXCAL_HEALTH_PATH)" = /api/health/ready
+  probe() {
+    curl -sS --max-time 4 -D "$test_dir/ready.headers" -o "$test_dir/ready.body" \
+      -w '%{http_code}' "http://127.0.0.1:$port/api/health/ready"
+  }
+  app_id=$("$@" ps -q app)
+  started=$(docker inspect -f '{{.State.StartedAt}}' "$app_id")
+  test "$(probe)" = 200
+  grep -iq '^cache-control: no-store' "$test_dir/ready.headers"
+  "$@" stop db
+  test "$(probe)" = 503
+  test ! -s "$test_dir/ready.body"
+  grep -iq '^cache-control: no-store' "$test_dir/ready.headers"
+  "$@" start db
+  attempt=0
+  until [ "$(probe)" = 200 ]; do
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt 30 ] || { echo 'Readiness did not recover after PostgreSQL restarted.' >&2; exit 1; }
+    sleep 1
+  done
+  test "$started" = "$(docker inspect -f '{{.State.StartedAt}}' "$app_id")"
+  echo 'Database readiness returned 200, 503 with PostgreSQL stopped, then 200 without restarting NexCal.'
+fi
 
 echo 'Docker startup, migrations, first owner, booking constraints, and explicit demo seed passed.'

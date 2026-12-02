@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { CashierMethod, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { DataScope } from "@/lib/rbac";
 import { expiredBeforeCollection, paymentExpiredReason } from "./deposit-hold";
@@ -16,7 +16,7 @@ async function lockBooking(tx: Prisma.TransactionClient, id: string, scope?: Boo
       id: true, status: true, paymentStatus: true, totalPrice: true, dpAmount: true,
       paymentGateway: true, legacyPaymentReview: true, paymentDueAt: true,
       serviceType: { select: { isVirtual: true } },
-      receipts: { select: { source: true, amount: true, receivedAt: true } },
+      receipts: { select: { source: true, amount: true, receivedAt: true, cashierMethod: true } },
     },
   });
   if (!booking) throw new PaymentActionError("Reservasi tidak ditemukan.");
@@ -101,19 +101,23 @@ function checkDisplayedAmount(actual: number, displayed: number) {
   if (displayed !== actual) throw new PaymentActionError("Saldo telah berubah. Periksa nominal terbaru sebelum mencatat pembayaran.");
 }
 
-export function recordCashBalance(bookingId: string, scope: BookingScope, displayedBalance: number) {
+export async function recordCashBalance(bookingId: string, scope: BookingScope, displayedBalance: number, method: CashierMethod) {
+  if (method !== "CASH" && method !== "BANK_TRANSFER") throw new PaymentActionError("Pilih metode pelunasan kasir.");
   return prisma.$transaction(async tx => {
     const booking = await lockBooking(tx, bookingId, scope);
     if (expiredBeforeCollection(booking)) throw new PaymentActionError("Batas waktu pembayaran sudah berakhir. Periksa reservasi sebelum menerima uang.");
-    if (booking.paymentStatus === "PAID" &&
-        booking.receipts.some(r => r.source === "MANUAL" && r.amount === displayedBalance)) return;
+    const posted = booking.receipts.find(r => r.source === "MANUAL");
+    if (booking.paymentStatus === "PAID" && posted && posted.amount === displayedBalance) {
+      if (posted.cashierMethod !== method) throw new PaymentActionError("Pelunasan sudah tercatat dengan metode berbeda. Periksa laporan penerimaan.");
+      return;
+    }
     if (["REFUNDED", "REVIEW"].includes(booking.paymentStatus) || ["CANCELLED", "NO_SHOW"].includes(booking.status)) {
       throw new PaymentActionError("Reservasi ini tidak dapat ditagih melalui kasir.");
     }
     const amount = booking.totalPrice - totalReceived(booking.receipts);
     checkDisplayedAmount(amount, displayedBalance);
     if (amount <= 0) throw new PaymentActionError("Tidak ada sisa pembayaran.");
-    await tx.paymentReceipt.create({ data: { bookingId, amount, source: "MANUAL", receivedAt: new Date() } });
+    await tx.paymentReceipt.create({ data: { bookingId, amount, source: "MANUAL", cashierMethod: method, receivedAt: new Date() } });
     await tx.booking.update({ where: { id: bookingId }, data: { paymentStatus: "PAID" } });
   });
 }

@@ -147,6 +147,10 @@
 .ops-visit h3 { margin-bottom: .4rem; color: var(--nc-muted); font-size: .8rem; font-weight: 600; }
 .ops-visit-date > strong { font-size: 1.12rem; }
 .ops-visit-date .ops-pill { margin-top: .45rem; }
+.ops-desk-reschedule { display: grid; gap: .45rem; }
+.ops-desk-reschedule label { margin-top: .35rem; font-weight: 600; }
+.ops-desk-reschedule input, .ops-desk-reschedule select { min-height: 44px; padding: .45rem .65rem; border: 1px solid var(--nc-line); border-radius: .45rem; background: var(--nc-surface); color: inherit; }
+.ops-desk-reschedule .ops-primary { justify-self: start; margin-top: .5rem; }
 .ops-visit .ops-reminder-history { margin-top: .6rem; font-size: .8rem; }
 
 @media (pointer: coarse) {

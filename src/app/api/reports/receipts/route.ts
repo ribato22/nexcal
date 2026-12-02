@@ -1,5 +1,5 @@
 import { formatISO } from "date-fns";
-import { receiptReportQuery, receiptSourceLabel } from "@/lib/payment/receipt-report";
+import { cashierMethodLabel, receiptReportQuery, receiptSourceLabel } from "@/lib/payment/receipt-report";
 import { prisma } from "@/lib/prisma";
 import { getDataScope } from "@/lib/rbac";
 
@@ -36,16 +36,20 @@ export async function GET(request: Request) {
       records.push([...fields.map(csvText), row.amount].join(","));
     }
   } else {
+    // Existing API clients can continue reading the original six-column export.
+    const includeMethod = params.get("cashierMethod") === "1";
     const rows = await prisma.paymentReceipt.findMany({
       where, orderBy,
-      select: { id: true, bookingId: true, source: true, amount: true, receivedAt: true,
+      select: { id: true, bookingId: true, source: true, cashierMethod: true, amount: true, receivedAt: true,
         booking: { select: { serviceType: { select: { name: true } } } } },
     });
-    records.push("ID penerimaan,ID reservasi,Waktu diterima,Layanan,Sumber,Nominal bruto (IDR)");
+    records.push("ID penerimaan,ID reservasi,Waktu diterima,Layanan,Sumber,Nominal bruto (IDR)" + (includeMethod ? ",Metode kasir" : ""));
     for (const row of rows) {
       if (!row.receivedAt) continue;
       const fields = [row.id, row.bookingId, formatISO(row.receivedAt), row.booking.serviceType.name, receiptSourceLabel(row.source)];
-      records.push([...fields.map(csvText), row.amount].join(","));
+      const record = [...fields.map(csvText), row.amount];
+      if (includeMethod) record.push(csvText(row.source === "MANUAL" ? cashierMethodLabel(row.cashierMethod) : ""));
+      records.push(record.join(","));
     }
   }
   const filename = `nexcal-${kind === "refunds" ? "pengembalian" : "penerimaan"}-${period}${bookingId ? "-reservasi" : ""}.csv`;

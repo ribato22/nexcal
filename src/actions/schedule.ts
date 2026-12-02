@@ -37,7 +37,7 @@ export async function saveScheduleAction(
 ): Promise<{ error: string | null; success: boolean }> {
   try {
     const session = await auth();
-    if (!session?.user?.id) {
+    if (!session?.user?.id || session.user.role === "RECEPTIONIST") {
       return { error: "Unauthorized", success: false };
     }
 
@@ -96,7 +96,7 @@ export async function saveScheduleAction(
  */
 export async function getSchedules() {
   const session = await auth();
-  if (!session?.user?.id) return [];
+  if (!session?.user?.id || session.user.role === "RECEPTIONIST") return [];
 
   return prisma.schedule.findMany({
     where: { userId: session.user.id },

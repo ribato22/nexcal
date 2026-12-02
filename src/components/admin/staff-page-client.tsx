@@ -17,7 +17,8 @@ interface StaffMember {
 }
 
 function RoleBadge({ role }: { role: string }) {
-  return <span className={role === "OWNER" ? "ops-pill good" : "ops-pill"}>{role === "OWNER" ? "Pemilik" : "Staf"}</span>;
+  const label = role === "OWNER" ? "Pemilik" : role === "RECEPTIONIST" ? "Resepsionis" : "Staf";
+  return <span className={role === "OWNER" ? "ops-pill good" : "ops-pill"}>{label}</span>;
 }
 
 // ============================================================
@@ -151,6 +152,7 @@ function EditStaffModal({ member, onClose }: { member: StaffMember; onClose: () 
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             >
               <option value="STAFF">Staf</option>
+              <option value="RECEPTIONIST">Resepsionis</option>
               <option value="OWNER">Pemilik</option>
             </select>
           </div>
@@ -298,6 +300,14 @@ function AddStaffModal({ onClose }: { onClose: () => void }) {
             <input id="staff-email" name="email" type="email" required placeholder="staf@klinik.com"
               className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder-slate-400 outline-none transition-all focus:border-blue-500 focus:ring-2 focus:ring-blue-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
+          </div>
+          <div>
+            <label htmlFor="staff-role" className="mb-1 block text-sm font-medium">Peran</label>
+            <select id="staff-role" name="role" defaultValue="STAFF" className="w-full rounded-xl border px-4 py-3 text-sm">
+              <option value="STAFF">Staf praktisi</option>
+              <option value="RECEPTIONIST">Resepsionis</option>
+            </select>
+            <p className="mt-1 text-sm">Resepsionis dapat mencari dan menjadwalkan ulang reservasi semua praktisi di klinik.</p>
           </div>
           <div>
             <label htmlFor="staff-password" className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Kata sandi *</label>

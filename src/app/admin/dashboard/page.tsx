@@ -1,3 +1,4 @@
+import { redirectReceptionist } from "@/lib/rbac";
 import Link from "next/link";
 import { Suspense } from "react";
 import { getDashboardStats, getTodayBookings } from "@/actions/admin-bookings";
@@ -22,6 +23,7 @@ async function FirstBookingSection() {
 }
 
 export default async function DashboardPage() {
+  await redirectReceptionist();
   const [stats, appointments, analytics] = await Promise.all([getDashboardStats(), getTodayBookings(), getAnalytics()]);
   const { revenue, bookingSummary, topServices, providerPerformance } = analytics;
   const now = new Date();

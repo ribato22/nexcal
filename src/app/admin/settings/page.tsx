@@ -17,6 +17,7 @@ export default async function SettingsPage({
 }) {
   const session = await auth();
   if (!session?.user?.id) redirect("/login");
+  if (session.user.role === "RECEPTIONIST") redirect("/admin/bookings");
 
   const params = await searchParams;
   const isOwner = session.user.role === "OWNER";

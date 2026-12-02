@@ -1,8 +1,9 @@
+import { redirectReceptionist } from "@/lib/rbac";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { format } from "date-fns";
 import { getReceiptReport } from "@/actions/analytics";
-import { receiptSourceLabel } from "@/lib/payment/receipt-report";
+import { cashierMethodLabel, receiptSourceLabel } from "@/lib/payment/receipt-report";
 import { RefundForm } from "@/components/admin/refund-form";
 import styles from "@/components/admin/finance.module.css";
 
@@ -25,6 +26,7 @@ function reportUrl(period: string, booking = "", page = 1, refundPage = 1) {
 type Search = { period?: string; booking?: string; page?: string; refundPage?: string };
 
 export default async function ReceiptReportPage({ searchParams }: { searchParams: Promise<Search> }) {
+  await redirectReceptionist();
   const query = await searchParams;
   const booking = typeof query.booking === "string" ? query.booking : "";
   const report = await getReceiptReport(typeof query.period === "string" ? query.period : "", booking, Number(query.page ?? 1), Number(query.refundPage ?? 1));
@@ -79,7 +81,12 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
             </div>;
           })}
         </div>
-        <dl className={styles.reportBalance}>
+        <dl className={styles.reportBalance} aria-label="Rincian penerimaan bruto kasir">
+          <div><dt>Tunai masuk laci</dt><dd>{currency.format(report.cashier.cash)}</dd></div>
+          <div><dt>Transfer bank di kasir</dt><dd>{currency.format(report.cashier.transfer)}</dd></div>
+          {report.cashier.unknown > 0 && <div><dt>Metode kasir belum tercatat</dt><dd>{currency.format(report.cashier.unknown)}</dd></div>}
+        </dl>
+        <dl className={styles.reportBalance} aria-label="Saldo periode">
           <div><dt>Pengembalian pada periode ini</dt><dd>{currency.format(report.refundTotal)}</dd></div>
           <div><dt>Sisa penerimaan sebelum biaya</dt><dd>{currency.format(report.net)}</dd></div>
         </dl>
@@ -94,13 +101,13 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
         <RefundForm key={`${selected.operatorId}-${booking}`} bookingId={booking} operatorId={selected.operatorId} timezone={timezone}
           receipts={selected.receipts.map(r => ({
             id: r.id, available: r.amount - r.refunded, earliest: r.receivedAt ? localTime(r.receivedAt) : "",
-            label: `${receiptSourceLabel(r.source)} · ${r.receivedAt ? date.format(r.receivedAt) : "Tanggal tidak diketahui"} · ${currency.format(r.amount)}`,
+            label: `${r.source === "MANUAL" ? "Kasir · " + cashierMethodLabel(r.cashierMethod) : receiptSourceLabel(r.source)} · ${r.receivedAt ? date.format(r.receivedAt) : "Tanggal tidak diketahui"} · ${currency.format(r.amount)}`,
           }))} />
       </section>}
       <section className={styles.ledger}>
         <div className={styles.ledgerHead}>
           <div><h2>Rincian penerimaan</h2><p>{periodLabel} · Zona waktu {timezone}</p></div>
-          {report.daily && <a className={styles.exportLink} href={`/api/reports/receipts?${exportParams}`} download>
+          {report.daily && <a className={styles.exportLink} href={`/api/reports/receipts?${exportParams}&cashierMethod=1`} download>
             {booking ? "Unduh CSV reservasi" : "Unduh CSV harian"}
           </a>}
         </div>
@@ -112,7 +119,8 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
               <td role="cell">{r.receivedAt && <time dateTime={r.receivedAt.toISOString()}>{date.format(r.receivedAt)} <small>{clock.format(r.receivedAt)}</small></time>}</td>
               <td role="cell"><strong>{r.booking.patientName}</strong><small>{r.booking.serviceType.name}</small>
                 <Link href={reportUrl(report.period, r.bookingId)} title={`Lihat penerimaan reservasi ${r.bookingId}`} aria-label={`Lihat penerimaan reservasi ${r.bookingId}`}>#{r.bookingId.slice(-9)} <span aria-hidden="true">↗</span></Link></td>
-              <td role="cell"><span className={styles.sourceName}><span className={styles.sourceMark} data-source={r.source} aria-hidden="true" />{receiptSourceLabel(r.source)}</span></td>
+              <td role="cell"><span className={styles.sourceName}><span className={styles.sourceMark} data-source={r.source} aria-hidden="true" />{receiptSourceLabel(r.source)}</span>
+                {r.source === "MANUAL" && <small>{cashierMethodLabel(r.cashierMethod)}</small>}</td>
               <td role="cell">{currency.format(r.amount)}</td>
             </tr>)}</tbody>
           </table>}
