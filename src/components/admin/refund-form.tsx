@@ -1,0 +1,145 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { readRecordedRefundAction, recordRefundAction } from "@/actions/refunds";
+import styles from "./finance.module.css";
+
+type Receipt = { id: string; label: string; available: number; earliest: string };
+type PendingRefund = { requestId: string; receiptId: string; amount: number; refundedAt: string };
+const rupiah = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 });
+
+function clinicTime(timezone: string) {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: timezone, year: "numeric", month: "2-digit",
+    day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+  const p = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return p.year + "-" + p.month + "-" + p.day + "T" + p.hour + ":" + p.minute;
+}
+
+function newRequestId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  // randomUUID is HTTPS-only, but clinics can also run a local HTTP demo.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
+  bookingId: string; operatorId: string; receipts: Receipt[]; timezone: string;
+}) {
+  const router = useRouter();
+  const details = useRef<HTMLDetailsElement>(null);
+  const storageKey = "nexcal:pending-refund:" + operatorId + ":" + bookingId;
+  const [loaded, setLoaded] = useState(false);
+  const [saved, setSaved] = useState<PendingRefund | null>(null);
+  const [selected, setSelected] = useState("");
+  const [amount, setAmount] = useState("");
+  const [time, setTime] = useState("");
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [working, start] = useTransition();
+  const eligible = receipts.filter(row => row.available > 0);
+  const receipt = eligible.find(item => item.id === selected) ?? eligible[0];
+
+  const acknowledge = useCallback((period: string) => {
+    sessionStorage.removeItem(storageKey);
+    setSaved(null);
+    setError(""); setAmount(""); setTime("");
+    setSuccess("Pengembalian dana tercatat.");
+    if (details.current) details.current.open = false;
+    const query = new URLSearchParams({ period, booking: bookingId });
+    const destination = "/admin/reports?" + query + "#pengembalian";
+    if (location.pathname + location.search + location.hash === destination) router.refresh();
+    else router.replace(destination);
+  }, [bookingId, router, storageKey]);
+
+  const verify = useCallback(async (attempt: PendingRefund) => {
+    const result = await readRecordedRefundAction({ requestId: attempt.requestId, bookingId });
+    if (result.state === "recorded" && result.period) acknowledge(result.period);
+    return result.state;
+  }, [acknowledge, bookingId]);
+
+  useEffect(() => {
+    let active = true;
+    async function restore() {
+      try {
+        const item = sessionStorage.getItem(storageKey);
+        if (item) {
+          const attempt: PendingRefund = JSON.parse(item);
+          setSaved(attempt); setSelected(attempt.receiptId); setAmount(String(attempt.amount)); setTime(attempt.refundedAt);
+          const result = await readRecordedRefundAction({ requestId: attempt.requestId, bookingId });
+          if (active && result.state === "recorded" && result.period) acknowledge(result.period);
+        }
+      } catch {
+        if (active) setError("Bukti pencatatan belum bisa diperiksa. Periksa kembali sebelum membuat pengembalian.");
+      } finally { if (active) setLoaded(true); }
+    }
+    void restore();
+    return () => { active = false; };
+  }, [acknowledge, bookingId, storageKey]);
+
+  if (!loaded) return null;
+  return <div className={styles.refundAction}>
+    {success && <p role="status">{success}</p>}
+    {saved && <div>
+      <p>Pencatatan {rupiah.format(saved.amount)} menunggu konfirmasi.</p>
+      <button type="button" className={styles.exportLink} disabled={working} onClick={() => start(async () => {
+        try {
+          const state = await verify(saved);
+          if (state !== "recorded") setError(state === "missing" ? "Pencatatan belum ditemukan. Masukkan alasan dan kirim kembali dengan kode yang sama." : "Pencatatan belum bisa diperiksa.");
+        } catch { setError("Pencatatan belum bisa diperiksa."); }
+      })}>Periksa pencatatan</button>
+    </div>}
+    {error && <p role="alert">{error}</p>}
+    {receipt && <details ref={details}>
+      <summary onClick={() => {
+        if (!details.current?.open && !time) setTime(clinicTime(timezone));
+      }}>{saved ? "Lanjutkan pencatatan" : "Catat pengembalian dana"}</summary>
+      <form className={styles.refundForm} onSubmit={event => {
+        event.preventDefault();
+        if (working) return;
+        const form = event.currentTarget;
+        const reason = String(new FormData(form).get("reason"));
+        const attempt = { requestId: saved?.requestId ?? newRequestId(), receiptId: receipt.id, amount: Number(amount), refundedAt: time };
+        setError(""); setSuccess("");
+        start(async () => {
+          try {
+            // Persist only the operation key and numeric/date fields before sending it.
+            if (saved) {
+              const state = await verify(saved);
+              if (state === "recorded") return;
+              if (state !== "missing") { setError("Pencatatan lama belum bisa diperiksa. Coba kembali setelah tersambung."); return; }
+            }
+            try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); }
+            catch { setError("Aktifkan penyimpanan sesi browser agar pengembalian dapat dikirim ulang dengan aman."); return; }
+            setSaved(attempt);
+            const result = await recordRefundAction({ ...attempt, reason });
+            if (result.success) {
+              form.reset();
+              acknowledge(attempt.refundedAt.slice(0, 10));
+            } else {
+              setError(result.error ?? "Pengembalian belum tersimpan.");
+            }
+          } catch {
+            setError("Konfirmasi penyimpanan belum diterima. Periksa pencatatan atau coba kembali dari tab ini.");
+          }
+        });
+      }}>
+        <p>Gunakan formulir ini setelah dana dikembalikan ke pasien.</p>
+        <fieldset disabled={working}>
+          <label>Penerimaan asal<select required value={receipt.id} onChange={e => { setSelected(e.target.value); setError(""); }}>
+            {eligible.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select></label>
+          <label>Jumlah pengembalian (Rp)<input name="amount" type="number" inputMode="numeric" min="1" max={receipt.available} step="1" value={amount} onChange={e => setAmount(e.target.value)} required />
+            <small>Maksimal {rupiah.format(receipt.available)}</small>
+          </label>
+          <label>Waktu pengembalian ({timezone})<input name="refundedAt" type="datetime-local" min={receipt.earliest || undefined} value={time} onChange={e => setTime(e.target.value)} required /></label>
+          <label>Alasan pengembalian<textarea name="reason" rows={2} maxLength={500} required /></label>
+        </fieldset>
+        <button type="submit" className="nc-btn" disabled={working}>{working ? "Menyimpan…" : "Simpan pengembalian"}</button>
+      </form>
+    </details>}
+  </div>;
+}

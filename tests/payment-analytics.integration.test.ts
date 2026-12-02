@@ -15,6 +15,7 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
   const providers: string[] = [];
   t.after(async () => {
     try {
+      await prisma.paymentRefund.deleteMany({ where: { receipt: { booking: { userId: { in: providers } } } } });
       await prisma.paymentReceipt.deleteMany({ where: { booking: { userId: { in: providers } } } });
       await prisma.booking.deleteMany({ where: { userId: { in: providers } } });
       await prisma.user.deleteMany({ where: { id: { in: providers } } });
@@ -52,8 +53,8 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
   });
   const { getAnalytics, getReceiptReport } = await import("../src/actions/analytics");
   const { GET: downloadReceipts } = await import("../src/app/api/reports/receipts/route");
-  function download(period: string, booking = "") {
-    const query = new URLSearchParams({ period, booking });
+  function download(period: string, booking = "", kind = "receipts") {
+    const query = new URLSearchParams({ period, booking, kind });
     return downloadReceipts(new Request(`http://localhost/api/reports/receipts?${query}`));
   }
   const now = new Date(2026, 0, 1, 0, 5);
@@ -152,11 +153,39 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     assert.deepEqual(records, focused.rows.map(r =>
       `"${r.id}","${paid.id}","${formatISO(r.receivedAt!)}","owner","${r.source === "MANUAL" ? "Kasir" : "Midtrans"}",175000`));
     assert.equal(records.reduce((sum, line) => sum + Number(line.split(",").at(-1)), 0), day.total);
+    const refundId = randomUUID();
+    const refundTime = new Date(2026, 0, 9, 11, 45);
+    const cashierReceipt = focused.rows.find(r => r.source === "MANUAL")!;
+    await prisma.paymentRefund.create({ data: {
+      id: refundId, amount: 175000, receiptId: cashierReceipt.id, refundedAt: refundTime,
+      reason: "Pembatalan simulasi", recordedById: owner.id, recordedByName: owner.name,
+    } });
+    const originalDay = await getReceiptReport("2026-01-08", paid.id);
+    const followingDay = await getReceiptReport("2026-01-09", paid.id);
+    const fullMonth = await getReceiptReport("2026-01", paid.id);
+    assert.deepEqual([originalDay.total, originalDay.refundTotal, originalDay.net], [350000, 0, 350000]);
+    assert.deepEqual([followingDay.total, followingDay.refundTotal, followingDay.net], [0, 175000, -175000]);
+    assert.deepEqual([fullMonth.total, fullMonth.refundTotal, fullMonth.net], [350000, 175000, 175000]);
+    assert.equal(followingDay.selectedBooking?.patientName, paid.patientName);
+    assert.equal(followingDay.selectedBooking?.receipts.find(r => r.id === cashierReceipt.id)?.refunded, 175000);
+    assert.equal(followingDay.refundRows[0].recordedByName, owner.name);
+    assert.equal((await getAnalytics()).revenue.currentMonth, dashboard.revenue.currentMonth);
+    const refundCSV = await download("2026-01-09", paid.id, "refunds");
+    assert.match(refundCSV.headers.get("Content-Disposition") ?? "", /nexcal-pengembalian-2026-01-09-reservasi\.csv/);
+    const [refundHeader, ...refundRecords] = (await refundCSV.text()).trimEnd().split("\r\n");
+    assert.deepEqual(refundRecords, [
+      `"${refundId}","${cashierReceipt.id}","${paid.id}","${formatISO(refundTime)}","owner","Kasir",175000`,
+    ]);
+    assert.equal(await (await download("2026-01-08", paid.id, "refunds")).text(), refundHeader + "\r\n");
+    assert.equal(await (await download("2026-01-09", paid.id)).text(), header + "\r\n");
     signedIn = { id: staff.id, role: "STAFF", organizationId: org.id };
     try {
       const hidden = await getReceiptReport("2026-01", paid.id);
       assert.equal(hidden.total, 0);
       assert.equal(hidden.rows.length, 0);
+      assert.equal(hidden.selectedBooking, null);
+      assert.equal(hidden.refundCount, 0);
+      assert.equal(await (await download("2026-01-09", paid.id, "refunds")).text(), refundHeader + "\r\n");
       const scoped = await download("2026-01-08", paid.id);
       assert.equal(await scoped.text(), header + "\r\n");
     } finally {

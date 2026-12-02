@@ -11,13 +11,18 @@ export function receiptReportQuery(periodInput: string, bookingId: string, scope
   const start = valid ? parsed : startOfMonth(now);
   const period = format(start, daily ? "yyyy-MM-dd" : "yyyy-MM");
   const until = daily ? addDays(start, 1) : addMonths(start, 1);
+  const dates = { gte: start, lt: until, lte: now };
   const where = {
     booking: scope.userFilter,
     ...(bookingId && { bookingId }),
-    receivedAt: { gte: start, lt: until, lte: now },
+    receivedAt: dates,
   } satisfies Prisma.PaymentReceiptWhereInput;
   const orderBy = [{ receivedAt: "desc" }, { id: "desc" }] satisfies Prisma.PaymentReceiptOrderByWithRelationInput[];
-  return { where, orderBy, start, daily, period };
+  const refundWhere = {
+    receipt: { booking: scope.userFilter, ...(bookingId && { bookingId }) }, refundedAt: dates,
+  } satisfies Prisma.PaymentRefundWhereInput;
+  const refundOrderBy = [{ refundedAt: "desc" }, { id: "desc" }] satisfies Prisma.PaymentRefundOrderByWithRelationInput[];
+  return { where, orderBy, refundWhere, refundOrderBy, start, daily, period };
 }
 
 export function receiptSourceLabel(source: string) {
