@@ -24,7 +24,6 @@ export async function POST(request: NextRequest) {
         totalPrice: true,
         patientName: true,
         patientPhone: true,
-        patientNotes: true,
         startTime: true,
         endTime: true,
         managementToken: true,
@@ -74,13 +73,8 @@ export async function POST(request: NextRequest) {
           });
           const calendar = pushBookingToCalendar({
             userId: booking.userId,
-            patientName: booking.patientName,
-            patientPhone: booking.patientPhone,
-            serviceName: booking.serviceType.name,
             startTime: booking.startTime,
             endTime: booking.endTime,
-            notes: booking.patientNotes,
-            clinicName: booking.user.clinicName,
             organizationId,
             isVirtual: booking.serviceType.isVirtual,
             bookingId: booking.id,

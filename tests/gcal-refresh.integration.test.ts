@@ -44,8 +44,8 @@ test("a pending Google refresh honors the provider's current calendar connection
         return Response.json({});
       });
       const push = pushBookingToCalendar({
-        userId, organizationId: clinic.id, patientName: "Fixture", patientPhone: "0000000000",
-        serviceName: "Visit", startTime: new Date("2035-01-15T09:00:00Z"), endTime: new Date("2035-01-15T09:30:00Z"),
+        userId, organizationId: clinic.id,
+        startTime: new Date("2035-01-15T09:00:00Z"), endTime: new Date("2035-01-15T09:30:00Z"),
       });
       if (connection.googleRefreshToken === original.googleRefreshToken) {
         await push;

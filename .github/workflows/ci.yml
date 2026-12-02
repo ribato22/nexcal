@@ -45,6 +45,7 @@ jobs:
       - run: npm run test:integrations
       - run: node --import tsx --test tests/backup-restore.integration.test.ts
       - run: npm run test:payments
+      - run: node --import tsx --test tests/integration-settings-privacy.integration.test.ts
       - run: |
           for timezone in UTC Asia/Jakarta America/Los_Angeles; do
             TZ="$timezone" npm run test:booking-dates

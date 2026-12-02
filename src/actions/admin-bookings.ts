@@ -157,7 +157,10 @@ export async function updateBookingStatus(
     // Ambil booking — RBAC: OWNER bisa akses semua booking org, STAFF hanya miliknya
     const booking = await prisma.booking.findFirst({
       where: { id: bookingId, ...scope.userFilter },
-      include: {
+      select: {
+        id: true, userId: true, status: true, startTime: true, endTime: true,
+        dpAmount: true, totalPrice: true, paymentStatus: true,
+        patientName: true, patientPhone: true, managementToken: true,
         receipts: { select: { amount: true } },
         serviceType: { select: { name: true, duration: true, isVirtual: true } },
         user: { select: { clinicName: true, organizationId: true } },
@@ -212,20 +215,14 @@ export async function updateBookingStatus(
       // Push to provider's Google Calendar (with Meet link if virtual)
       // MUST await so meetingUrl is saved to DB before response returns
       try {
-        const meetUrl = await pushBookingToCalendar({
+        await pushBookingToCalendar({
           userId: booking.userId,
-          patientName: booking.patientName,
-          patientPhone: booking.patientPhone,
-          serviceName: booking.serviceType.name,
           startTime: booking.startTime,
           endTime: booking.endTime,
-          notes: booking.patientNotes,
-          clinicName: booking.user.clinicName,
           organizationId: booking.user.organizationId,
           isVirtual: booking.serviceType.isVirtual,
           bookingId: booking.id,
         });
-        console.log(`[Admin] GCal push result for ${bookingId}: meetUrl=${meetUrl || "null"}`);
       } catch (gcalErr) {
         const errorMsg = gcalErr instanceof Error ? gcalErr.message : "Google Calendar error";
         console.warn(`[Admin] GCal push failed for ${bookingId}:`, errorMsg);

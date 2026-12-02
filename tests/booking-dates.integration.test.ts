@@ -4,7 +4,7 @@ import test from "node:test";
 import { addDays, addWeeks, format, nextMonday } from "date-fns";
 import nextCache from "next/cache";
 
-test("Google Calendar receives the booking instants in the clinic's scheduling zone", async (t) => {
+test("Google Calendar receives private appointments at the correct instants, including virtual bookings", async (t) => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide NEXCAL_TEST_DATABASE_URL for a disposable, migrated database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   const { pushBookingToCalendar } = await import("../src/lib/gcal");
@@ -30,18 +30,42 @@ test("Google Calendar receives the booking instants in the clinic's scheduling z
   const startTime = new Date(2035, 0, 9, 0, 15);
   const endTime = new Date(2035, 0, 9, 0, 45);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const service = await prisma.serviceType.create({ data: { userId, name: "Private consultation", duration: 30, isVirtual: true } });
+  const booking = await prisma.booking.create({ data: {
+    userId, serviceTypeId: service.id, date: startTime, startTime, endTime,
+    patientName: "Private patient", patientPhone: "0000000000", patientNotes: "Sensitive fixture note",
+  } });
+  const details = {
+    userId, organizationId: clinic.id, startTime, endTime, bookingId: booking.id,
+    patientName: booking.patientName, patientPhone: booking.patientPhone, serviceName: service.name,
+    notes: booking.patientNotes, clinicName: "Private clinic",
+  };
+  const createEventsUrl = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+  const mockMeetUrl = "https://meet.google.com/fixture";
   const post = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-    assert.equal(url, "https://www.googleapis.com/calendar/v3/calendars/primary/events");
-    const event = JSON.parse(String(init.body));
-    assert.deepEqual(event.start, { dateTime: startTime.toISOString(), timeZone });
-    assert.deepEqual(event.end, { dateTime: endTime.toISOString(), timeZone });
-    return Response.json({});
+    assert.equal(init.method, "POST");
+    assert.ok(url === createEventsUrl || url === createEventsUrl + "?conferenceDataVersion=1");
+    return Response.json({ hangoutLink: mockMeetUrl });
   });
-  await pushBookingToCalendar({
-    userId, organizationId: clinic.id, patientName: "Fixture", patientPhone: "0000000000",
-    serviceName: "Consultation", startTime, endTime,
+  const expected = {
+    summary: "Janji terkonfirmasi", visibility: "private",
+    start: { dateTime: startTime.toISOString(), timeZone }, end: { dateTime: endTime.toISOString(), timeZone },
+    reminders: { useDefault: false, overrides: [{ method: "popup", minutes: 30 }] },
+  };
+  assert.equal(await pushBookingToCalendar(details), null);
+  assert.equal(post.mock.calls[0].arguments[0], createEventsUrl);
+  assert.deepEqual(JSON.parse(String(post.mock.calls[0].arguments[1]?.body)), expected);
+
+  assert.equal(await pushBookingToCalendar({ ...details, isVirtual: true }), mockMeetUrl);
+  assert.equal(post.mock.calls[1].arguments[0], createEventsUrl + "?conferenceDataVersion=1");
+  const virtualEvent = JSON.parse(String(post.mock.calls[1].arguments[1]?.body));
+  const requestId = virtualEvent.conferenceData?.createRequest?.requestId;
+  assert.ok(typeof requestId === "string" && requestId.length > 0 && !requestId.includes(booking.id));
+  assert.deepEqual(virtualEvent, {
+    ...expected, conferenceData: { createRequest: { requestId, conferenceSolutionKey: { type: "hangoutsMeet" } } },
   });
-  assert.equal(post.mock.callCount(), 1);
+  assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: booking.id } })).meetingUrl, mockMeetUrl);
+  assert.equal(post.mock.callCount(), 2);
 });
 
 test("booking and rescheduling preserve the selected calendar date in PostgreSQL", async (t) => {

@@ -8,6 +8,7 @@
  * ============================================================
  */
 
+import { createHash, randomUUID } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
 
@@ -128,13 +129,8 @@ async function getValidAccessToken(userId: string, config: GCalConfig): Promise<
 
 interface BookingEventInfo {
   userId: string;
-  patientName: string;
-  patientPhone: string;
-  serviceName: string;
   startTime: Date;
   endTime: Date;
-  notes?: string | null;
-  clinicName?: string | null;
   organizationId?: string | null;
   isVirtual?: boolean;
   bookingId?: string;
@@ -142,33 +138,19 @@ interface BookingEventInfo {
 
 async function insertEventToCalendar(accessToken: string, info: BookingEventInfo): Promise<string | null> {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const event: Record<string, any> = {
-    summary: `📅 ${info.patientName} — ${info.serviceName}`,
-    description: [
-      `Pelanggan: ${info.patientName}`,
-      `Telepon: ${info.patientPhone}`,
-      `Layanan: ${info.serviceName}`,
-      info.notes ? `Catatan: ${info.notes}` : null,
-      ``,
-      `Dibuat oleh ${info.clinicName || "NexCal"}`,
-    ]
-      .filter(Boolean)
-      .join("\n"),
+  const event = {
+    summary: "Janji terkonfirmasi",
+    visibility: "private",
     start: { dateTime: info.startTime.toISOString(), timeZone },
     end: { dateTime: info.endTime.toISOString(), timeZone },
     reminders: { useDefault: false, overrides: [{ method: "popup", minutes: 30 }] },
-  };
-
-  // Inject Google Meet conference data for virtual services
-  if (info.isVirtual) {
-    event.conferenceData = {
+    conferenceData: info.isVirtual ? {
       createRequest: {
-        requestId: `nexcal-${info.bookingId || Date.now()}`,
+        requestId: info.bookingId ? createHash("sha256").update("nexcal-meet:" + info.bookingId).digest("hex") : randomUUID(),
         conferenceSolutionKey: { type: "hangoutsMeet" },
       },
-    };
-  }
+    } : undefined,
+  };
 
   const url = info.isVirtual
     ? "https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1"
@@ -182,8 +164,7 @@ async function insertEventToCalendar(accessToken: string, info: BookingEventInfo
   });
 
   if (!response.ok) {
-    const body = await response.text();
-    console.warn(`[GCal] Insert event failed: ${response.status} — ${body}`);
+    console.warn(`[GCal] Insert event failed: ${response.status}`);
     return null;
   }
 
@@ -191,11 +172,7 @@ async function insertEventToCalendar(accessToken: string, info: BookingEventInfo
   if (info.isVirtual) {
     try {
       const data = await response.json();
-      const meetUrl = data.hangoutLink || null;
-      if (meetUrl) {
-        console.log(`[GCal] Google Meet link created: ${meetUrl}`);
-      }
-      return meetUrl;
+      return typeof data.hangoutLink === "string" ? data.hangoutLink || null : null;
     } catch {
       return null;
     }
@@ -231,7 +208,6 @@ export async function pushBookingToCalendar(info: BookingEventInfo): Promise<str
       where: { id: info.bookingId },
       data: { meetingUrl: meetUrl },
     });
-    console.log(`[GCal] Meet URL saved to booking ${info.bookingId}: ${meetUrl}`);
   }
 
   return meetUrl;
