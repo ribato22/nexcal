@@ -40,6 +40,7 @@ model Organization {
 
   // Relations
   members User[]
+  outboundWebhook OutboundWebhook?
 
   @@map("organizations")
 }
@@ -72,6 +73,7 @@ model User {
   googleLinkExpiresAt DateTime? @map("google_link_expires_at")
 
   calendarFeedUrl String? @map("calendar_feed_url")
+  calendarSubscriptionHash String? @unique @map("calendar_subscription_hash")
 
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
@@ -181,6 +183,7 @@ model Booking {
   // Metadata
   cancelReason    String?       @map("cancel_reason")
   managementToken String        @unique @default(uuid()) @map("management_token")
+  calendarUid     String        @unique @default(dbgenerated("gen_random_uuid()")) @map("calendar_uid") @db.Uuid
   meetingUrl      String?       @map("meeting_url")
   rescheduleCount Int           @default(0) @map("reschedule_count")
   createdAt       DateTime      @default(now()) @map("created_at")
@@ -226,4 +229,33 @@ model PaymentReceipt {
   @@unique([bookingId, source])
   @@index([receivedAt])
   @@map("payment_receipts")
+}
+
+model OutboundWebhook {
+  id             String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String @unique @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  url            String
+  secret         String
+  deliveries     WebhookDelivery[]
+
+  @@map("outbound_webhooks")
+}
+
+model WebhookDelivery {
+  id            String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sequence      BigInt @unique @default(autoincrement())
+  endpointId    String @map("endpoint_id") @db.Uuid
+  endpoint      OutboundWebhook @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  eventType     String @map("event_type")
+  bookingId     String? @map("booking_id")
+  booking       Json?
+  occurredAt    DateTime @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  state         String @default("pending")
+  attempts      Int @default(0)
+  nextAttemptAt DateTime @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+
+  @@index([state, nextAttemptAt])
+  @@index([endpointId, bookingId, sequence])
+  @@map("webhook_deliveries")
 }

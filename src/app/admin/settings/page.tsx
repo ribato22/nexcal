@@ -3,8 +3,11 @@ import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { getGCalStatus } from "@/actions/gcal";
 import { getOrgSettings } from "@/actions/settings";
+import { getOutboundWebhookSettings } from "@/actions/outbound-webhook";
+import { OutboundWebhookCard } from "@/components/admin/outbound-webhook-card";
 import { prisma } from "@/lib/prisma";
 import { GCalCard } from "@/components/admin/gcal-card";
+import { CalendarSubscriptionCard } from "@/components/admin/calendar-subscription-card";
 import { CalendarFeedForm, MultiwaSettingsForm, GcalSettingsForm, MidtransSettingsForm } from "@/components/admin/settings-forms";
 
 export default async function SettingsPage({
@@ -19,10 +22,12 @@ export default async function SettingsPage({
   const isOwner = session.user.role === "OWNER";
 
   // Fetch org settings (OWNER only) + GCal OAuth status (ALL roles)
-  const [orgSettings, gcalStatus, user] = await Promise.all([
+  const [orgSettings, webhook, gcalStatus, user] = await Promise.all([
     isOwner ? getOrgSettings() : null,
+    isOwner ? getOutboundWebhookSettings() : null,
     getGCalStatus(),
-    prisma.user.findUnique({ where: { id: session.user.id }, select: { calendarFeedUrl: true } }),
+    prisma.user.findUnique({ where: { id: session.user.id, organizationId: session.user.organizationId },
+      select: { calendarFeedUrl: true, calendarSubscriptionHash: true } }),
   ]);
 
   return (
@@ -40,19 +45,23 @@ export default async function SettingsPage({
         <div className="ops-settings-cards">
           <GCalCard connected={gcalStatus.connected} configured={gcalStatus.configured} />
           <CalendarFeedForm connected={Boolean(user?.calendarFeedUrl)} />
+          <CalendarSubscriptionCard currentHash={user?.calendarSubscriptionHash ?? null} />
         </div>
       </section>
       {isOwner && orgSettings && (
         <section className="ops-settings-group" aria-labelledby="org-heading">
           <div className="ops-section-title"><h2 id="org-heading">Integrasi organisasi</h2>
-            <p>Kredensial pembayaran, pesan, dan kalender digunakan bersama oleh tim.</p></div>
+            <p>Kelola pembayaran, notifikasi, kalender, dan otomasi untuk tim Anda.</p></div>
           <div className="ops-settings-cards">
-            <MidtransSettingsForm data={{
-              midtransServerKey: orgSettings.midtransServerKey,
-              midtransClientKey: orgSettings.midtransClientKey,
-              midtransIsProd: orgSettings.midtransIsProd,
-              hasMidtransSignatureSecretKey: orgSettings.hasMidtransSignatureSecretKey,
-            }} />
+            <div className="ops-settings-stack">
+              <MidtransSettingsForm data={{
+                midtransServerKey: orgSettings.midtransServerKey,
+                midtransClientKey: orgSettings.midtransClientKey,
+                midtransIsProd: orgSettings.midtransIsProd,
+                hasMidtransSignatureSecretKey: orgSettings.hasMidtransSignatureSecretKey,
+              }} />
+              {webhook && <OutboundWebhookCard {...webhook} />}
+            </div>
             <div className="ops-settings-stack">
               <MultiwaSettingsForm data={{
                 multiwaUrl: orgSettings.multiwaUrl,

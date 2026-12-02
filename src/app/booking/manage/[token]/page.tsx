@@ -9,7 +9,7 @@ import { DetailLine, PatientHeader } from "@/components/booking/patient-header";
 import PatientPortalClient from "./client";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Kelola reservasi", robots: { index: false, follow: false } };
+export const metadata = { title: "Kelola reservasi", referrer: "no-referrer", robots: { index: false, follow: false } };
 
 const statusLabels: Record<string, string> = {
   PENDING: "Menunggu konfirmasi", CONFIRMED: "Dikonfirmasi", COMPLETED: "Selesai",
@@ -44,6 +44,10 @@ export default async function ManageBookingPage({ params }: { params: Promise<{ 
               {booking.serviceType.isVirtual && <DetailLine label="Jenis pertemuan">Online</DetailLine>}
               {booking.patientNotes && <DetailLine label="Catatan">{booking.patientNotes}</DetailLine>}
             </dl>
+            {booking.status === "CONFIRMED" && <div className="pt-manage-link">
+              <a className="pt-secondary" href={`/booking/manage/${encodeURIComponent(token)}/janji.ics`} aria-describedby="calendar-download-help" download>Unduh janji (.ics)</a>
+              <p className="pt-help" id="calendar-download-help">Buka file di aplikasi kalender Anda. Unduh ulang jika jadwal berubah.</p>
+            </div>}
             {booking.meetingUrl ? <a className="pt-secondary" href={booking.meetingUrl} target="_blank" rel="noopener noreferrer">Bergabung di Google Meet</a>
               : booking.serviceType.isVirtual && active && <p className="pt-note">Tautan Google Meet akan muncul setelah pengelola mengonfirmasi reservasi Anda.</p>}
             <PatientPortalClient token={token} canCancel={modification.canCancel} canReschedule={modification.canReschedule}

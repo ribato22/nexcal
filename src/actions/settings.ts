@@ -5,6 +5,7 @@ import { auth } from "@/lib/auth";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { calendarFeedUrl } from "@/lib/calendar-feed-download";
+import { subscriptionHashFromUrl } from "@/lib/calendar-subscription";
 import { getCalendarBusyPeriods } from "@/lib/calendar-feed";
 import { midtransKeyError, midtransSignatureInputError, signatureModeError } from "@/lib/payment/midtrans-key";
 
@@ -21,7 +22,12 @@ export async function saveCalendarFeed(
   if (!remove) {
     try {
       if (typeof value !== "string" || value.length > 2048) throw new Error("Invalid URL");
-      url = calendarFeedUrl(value).href;
+      const feed = calendarFeedUrl(value);
+      const subscription = subscriptionHashFromUrl(feed);
+      if (subscription && await prisma.user.count({ where: { id: session.user.id, calendarSubscriptionHash: subscription } })) {
+        return { error: "Tautan ini berisi reservasi NexCal Anda sendiri. Gunakan kalender eksternal lain untuk memblokir waktu sibuk.", success: false };
+      }
+      url = feed.href;
     } catch {
       return { error: "Masukkan tautan ICS publik dengan HTTPS atau webcal://.", success: false };
     }

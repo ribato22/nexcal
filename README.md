@@ -132,6 +132,8 @@ The clinic owner manages integration credentials from the admin interface.
 | 💬 **WhatsApp** | MultiWA API URL, API Key, Session ID |
 | 📆 **Google Calendar** | OAuth Client ID & Secret |
 | 💳 **Midtrans** | Server Key, Signature Secret Key, optional Client Key, Production/Sandbox toggle |
+| **Calendar subscriptions** | Each practitioner can publish a private, read-only schedule for Outlook or Apple Calendar |
+| **Booking webhooks** | Each organization can configure an HTTPS receiver and signing key for booking events |
 
 ### 🔗 Integrations
 - 📢 **WhatsApp Notifications** — Auto-notify via [MultiWA](https://github.com/ribato22/MultiWA) on booking + payment confirmation
@@ -244,11 +246,35 @@ Run `npm run test:calendar` for calendar and timezone unit tests. To exercise bo
 
 With the same disposable database, run `npm run test:payments` for checkout, webhook retries, deposit and cashier balances, historical reconciliation and dashboard totals. The tests substitute local fixtures for Midtrans and send no real transactions.
 
+Run `npm run test:integrations` against the migrated test database to check private subscriptions, patient calendar downloads and outbound webhook delivery using a simulated receiver.
+
 ### External calendar availability (Outlook / ICS)
 
 In Outlook, open **Settings → Calendar → Shared calendars → Publish a calendar**, choose the smallest permission that exposes busy times, and copy the **ICS** link. In NexCal, sign in as the provider and paste it under **Admin → Settings → Kalender Eksternal (ICS)**. Other providers can use their public HTTPS or `webcal://` calendar link. Treat published links as private, since anyone with the link can read the published calendar.
 
 NexCal reads busy times for that provider. Slot browsing may use a feed downloaded in the last minute. Booking and patient rescheduling recheck the feed before saving. If the feed cannot be read, those bookings wait until it is reachable again or the provider disconnects it. Calendar changes must first appear in the feed published by Outlook or the other provider. Timed events use their calendar time zones and all-day events use the NexCal server's calendar day. Feeds using `RDATE`, `RECURRENCE-ID;RANGE=THISANDFUTURE`, or recurrences every second or minute are unsupported. Run `npm run test:calendar` to check ICS handling.
+
+### Subscribe to a practitioner's NexCal schedule
+
+Under **Pengaturan → Kalender pribadi**, activate the subscription and copy the private URL. In Outlook, choose **Add calendar → Subscribe from web**. On a Mac, choose **File → New Calendar Subscription**. Set `NEXT_PUBLIC_APP_URL` to the clinic's HTTPS address so the calendar service can reach it. [Outlook subscriptions](https://support.microsoft.com/en-us/outlook/add-a-calendar-in-outlook-on-the-web) · [Apple Calendar subscriptions](https://support.apple.com/guide/calendar/subscribe-to-calendars-icl1022/mac)
+
+The feed publishes confirmed appointment times with a generic title. Each refresh reflects the practitioner's current schedule, including rescheduled and cancelled bookings. Refresh timing depends on the calendar app. Anyone with the private URL can read it. The practitioner can replace a lost link or revoke access from the same settings card. Revocation prevents future downloads. Previously downloaded entries may remain on the subscriber's device.
+
+### Send booking events to n8n or another webhook receiver
+
+1. Configure a receiver that accepts HTTPS POST requests. For n8n, choose the **Webhook** trigger, enable **Raw Body**, publish the workflow and copy its production URL. [n8n Webhook trigger](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.webhook/)
+2. As the clinic owner, open **Pengaturan → Integrasi organisasi → Webhook reservasi**. Enter the receiver's public HTTPS URL and a random shared signing key of 32–256 characters. For example, generate one with `openssl rand -hex 32` and store it at both ends.
+3. Select **Kirim uji**. Check the incoming `webhook.test` event in the receiver, then select **Perbarui status** in NexCal. A successful receiver returns HTTP 2xx.
+
+Each JSON message has an event `id`, `type`, `occurredAt` and a `booking` object containing only `id`, `status`, `startAt` and `endAt`. The test message sets `booking` to `null`. Automations can filter on `booking.created`, `booking.confirmed`, `booking.rescheduled`, `booking.cancelled`, `booking.completed`, `booking.no_show` or `booking.pending`. Delivery begins when the owner enables the endpoint.
+
+Verify the `X-NexCal-Signature` header against `sha256=` followed by the lowercase hex HMAC-SHA256 of the ASCII value of `X-NexCal-Timestamp`, a period, and the exact raw request body, using the shared key. Compare in constant time, check that the Unix timestamp is recent, and handle each event ID only once.
+
+The self-hosted app retries failed deliveries after 1 minute, 5 minutes, 30 minutes and 2 hours. Each request has a 5-second deadline. Replacing or disabling the endpoint discards its outstanding queue. A request already in flight can still reach the old receiver.
+
+### Save one appointment to a patient's calendar
+
+Patients can download an `.ics` file from their private booking page once the clinic confirms the appointment. Opening it in a calendar app saves a copy of the appointment. After a reschedule, download the updated file. After a cancellation, remove the saved appointment from the calendar.
 
 ---
 

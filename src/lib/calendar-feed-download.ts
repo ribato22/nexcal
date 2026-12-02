@@ -1,42 +1,12 @@
-import { lookup } from "node:dns";
 import { get } from "node:https";
-import { isIP, type LookupFunction } from "node:net";
-import ipaddr from "ipaddr.js";
+import { publicHttpsUrl, publicLookup } from "./public-https";
+export { isPublicAddress as isPublicCalendarAddress } from "./public-https";
 
 const MAX_BYTES = 1024 * 1024;
 
 export function calendarFeedUrl(value: string): URL {
-  const url = new URL(value.trim().replace(/^webcal:\/\//i, "https://"));
-  if (
-    url.protocol !== "https:" || url.username || url.password || url.port || url.hash ||
-    !url.hostname.includes(".") || isIP(url.hostname) ||
-    url.hostname.startsWith("[") || url.href.length > 2048
-  ) {
-    throw new Error("Invalid calendar feed URL");
-  }
-  return url;
+  return publicHttpsUrl(value.trim().replace(/^webcal:\/\//i, "https://"));
 }
-
-export function isPublicCalendarAddress(address: string): boolean {
-  if (!isIP(address)) return false;
-  const ip = ipaddr.parse(address);
-  return ip.range() === "unicast" && (
-    ip.kind() === "ipv4" || ip.match(ipaddr.IPv6.parse("2000::"), 3)
-  );
-}
-
-const publicLookup: LookupFunction = (hostname, options, callback) => {
-  lookup(hostname, { all: true, family: options.family }, (error, addresses) => {
-    if (error || !addresses.length || addresses.some(({ address }) => !isPublicCalendarAddress(address))) {
-      callback(new Error("Calendar feed requires a public address"), "");
-      return;
-    }
-    // Give the socket only the validated results, so it cannot resolve the host again.
-    const [first] = addresses;
-    if (options.all) callback(null, addresses);
-    else callback(null, first.address, first.family);
-  });
-};
 
 export async function downloadCalendarFeed(value: string): Promise<string> {
   const signal = AbortSignal.timeout(5000);
