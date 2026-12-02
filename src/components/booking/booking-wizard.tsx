@@ -162,7 +162,7 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
   const provider = providers.find(item => item.id === providerId);
   const service = services.find(item => item.id === serviceId);
   const clinic = providers[0]?.clinicName && providers.every(item => item.clinicName === providers[0].clinicName) ? providers[0].clinicName : null;
-  const StageHeading = stage === "Layanan" && providers.length ? "h2" : "h1";
+  const StageHeading = providers.length ? "h2" : "h1";
   const headings = {
     Layanan: providers.length > 1 ? "Pilih praktisi" : "Pilih layanan",
     Jadwal: "Pilih jadwal",
@@ -227,7 +227,7 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
       <PatientHeader clinic={clinic} />
       {result.success && result.summary ? <BookingSuccess summary={result.summary} schedulingZone={schedulingZone} /> : (
         <main className="pt-frame pt-booking">
-          {stage === "Layanan" && providers.length > 0 && <section className="pt-hero" aria-labelledby="booking-intro">
+          {providers.length > 0 && <section className="pt-hero" aria-labelledby="booking-intro">
             <div className="pt-hero-copy">
               <h1 id="booking-intro" className="pt-title">Buat <em>janji temu.</em></h1>
               <p>Pilih praktisi, layanan, dan waktu kunjungan yang sesuai untuk Anda.</p>
