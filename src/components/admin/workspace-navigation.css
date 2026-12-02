@@ -1,0 +1,54 @@
+.nc-workspace .nc-rail-head { padding-top: 26px; }
+.nc-workspace .nc-org { padding: .9rem 0 1.3rem; font-weight: 530; }
+.nc-workspace .nc-nav-group p { display: flex; align-items: center; gap: .75rem; }
+.nc-workspace .nc-nav-group p::after { content: ""; height: 1px; background: #3d5b50; flex: 1; }
+.nc-workspace .nc-nav a { min-height: 44px; }
+.nc-workspace .nc-nav a[aria-current="page"] {
+  background: #e3ecd9;
+  color: #193d30;
+}
+.nc-workspace .nc-nav a[aria-current="page"]::after {
+  content: "";
+  width: .45rem;
+  height: .7rem;
+  margin-left: auto;
+  background: #46705a;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 73%, 0 100%);
+}
+.nc-workspace .nc-portal-link {
+  gap: .4rem;
+  padding-inline: .75rem;
+  border: 1px solid var(--nc-line);
+  border-radius: .45rem;
+}
+.nc-workspace .nc-portal-link:hover { background: var(--nc-soft); text-decoration: none; }
+
+@media (max-width: 849px) {
+  .nc-workspace .nc-topbar { position: sticky; top: 0; z-index: 5; }
+  html:has(.nc-workspace) { scroll-padding-top: 4.25rem; }
+  .nc-workspace .nc-drawer { width: min(20rem, 88vw); overscroll-behavior: contain; }
+  .nc-workspace .nc-drawer .nc-account { padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
+  .nc-workspace .nc-icon-btn, .nc-workspace .nc-portal-link { min-height: 44px; min-width: 44px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nc-workspace .nc-nav a, .nc-workspace .nc-portal-link {
+    transition: background-color var(--nc-motion-fast) ease-out, color var(--nc-motion-fast) ease-out;
+  }
+  /* The drawer opens from the same edge that holds the desktop index. */
+  .nc-workspace .nc-drawer {
+    transform: translateX(-100%);
+    transition: transform var(--nc-motion-fast) var(--nc-ease-out),
+      display var(--nc-motion-fast) allow-discrete, overlay var(--nc-motion-fast) allow-discrete;
+  }
+  .nc-workspace .nc-drawer[open] { transform: translateX(0); transition-duration: var(--nc-motion-enter); }
+  .nc-workspace .nc-drawer::backdrop {
+    opacity: 0;
+    transition: opacity var(--nc-motion-fast) ease-out, display var(--nc-motion-fast) allow-discrete, overlay var(--nc-motion-fast) allow-discrete;
+  }
+  .nc-workspace .nc-drawer[open]::backdrop { opacity: 1; }
+  @starting-style {
+    .nc-workspace .nc-drawer[open] { transform: translateX(-100%); }
+    .nc-workspace .nc-drawer[open]::backdrop { opacity: 0; }
+  }
+}

@@ -5,6 +5,7 @@ import type { DailyTrend } from "@/actions/analytics";
 import styles from "./finance.module.css";
 
 const number = new Intl.NumberFormat("id-ID");
+const compact = new Intl.NumberFormat("id-ID", { notation: "compact", maximumFractionDigits: 1 });
 const rupiah = (amount: number) => `Rp${number.format(amount)}`;
 
 export function FinanceTrend({ days }: { days: DailyTrend[] }) {
@@ -26,17 +27,17 @@ export function FinanceTrend({ days }: { days: DailyTrend[] }) {
           <button type="button" aria-pressed={!money} onClick={() => setMetric("bookings")}>Reservasi</button>
         </div>
       </div>
-      <div className={styles.chart} aria-hidden="true">
+      {peak === 0 ? <p className={styles.chartEmpty} role="status">{money ? "Belum ada penerimaan" : "Belum ada reservasi"} dalam 30 hari terakhir.</p> : <div className={styles.chart} aria-hidden="true">
         <div className={styles.plot}>
-          {ticks.map(tick => <div key={tick} className={styles.gridLine} style={{ bottom: `${tick * 100 / ceiling}%` }}><span>{display(tick)}</span></div>)}
+          {ticks.map(tick => <div key={tick} className={styles.gridLine} style={{ bottom: `${tick * 100 / ceiling}%` }}><span>{money ? "Rp" + compact.format(tick) : compact.format(tick)}</span></div>)}
           <div className={styles.bars}>
             {days.map(day => <div key={day.date} className={styles.barCell} title={`${day.label} · ${display(day[metric])}`}>
-              <div className={styles.bar} style={{ height: `${100 * day[metric] / ceiling}%` }} />
+              <div className={styles.bar} style={{ transform: `scaleY(${day[metric] / ceiling})` }} />
             </div>)}
           </div>
         </div>
         <div className={styles.axis}>{[0, 7, 14, 21, 29].map(i => <span key={days[i].date}>{days[i].label}</span>)}</div>
-      </div>
+      </div>}
       <details className={styles.chartData}>
         <summary>Lihat data harian</summary>
         <div className={styles.dataScroll}>

@@ -1,8 +1,8 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState } from "react";
+import { useActionState, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import Image from "next/image";
-import { addMonths, eachDayOfInterval, endOfMonth, format, getDay, isBefore, isSameDay, parseISO, startOfMonth, subMonths } from "date-fns";
+import { addDays, addMonths, eachDayOfInterval, endOfMonth, endOfWeek, format, getDay, isBefore, isSameDay, parseISO, startOfMonth, startOfWeek, subMonths } from "date-fns";
 import { id as localeId } from "date-fns/locale";
 import { createBookingAction, type BookingResult } from "@/actions/booking";
 import { getActiveServices, getAvailableSlotsAction, getNearestSlotsAction } from "@/actions/slots";
@@ -39,6 +39,7 @@ function NearestSlots({ serviceId, zone, selected, onSelect }: {
         const key = slot.date + "T" + slot.startTime;
         return <button key={key} type="button" aria-pressed={key === selected} onClick={() => onSelect(slot)}>
           <strong>{slot.startTime}</strong><span>{format(parseISO(slot.date), "EEE, d MMM", { locale: localeId })}</span>
+          <svg className="pt-slot-check" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3 8 3 3 7-7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>;
       })}</div> : <p className="pt-help">Belum ada jadwal dalam 30 hari ke depan. Pilih tanggal lain di kalender.</p>}
   </section>;
@@ -50,24 +51,53 @@ function Arrow({ back = false }: { back?: boolean }) {
 
 function CalendarPicker({ selected, todayLabel, onSelect }: { selected: Date | null; todayLabel: string; onSelect: (day: Date) => void }) {
   const today = parseISO(todayLabel);
-  const [month, setMonth] = useState(() => startOfMonth(selected || today));
+  const [cursor, setCursor] = useState(() => selected && !isBefore(selected, today) ? selected : today);
+  const month = startOfMonth(cursor);
+  const grid = useRef<HTMLDivElement>(null);
+  const focusDay = useRef(false);
   const days = eachDayOfInterval({ start: month, end: endOfMonth(month) });
+  useEffect(() => {
+    if (focusDay.current) {
+      focusDay.current = false;
+      grid.current?.querySelector<HTMLButtonElement>('button[tabindex="0"]')?.focus();
+    }
+  }, [cursor]);
+
+  function navigate(event: KeyboardEvent<HTMLButtonElement>, day: Date) {
+    let next: Date;
+    switch (event.key) {
+      case "ArrowLeft": next = addDays(day, -1); break;
+      case "ArrowRight": next = addDays(day, 1); break;
+      case "ArrowUp": next = addDays(day, -7); break;
+      case "ArrowDown": next = addDays(day, 7); break;
+      case "Home": next = startOfWeek(day); break;
+      case "End": next = endOfWeek(day); break;
+      case "PageUp": next = subMonths(day, 1); break;
+      case "PageDown": next = addMonths(day, 1); break;
+      default: return;
+    }
+    event.preventDefault();
+    focusDay.current = true;
+    setCursor(isBefore(next, today) ? today : next);
+  }
+
   return (
     <section aria-label="Tanggal reservasi" className="pt-calendar">
       <div className="pt-calendar-top">
         <h3 aria-live="polite">{format(month, "MMMM yyyy", { locale: localeId })}</h3>
         <div>
-          <button type="button" aria-label="Bulan sebelumnya" disabled={!isBefore(startOfMonth(today), month)} onClick={() => setMonth(subMonths(month, 1))}><Arrow back /></button>
-          <button type="button" aria-label="Bulan berikutnya" onClick={() => setMonth(addMonths(month, 1))}><Arrow /></button>
+          <button type="button" aria-label="Bulan sebelumnya" disabled={!isBefore(startOfMonth(today), month)} onClick={() => { const previous = subMonths(month, 1); setCursor(isBefore(previous, today) ? today : previous); }}><Arrow back /></button>
+          <button type="button" aria-label="Bulan berikutnya" onClick={() => setCursor(addMonths(month, 1))}><Arrow /></button>
         </div>
       </div>
-      <div className="pt-dates">
+      <div ref={grid} className="pt-dates" role="group" aria-label="Pilih tanggal. Gunakan tombol panah untuk berpindah tanggal.">
         {["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"].map(name => <span className="pt-weekday" key={name}>{name}</span>)}
         {Array.from({ length: getDay(month) }, (_, index) => <span key={index} />)}
         {days.map(day => (
           <button key={day.toISOString()} type="button" disabled={isBefore(day, today)}
             aria-current={isSameDay(day, today) ? "date" : undefined} aria-label={fullDate(day)}
-            aria-pressed={!!selected && isSameDay(day, selected)} onClick={() => onSelect(day)}>
+            tabIndex={isSameDay(day, cursor) ? 0 : -1} onKeyDown={event => navigate(event, day)}
+            aria-pressed={!!selected && isSameDay(day, selected)} onClick={() => { setCursor(day); onSelect(day); }}>
             {format(day, "d")}
           </button>
         ))}
@@ -77,12 +107,14 @@ function CalendarPicker({ selected, todayLabel, onSelect }: { selected: Date | n
 }
 
 function BookingSuccess({ summary, schedulingZone }: { summary: NonNullable<BookingResult["summary"]>; schedulingZone: string }) {
+  const title = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { title.current?.focus(); }, []);
   const total = summary.totalPrice ?? 0;
   const due = summary.paymentAmount ?? 0;
   const deposit = due > 0 && due < total;
   return (
     <main className="pt-frame pt-complete">
-      <h1 className="pt-title">Reservasi tercatat.</h1>
+      <h1 ref={title} tabIndex={-1} className="pt-title">Reservasi tercatat.</h1>
       <p className="pt-intro">Terima kasih, {summary.patientName}. {due > 0 ? "Reservasi Anda menunggu pembayaran." : "Anda akan mendapat konfirmasi dari pengelola."}</p>
       <section className="pt-sheet" aria-label="Ringkasan reservasi">
         <h2>{summary.serviceName}</h2>
@@ -120,6 +152,9 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
   const [slotError, setSlotError] = useState<string | null>(null);
   const [slotRetry, setSlotRetry] = useState(0);
   const [stage, setStage] = useState<Stage>("Layanan");
+  const [direction, setDirection] = useState<"initial" | "forward" | "back">("initial");
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [suggested, setSuggested] = useState<SuggestedTime | null>(null);
   const [details, setDetails] = useState({ name: "", phone: "", notes: "" });
   const [result, formAction, pending] = useActionState(createBookingAction, { success: false, error: null, bookingId: null, summary: null });
   const choiceHeading = useRef<HTMLHeadingElement>(null);
@@ -127,7 +162,7 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
   const provider = providers.find(item => item.id === providerId);
   const service = services.find(item => item.id === serviceId);
   const clinic = providers[0]?.clinicName && providers.every(item => item.clinicName === providers[0].clinicName) ? providers[0].clinicName : null;
-  const StageHeading = stage === "Layanan" ? "h2" : "h1";
+  const StageHeading = providers.length ? "h2" : "h1";
   const headings = {
     Layanan: providers.length > 1 ? "Pilih praktisi" : "Pilih layanan",
     Jadwal: "Pilih jadwal",
@@ -165,6 +200,7 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
     setServicesLoading(true); setServiceError(false);
   }
   function chooseDate(day: Date) {
+    setSuggested(null);
     if (date && isSameDay(day, date)) return;
     setSlots([]); setTime(null); setSlotError(null); setSlotsLoading(true); setDate(day);
   }
@@ -176,9 +212,12 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
     } else {
       chooseDate(day);
     }
+    setCalendarOpen(false);
+    setSuggested(slot);
     setTime(slot.startTime);
   }
   function moveTo(next: Stage) {
+    setDirection(stages.indexOf(next) < stageIndex ? "back" : "forward");
     setStage(next);
     requestAnimationFrame(() => choiceHeading.current?.focus());
   }
@@ -188,18 +227,23 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
       <PatientHeader clinic={clinic} />
       {result.success && result.summary ? <BookingSuccess summary={result.summary} schedulingZone={schedulingZone} /> : (
         <main className="pt-frame pt-booking">
-          {stage === "Layanan" && <section className="pt-hero" aria-labelledby="booking-intro">
+          {providers.length > 0 && <section className="pt-hero" aria-labelledby="booking-intro">
             <div className="pt-hero-copy">
-              <h1 id="booking-intro" className="pt-title">Buat janji temu.</h1>
+              <h1 id="booking-intro" className="pt-title">Buat <em>janji temu.</em></h1>
               <p>Pilih praktisi, layanan, dan waktu kunjungan yang sesuai untuk Anda.</p>
             </div>
             <div className="pt-hero-photo"><Image src="/images/appointment-studio.webp" alt="" fill priority sizes="(max-width: 680px) 92vw, (max-width: 1200px) 48vw, 590px" /></div>
           </section>}
           <div className={providers.length ? "pt-booking-layout" : undefined}>
             <section className="pt-sheet pt-form-sheet">
-              {providers.length > 0 && <ol className="pt-progress" aria-label="Langkah reservasi">
-                {stages.map((name, i) => <li key={name} data-complete={i < stageIndex} aria-current={i === stageIndex ? "step" : undefined}><span className="pt-step">{i + 1}</span>{name}</li>)}
+              {providers.length > 0 && <ol className="pt-progress" aria-label="Langkah reservasi" style={{ "--pt-progress": (stageIndex + 1) / stages.length } as CSSProperties}>
+                {stages.map((name, i) => <li key={name} data-complete={i < stageIndex} aria-current={i === stageIndex ? "step" : undefined}>
+                  {i < stageIndex ? <button type="button" disabled={pending} aria-label={`Kembali ke langkah ${name}`} onClick={() => moveTo(name)}>
+                    <span className="pt-step" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="m3 8 3 3 7-7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg></span>{name}
+                  </button> : <><span className="pt-step" aria-hidden="true">{i + 1}</span>{name}</>}
+                </li>)}
               </ol>}
+              <div className="pt-stage" key={stage} data-direction={direction}>
               {stage !== "Layanan" && <button className="pt-text-button" type="button" disabled={pending} onClick={() => moveTo(stage === "Jadwal" ? "Layanan" : "Jadwal")}><Arrow back /> Kembali</button>}
               <StageHeading ref={choiceHeading} tabIndex={-1} className="pt-form-heading">
                 {providers.length ? headings[stage] : "Reservasi belum tersedia"}
@@ -217,7 +261,7 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
                   {providers.length > 1 && <h3>Pilih layanan</h3>}
                   {servicesLoading ? <p role="status" className="pt-note">Memuat layanan…</p> : serviceError ? <div role="alert" className="pt-note">Layanan belum dapat dimuat. <button type="button" onClick={() => { setServiceError(false); setServicesLoading(true); setServiceRetry(value => value + 1); }}>Coba lagi</button></div> : !services.length ? <p className="pt-note">Belum ada layanan tersedia untuk praktisi ini.</p> : <div className="pt-services-list">
                     {services.map(item => <button aria-pressed={item.id === serviceId} type="button" className="pt-service" key={item.id} onClick={() => {
-                      if (item.id !== serviceId) { setServiceId(item.id); setDate(null); setTime(null); setSlots([]); }
+                      if (item.id !== serviceId) { setServiceId(item.id); setDate(null); setTime(null); setSlots([]); setCalendarOpen(false); setSuggested(null); }
                     }}>
                       <span className="pt-radio" aria-hidden="true" />
                       <span className="pt-option-copy"><strong>{item.color && <span className="pt-service-color" aria-hidden="true" style={{ backgroundColor: item.color }} />}{item.name}</strong>{item.description && <small>{item.description}</small>}<small>{item.duration} menit</small></span>
@@ -230,13 +274,22 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
               {stage === "Jadwal" && <>
                 {serviceId && <NearestSlots key={serviceId} serviceId={serviceId} zone={schedulingZone}
                   selected={date && time ? format(date, "yyyy-MM-dd") + "T" + time : null} onSelect={chooseSuggested} />}
-                <CalendarPicker key={date ? format(date, "yyyy-MM") : todayLabel} selected={date} onSelect={chooseDate} todayLabel={todayLabel} />
-                {date && <section className="pt-times" aria-label="Pilih waktu">
+                <details className="pt-calendar-disclosure" open={calendarOpen} onToggle={event => setCalendarOpen(event.currentTarget.open)}>
+                  <summary><svg className="pt-calendar-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="2.5" y="4" width="15" height="13.5" rx="2" /><path d="M6 2.5V6m8-3.5V6M3 8.5h14" /></svg>
+                    Pilih lewat kalender
+                    <svg className="pt-chevron" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 8 5 5 5-5" /></svg>
+                  </summary>
+                  {calendarOpen && <CalendarPicker selected={date} onSelect={chooseDate} todayLabel={todayLabel} />}
+                {calendarOpen && date && <section className="pt-times" aria-label="Pilih waktu">
                   <h3>Waktu tersedia <small className="pt-help">({schedulingZone})</small></h3>
                   {slotsLoading ? <p role="status" className="pt-note">Memuat jadwal…</p> : slotError ? <div role="alert" className="pt-note">{slotError} <button onClick={() => {setSlotsLoading(true); setSlotRetry(value => value + 1);}}>Coba lagi</button></div>
-                    : slots.some(slot => slot.available) ? <div className="pt-time-grid">{slots.map(slot => <button key={slot.startTime} type="button" aria-pressed={slot.startTime === time} disabled={!slot.available} onClick={() => setTime(slot.startTime)}>{slot.startTime}</button>)}</div>
+                    : slots.some(slot => slot.available) ? <div className="pt-time-grid">{slots.map(slot => <button key={slot.startTime} type="button" aria-pressed={slot.startTime === time} disabled={!slot.available} onClick={() => { setSuggested(null); setTime(slot.startTime); }}>{slot.startTime}</button>)}</div>
                     : <p role="status" className="pt-note">{slots.length ? "Semua slot telah terisi." : "Tidak ada jadwal operasional pada tanggal ini."} Pilih tanggal lain.</p>}
                 </section>}
+                </details>
+                {!calendarOpen && slotsLoading && <p role="status" className="pt-help pt-slot-feedback">Memeriksa jadwal pilihan…</p>}
+                {!calendarOpen && slotError && <p role="alert" className="pt-note">{slotError} <button type="button" onClick={() => {setSlotsLoading(true); setSlotRetry(value => value + 1);}}>Coba lagi</button></p>}
+                {suggested && date && suggested.date === format(date, "yyyy-MM-dd") && !slotsLoading && !slotError && !time && <p role="status" className="pt-note">Waktu yang Anda pilih sudah tidak tersedia. Pilih jadwal lain.</p>}
                 <div className="pt-controls"><button className="pt-primary" disabled={!time || slotsLoading || !!slotError} onClick={() => moveTo("Data diri")}>Lanjut isi data diri <Arrow /></button></div>
               </>}
               {stage === "Data diri" && service && date && time && <form action={formAction} className="pt-form">
@@ -245,9 +298,9 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
                 <input type="hidden" name="serviceTypeId" value={service.id} />
                 <input type="hidden" name="date" value={format(date, "yyyy-MM-dd")} />
                 <input type="hidden" name="startTime" value={time} />
-                <label htmlFor="patientName">Nama lengkap</label><input id="patientName" name="patientName" autoComplete="name" value={details.name} onChange={e => setDetails({ ...details, name: e.target.value })} required />
-                <label htmlFor="patientPhone">Nomor WhatsApp</label><input id="patientPhone" name="patientPhone" type="tel" autoComplete="tel" placeholder="08xxxxxxxxxx" value={details.phone} onChange={e => setDetails({ ...details, phone: e.target.value })} required />
-                <label htmlFor="patientNotes">Catatan <small>(opsional)</small></label><textarea id="patientNotes" name="patientNotes" rows={3} value={details.notes} onChange={e => setDetails({ ...details, notes: e.target.value })} />
+                <label htmlFor="patientName">Nama lengkap</label><input id="patientName" name="patientName" autoComplete="name" minLength={2} maxLength={100} value={details.name} onChange={e => setDetails({ ...details, name: e.target.value })} required />
+                <label htmlFor="patientPhone">Nomor WhatsApp</label><input id="patientPhone" name="patientPhone" type="tel" autoComplete="tel" minLength={10} maxLength={20} placeholder="08xxxxxxxxxx" value={details.phone} onChange={e => setDetails({ ...details, phone: e.target.value })} required />
+                <label htmlFor="patientNotes">Catatan <small>(opsional)</small></label><textarea id="patientNotes" name="patientNotes" rows={3} maxLength={500} value={details.notes} onChange={e => setDetails({ ...details, notes: e.target.value })} />
                 {result.error && <p className="pt-notice-error" role="alert">{result.error}</p>}
                 <section className="pt-review-appointment" aria-label="Janji yang dipilih">
                   <h3>{service.name}</h3><p>{provider?.name}</p>
@@ -262,13 +315,21 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
                 </dl>
                 <div className="pt-controls"><button className="pt-primary" disabled={pending} type="submit">{pending ? "Memproses reservasi…" : "Konfirmasi reservasi"} <Arrow /></button></div>
               </form>}
+              </div>
             </section>
             {providers.length > 0 && <aside className="pt-summary" data-final={stage === "Data diri"} aria-label="Ringkasan pilihan">
               <h2>Ringkasan reservasi</h2>
+              {date && <div className="pt-slip-date">
+                <time dateTime={format(date, "yyyy-MM-dd")} aria-hidden="true">
+                  <span>{format(date, "MMM", { locale: localeId })}</span><strong>{format(date, "d")}</strong>
+                </time>
+                <div><strong>{format(date, "EEEE, d MMMM yyyy", { locale: localeId })}</strong>
+                  <p>{time ? `${time} ${schedulingZone}` : "Pilih jam kunjungan"}</p></div>
+              </div>}
               <dl className="pt-details">
                 <DetailLine label="Praktisi">{provider?.name || "Belum dipilih"}</DetailLine>
                 <DetailLine label="Layanan">{service?.name || "Belum dipilih"}</DetailLine>
-                <DetailLine label="Jadwal">{date ? format(date, "d MMM yyyy", { locale: localeId }) : "Belum dipilih"}{time && <><br />{time} {schedulingZone}</>}</DetailLine>
+                {!date && <DetailLine label="Jadwal">Belum dipilih</DetailLine>}
                 {service && stage !== "Data diri" && <DetailLine label="Total layanan">{service.price ? formatRupiah(service.price) : "Gratis"}</DetailLine>}
               </dl>
             </aside>}

@@ -136,3 +136,14 @@
 .ops-booking-status { display: grid; gap: .25rem; max-width: 23ch; }
 .ops-booking-status small { display: block; color: var(--nc-muted); font-size: .75rem; line-height: 1.45; }
 .ops-booking-status button { color: var(--nc-accent); font-size: .8rem; text-decoration: underline; padding-block: .4rem; }
+
+@media (pointer: coarse) {
+  .ops-page :is(button[aria-expanded], button[aria-label^="Hapus sesi"], button[aria-label^="Hapus pengecualian"]) { min-height: 44px; min-width: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ops-dialog[open] { animation: ops-dialog-in var(--nc-motion-enter) var(--nc-ease-out); }
+  .ops-dropdown { transform-origin: top right; animation: ops-dropdown-in var(--nc-motion-fast) var(--nc-ease-out); }
+  .ops-primary { transition: background-color var(--nc-motion-fast) ease-out; }
+}
+@keyframes ops-dialog-in { from { opacity: .4; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes ops-dropdown-in { from { opacity: .5; transform: scale(.97); } to { opacity: 1; transform: none; } }
