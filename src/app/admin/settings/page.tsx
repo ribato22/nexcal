@@ -55,6 +55,7 @@ export default async function SettingsPage({
           <div className="ops-settings-cards">
             <div className="ops-settings-stack">
               <MidtransSettingsForm data={{
+                paymentHoldMinutes: orgSettings.paymentHoldMinutes,
                 hasMidtransServerKey: orgSettings.hasMidtransServerKey,
                 midtransClientKey: orgSettings.midtransClientKey,
                 needsMidtransClientKeyReview: orgSettings.needsMidtransClientKeyReview,

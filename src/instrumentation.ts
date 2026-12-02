@@ -1,7 +1,13 @@
 export async function register() {
-  if (process.env.NEXT_RUNTIME === "nodejs" && process.env.NEXT_PHASE !== "phase-production-build" &&
-      process.env.NEXCAL_WEBHOOK_DELIVERY_DISABLED !== "true") {
+  if (process.env.NEXT_RUNTIME !== "nodejs" || process.env.NEXT_PHASE === "phase-production-build") return;
+  if (process.env.NEXCAL_WEBHOOK_DELIVERY_DISABLED !== "true") {
     const { startWebhookWorker } = await import("./lib/outbound-webhook-worker");
     startWebhookWorker();
+  }
+  if (process.env.NEXCAL_LIFECYCLE_DELIVERY_DISABLED !== "true") {
+    const { startDepositExpiryWorker } = await import("./lib/payment/deposit-expiry-worker");
+    startDepositExpiryWorker();
+    const { startBookingLifecycleWorker } = await import("./lib/booking-lifecycle-worker");
+    startBookingLifecycleWorker();
   }
 }

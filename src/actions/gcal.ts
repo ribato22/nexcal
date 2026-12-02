@@ -41,6 +41,7 @@ export async function disconnectGCal(): Promise<{ success: boolean }> {
     data: {
       ...clearCalendarLink,
       googleAccessToken: null,
+      googleCalendarGrantId: null,
       googleRefreshToken: null,
       googleTokenExpiry: null,
     },

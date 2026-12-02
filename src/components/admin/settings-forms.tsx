@@ -251,6 +251,7 @@ export function GcalSettingsForm({ data }: { data: GcalData }) {
 // ============================================================
 
 interface MidtransData {
+  paymentHoldMinutes: number;
   hasMidtransServerKey: boolean;
   midtransClientKey: string | null;
   needsMidtransClientKeyReview: boolean;
@@ -263,6 +264,7 @@ export function MidtransSettingsForm({ data }: { data: MidtransData }) {
   const [clientKey, setClientKey] = useState(data.midtransClientKey ?? "");
   const [clearLegacyClientKey, setClearLegacyClientKey] = useState(false);
   const [isProduction, setIsProduction] = useState(data.midtransIsProd);
+  const [holdMinutes, setHoldMinutes] = useState(String(data.paymentHoldMinutes));
   const [signatureKey, setSignatureKey] = useState(emptySecret);
   const [state, formAction, isPending] = useActionState(async (previous: Parameters<typeof saveMidtransSettings>[0], formData: FormData) => {
     const result = await saveMidtransSettings(previous, formData);
@@ -283,7 +285,7 @@ export function MidtransSettingsForm({ data }: { data: MidtransData }) {
   const signatureError = retainingAcrossModes ? signatureModeError : midtransSignatureInputError(signatureKey.value, signatureKey.remove);
   const matchesSaved = !serverKey.value && !serverKey.remove
     && clientKey.trim() === (data.midtransClientKey ?? "")
-    && !changingMode && !signatureKey.value && !signatureKey.remove;
+    && !changingMode && !signatureKey.value && !signatureKey.remove && Number(holdMinutes) === data.paymentHoldMinutes;
 
   return (
     <div className="ops-sheet ops-padded">
@@ -324,6 +326,13 @@ export function MidtransSettingsForm({ data }: { data: MidtransData }) {
         <SecretField id="midtrans-signature-key" name="midtransSignatureSecretKey" label="Signature Secret Key" stored={data.hasMidtransSignatureSecretKey}
           draft={signatureKey} onChange={setSignatureKey} pending={isPending} error={signatureError}
           hint="Salin kunci webhook dari Access Keys Midtrans. Jika kosong, NexCal memakai Server Key untuk integrasi lama." />
+        <div className="space-y-1">
+          <label htmlFor="payment-hold" className="block text-sm font-medium">Batas pembayaran online (menit)</label>
+          <input id="payment-hold" name="paymentHoldMinutes" type="number" min={5} max={10080} required
+            aria-describedby="payment-hold-help" value={holdMinutes} onChange={e => setHoldMinutes(e.target.value)}
+            className="w-32 rounded-lg border px-3 py-2" />
+          <p id="payment-hold-help" className="text-xs">Untuk reservasi baru. Jadwal tersedia kembali jika pembayaran melewati batas waktu.</p>
+        </div>
         <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-slate-800">
           <div>
             <p className="text-sm font-medium text-slate-700 dark:text-slate-300">Mode Produksi</p>

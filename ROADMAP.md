@@ -1,7 +1,39 @@
-# 🗺️ NexCal Roadmap
+# NexCal roadmap
 
-> **Current Release:** v2.4.0 (Stable)
-> **Status:** Feature-frozen. Accepting bug fixes and community contributions only.
+## 2.7.0 — self-hosted clinics
+
+One installation serves one independent practice. The patient chooses a practitioner and time. Staff follow the appointment and collect its balance. The owner reviews individual receipts and gross receipts for the practice.
+
+| Available in the 2.7 release line | What a clinic can do |
+|---|---|
+| Scheduling and Buku Janji | Manage practitioners, services, local appointment times, buffer times, rescheduling and cancellation. Import busy times from an external ICS calendar. |
+| Payments | Collect a Midtrans deposit, settle the remaining balance at the cashier and review the two receipts on one booking. |
+| Integrations | Link a practitioner's Google Calendar, generate Google Meet for virtual services, use MultiWA and send signed booking webhooks. |
+| Operations | Install the tagged container or build from source, create the first owner, back up the database and rehearse recovery. |
+
+See the [changelog](CHANGELOG.md) for the release history and the [installation guide](README.md#self-hosting-guide) for supported deployment paths.
+
+## Candidates for a future release
+
+| Candidate | Question to validate with clinics |
+|---|---|
+| Appointment reminders | Which lead time and consent preferences would staff use for patient reminders? |
+| Recurring bookings | How should a practice resolve a conflict or cancel part of a weekly treatment series? |
+| Report exports | Which receipt fields and date ranges does the cashier need for closing the books? |
+| Alternative notifications | Which practices need an email fallback when WhatsApp delivery is unavailable? |
+| Additional languages and mobile access | Which patient and staff tasks need translation, offline access or installation on a phone? |
+
+Use a GitHub issue to share a workflow, how staff handle it today and a synthetic example that would demonstrate the improvement. Omit real patient details.
+
+## Historical roadmap from v2.4.0
+
+The original proposals below record the project’s direction at v2.4.0. Their target versions, API sketches and priorities reflect that period. The v2.7.0 overview above describes what clinics can install today.
+
+<details>
+<summary>Read the original milestones, design proposals and contributor guidance</summary>
+
+> **Release at the time:** v2.4.0 (Stable)
+> **Project status at the time:** Feature-frozen. Accepting bug fixes and community contributions only.
 
 This document outlines the long-term vision for NexCal. If you're a contributor interested in building any of these features, please open an issue to discuss the approach before starting work.
 
@@ -253,3 +285,5 @@ The codebase follows consistent patterns (e.g., `PaymentProvider` interface for 
 <p align="center">
   <strong>NexCal</strong> — Open-source scheduling, built for the future.
 </p>
+
+</details>

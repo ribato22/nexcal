@@ -7,6 +7,10 @@ project="nexcal-smoke-$(openssl rand -hex 5)"
 port="${NEXCAL_TEST_PORT:-3300}"
 
 set -- docker compose -p "$project" --env-file "$test_dir/.env" -f docker-compose.prod.yml "$@"
+if [ -n "${NEXCAL_SMOKE_IMAGE:-}" ]; then
+  export NEXCAL_IMAGE="$NEXCAL_SMOKE_IMAGE"
+  set -- "$@" -f docker-compose.image.yml
+fi
 cleanup() {
   if [ -f "$test_dir/.env" ]; then "$@" down --volumes || true; fi
   rm -f "$test_dir/.env" "$test_dir/page.html"
@@ -24,7 +28,11 @@ sh scripts/init-env.sh "$test_dir/.env"
 export APP_PORT="$port" NEXT_PUBLIC_APP_URL="http://127.0.0.1:$port" APP_BIND_ADDRESS=127.0.0.1
 SEED_PASSWORD=$(openssl rand -hex 16)
 export SEED_PASSWORD
-"$@" up -d --build --wait
+if [ -n "${NEXCAL_SMOKE_IMAGE:-}" ]; then
+  "$@" up -d --no-build --wait
+else
+  "$@" up -d --build --wait
+fi
 "$@" exec -T app node -e '
   const date = new Date("2026-03-31T18:30:00Z");
   if (Intl.DateTimeFormat().resolvedOptions().timeZone !== "Asia/Jakarta" ||

@@ -35,7 +35,7 @@ export function parseMidtransNotification(input: unknown): MidtransNotification 
 
 type VerifiedNotification =
   | { status: "PAID"; amount: number; receivedAt: Date | null }
-  | { status: "PENDING" | "FAILED" | "DENIED_OR_CANCELLED" | "REVIEW" | "IGNORED" | "REJECTED" | "UNAVAILABLE" };
+  | { status: "PENDING" | "FAILED" | "EXPIRED" | "DENIED_OR_CANCELLED" | "REVIEW" | "IGNORED" | "REJECTED" | "UNAVAILABLE" };
 
 function orderIdForBooking(bookingId: string) {
   return `NEXCAL-${bookingId}`;
@@ -79,6 +79,7 @@ function readVerifiedStatus(data: Record<string, unknown>, amount: number): Veri
     case "cancel":
       return { status: "DENIED_OR_CANCELLED" };
     case "expire":
+      return { status: "EXPIRED" };
     case "failure":
       return { status: "FAILED" };
     case "refund":
@@ -125,6 +126,12 @@ export class MidtransProvider implements PaymentProvider {
       }
 
       const payload = {
+          ...(input.hold && { expiry: {
+            // Snap expects a WIB wall-clock timestamp, independently of the clinic time zone.
+            start_time: new Date(+input.hold.dueAt - input.hold.minutes * 60000 + 7 * 3600000)
+              .toISOString().slice(0, 19).replace("T", " ") + " +0700",
+            unit: "minutes", duration: input.hold.minutes,
+          } }),
         transaction_details: {
           order_id: orderIdForBooking(input.bookingId),
           gross_amount: input.amount,

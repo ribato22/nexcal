@@ -1,14 +1,5 @@
-/**
- * ============================================================
- * NexCal — Google Calendar Service (1-Way Push)
- * ============================================================
- * Pushes confirmed bookings as events to the admin's Google Calendar.
- * Config priority: Organization DB settings → env vars fallback.
- * Fire-and-forget: never crashes the booking flow.
- * ============================================================
- */
-
-import { createHash, randomUUID } from "node:crypto";
+/** Google Calendar OAuth and delivery of managed booking events. */
+import { GoogleEventHttpError, syncGoogleEvent, type GoogleEventChange } from "./google-calendar-event";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
 
@@ -55,9 +46,16 @@ const tokenResponse = z.object({
 });
 const offlineGrant = tokenResponse.extend({ refresh_token: tokenValue });
 
-async function getValidAccessToken(userId: string, config: GCalConfig): Promise<string | null> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
+interface CalendarGrant {
+  userId: string;
+  organizationId: string | null;
+  grantId: string;
+}
+
+async function getValidAccessToken(grant: CalendarGrant, config: GCalConfig, rejectedToken?: string): Promise<string | null> {
+  const where = { id: grant.userId, organizationId: grant.organizationId, googleCalendarGrantId: grant.grantId };
+  const user = await prisma.user.findFirst({
+    where,
     select: {
       googleAccessToken: true,
       googleRefreshToken: true,
@@ -71,7 +69,7 @@ async function getValidAccessToken(userId: string, config: GCalConfig): Promise<
   const expiry = user.googleTokenExpiry ? new Date(user.googleTokenExpiry) : new Date(0);
   const bufferMs = 5 * 60 * 1000;
 
-  if (expiry.getTime() - bufferMs > now.getTime()) {
+  if (expiry.getTime() - bufferMs > now.getTime() && user.googleAccessToken !== rejectedToken) {
     return user.googleAccessToken;
   }
 
@@ -87,6 +85,7 @@ async function getValidAccessToken(userId: string, config: GCalConfig): Promise<
         grant_type: "refresh_token",
       }),
       signal: AbortSignal.timeout(10_000),
+      redirect: "error",
     });
 
     if (!response.ok) {
@@ -100,7 +99,7 @@ async function getValidAccessToken(userId: string, config: GCalConfig): Promise<
 
     // A refresh must not overwrite a disconnect, a new grant or a newer refresh.
     const saved = await prisma.user.updateMany({
-      where: { id: userId, ...user },
+      where: { ...where, ...user },
       data: {
         googleAccessToken: tokens.access_token,
         googleTokenExpiry: tokens.expires_in
@@ -113,104 +112,31 @@ async function getValidAccessToken(userId: string, config: GCalConfig): Promise<
     if (saved.count) return tokens.access_token;
     // Concurrent bookings can reuse the winning refresh on the same grant.
     const current = await prisma.user.findFirst({
-      where: { id: userId, googleRefreshToken: user.googleRefreshToken, googleTokenExpiry: { gt: new Date() } },
+      where: { ...where, googleTokenExpiry: { gt: new Date() } },
       select: { googleAccessToken: true },
     });
-    return current?.googleAccessToken ?? null;
+    return current?.googleAccessToken && current.googleAccessToken !== rejectedToken ? current.googleAccessToken : null;
   } catch {
     console.warn("[GCal] Token refresh unavailable.");
     return null;
   }
 }
 
-// ============================================================
-// Insert Event to Google Calendar
-// ============================================================
-
-interface BookingEventInfo {
-  userId: string;
-  startTime: Date;
-  endTime: Date;
-  organizationId?: string | null;
-  isVirtual?: boolean;
-  bookingId?: string;
-}
-
-async function insertEventToCalendar(accessToken: string, info: BookingEventInfo): Promise<string | null> {
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const event = {
-    summary: "Janji terkonfirmasi",
-    visibility: "private",
-    start: { dateTime: info.startTime.toISOString(), timeZone },
-    end: { dateTime: info.endTime.toISOString(), timeZone },
-    reminders: { useDefault: false, overrides: [{ method: "popup", minutes: 30 }] },
-    conferenceData: info.isVirtual ? {
-      createRequest: {
-        requestId: info.bookingId ? createHash("sha256").update("nexcal-meet:" + info.bookingId).digest("hex") : randomUUID(),
-        conferenceSolutionKey: { type: "hangoutsMeet" },
-      },
-    } : undefined,
-  };
-
-  const url = info.isVirtual
-    ? "https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1"
-    : "https://www.googleapis.com/calendar/v3/calendars/primary/events";
-
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify(event),
-    signal: AbortSignal.timeout(10_000),
-  });
-
-  if (!response.ok) {
-    console.warn(`[GCal] Insert event failed: ${response.status}`);
-    return null;
+/** Deliver one outbox revision to the OAuth grant that first owned this event. */
+export async function reconcileBookingCalendar(change: GoogleEventChange & CalendarGrant) {
+  const config = await getGCalConfig(change.organizationId);
+  if (!config.clientId || !config.clientSecret) throw new Error("Konfigurasi Google Calendar belum lengkap.");
+  const unavailable = "Sambungan Google Calendar untuk reservasi ini tidak tersedia.";
+  const accessToken = await getValidAccessToken(change, config);
+  if (!accessToken) throw new Error(unavailable);
+  try {
+    return await syncGoogleEvent(accessToken, change);
+  } catch (error) {
+    if (!(error instanceof GoogleEventHttpError) || error.status !== 401) throw error;
+    const refreshedToken = await getValidAccessToken(change, config, accessToken);
+    if (!refreshedToken) throw new Error(unavailable);
+    return syncGoogleEvent(refreshedToken, change);
   }
-
-  // Parse response to get Google Meet link
-  if (info.isVirtual) {
-    try {
-      const data = await response.json();
-      return typeof data.hangoutLink === "string" ? data.hangoutLink || null : null;
-    } catch {
-      return null;
-    }
-  }
-
-  return null;
-}
-
-// ============================================================
-// Public API — Push to Calendar with optional Meet URL return
-// ============================================================
-
-export async function pushBookingToCalendar(info: BookingEventInfo): Promise<string | null> {
-  const config = await getGCalConfig(info.organizationId);
-  if (!config.clientId || !config.clientSecret) {
-    throw new Error(
-      "Konfigurasi Google Calendar belum diatur untuk organisasi ini. Buka Pengaturan → Google Calendar untuk mengisinya."
-    );
-  }
-
-  const accessToken = await getValidAccessToken(info.userId, config);
-  if (!accessToken) {
-    throw new Error(
-      "Staf ini belum menghubungkan Google Calendar-nya. Minta staf untuk membuka Pengaturan → Google Calendar → Hubungkan."
-    );
-  }
-
-  const meetUrl = await insertEventToCalendar(accessToken, info);
-
-  // Save meetingUrl to booking if available
-  if (meetUrl && info.bookingId) {
-    await prisma.booking.update({
-      where: { id: info.bookingId },
-      data: { meetingUrl: meetUrl },
-    });
-  }
-
-  return meetUrl;
 }
 
 // ============================================================

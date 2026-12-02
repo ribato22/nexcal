@@ -5,7 +5,7 @@ import Image from "next/image";
 import { addMonths, eachDayOfInterval, endOfMonth, format, getDay, isBefore, isSameDay, parseISO, startOfMonth, subMonths } from "date-fns";
 import { id as localeId } from "date-fns/locale";
 import { createBookingAction, type BookingResult } from "@/actions/booking";
-import { getActiveServices, getAvailableSlotsAction } from "@/actions/slots";
+import { getActiveServices, getAvailableSlotsAction, getNearestSlotsAction } from "@/actions/slots";
 import { formatRupiah } from "./payment-details";
 import { DetailLine, PatientHeader } from "./patient-header";
 
@@ -15,6 +15,34 @@ type TimeSlot = Awaited<ReturnType<typeof getAvailableSlotsAction>>["slots"][num
 type Stage = "Layanan" | "Jadwal" | "Data diri";
 const stages: Stage[] = ["Layanan", "Jadwal", "Data diri"];
 const fullDate = (day: Date) => format(day, "EEEE, d MMMM yyyy", { locale: localeId });
+type SuggestedTime = Awaited<ReturnType<typeof getNearestSlotsAction>>["suggestions"][number];
+
+function NearestSlots({ serviceId, zone, selected, onSelect }: {
+  serviceId: string; zone: string; selected: string | null; onSelect: (slot: SuggestedTime) => void;
+}) {
+  const [result, setResult] = useState<Awaited<ReturnType<typeof getNearestSlotsAction>> | null>(null);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    getNearestSlotsAction(serviceId).then(value => {
+      if (active) setResult(value);
+    }).catch(() => {
+      if (active) setResult({ suggestions: [], error: "Jadwal terdekat belum dapat dimuat." });
+    });
+    return () => { active = false; };
+  }, [serviceId, retry]);
+  return <section className="pt-nearest" aria-label="Jadwal terdekat">
+    <h3>Jadwal terdekat <small className="pt-help">({zone})</small></h3>
+    {!result ? <p role="status" className="pt-help">Memeriksa ketersediaan…</p>
+      : result.error ? <p className="pt-note" role="alert">{result.error} <button type="button" onClick={() => { setResult(null); setRetry(value => value + 1); }}>Coba lagi</button></p>
+      : result.suggestions.length ? <div className="pt-nearest-options">{result.suggestions.map(slot => {
+        const key = slot.date + "T" + slot.startTime;
+        return <button key={key} type="button" aria-pressed={key === selected} onClick={() => onSelect(slot)}>
+          <strong>{slot.startTime}</strong><span>{format(parseISO(slot.date), "EEE, d MMM", { locale: localeId })}</span>
+        </button>;
+      })}</div> : <p className="pt-help">Belum ada jadwal dalam 30 hari ke depan. Pilih tanggal lain di kalender.</p>}
+  </section>;
+}
 
 function Arrow({ back = false }: { back?: boolean }) {
   return <svg className={back ? "pt-arrow pt-back" : "pt-arrow"} viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>;
@@ -62,7 +90,11 @@ function BookingSuccess({ summary, schedulingZone }: { summary: NonNullable<Book
           <DetailLine label="Tanggal">{fullDate(parseISO(summary.date))}</DetailLine>
           <DetailLine label="Waktu">{summary.time} {schedulingZone}</DetailLine>
           {total > 0 && <DetailLine label="Total layanan">{formatRupiah(total)}</DetailLine>}
+          {total > 0 && due === 0 && <DetailLine label="Bayar di kasir">{formatRupiah(total)}</DetailLine>}
           {deposit && <><DetailLine label="DP yang ditagihkan">{formatRupiah(due)}</DetailLine><DetailLine label="Sisa setelah DP dibayar">{formatRupiah(total - due)}</DetailLine></>}
+          {summary.paymentDueAt && <DetailLine label="Batas pembayaran">{new Intl.DateTimeFormat("id-ID", {
+            timeZone: schedulingZone, dateStyle: "long", timeStyle: "short",
+          }).format(new Date(summary.paymentDueAt))} {schedulingZone}</DetailLine>}
         </dl>
         {due > 0 && (summary.paymentUrl
           ? <a href={summary.paymentUrl} className="pt-primary">{deposit ? "Bayar DP" : "Bayar sekarang"} {formatRupiah(due)} <Arrow /></a>
@@ -117,9 +149,12 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
     if (!serviceId || !date) return;
     let active = true;
     getAvailableSlotsAction(format(date, "yyyy-MM-dd"), serviceId).then(data => {
-      if (active) { setSlots(data.slots); setSlotError(data.error); setSlotsLoading(false); }
+      if (active) {
+        setSlots(data.slots); setSlotError(data.error); setSlotsLoading(false);
+        setTime(previous => data.slots.some(slot => slot.available && slot.startTime === previous) ? previous : null);
+      }
     }).catch(() => {
-      if (active) { setSlotError("Jadwal belum dapat dimuat. Silakan coba lagi."); setSlotsLoading(false); }
+      if (active) { setSlotError("Jadwal belum dapat dimuat. Silakan coba lagi."); setSlotsLoading(false); setTime(null); }
     });
     return () => { active = false; };
   }, [serviceId, date, slotRetry]);
@@ -132,6 +167,16 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
   function chooseDate(day: Date) {
     if (date && isSameDay(day, date)) return;
     setSlots([]); setTime(null); setSlotError(null); setSlotsLoading(true); setDate(day);
+  }
+  function chooseSuggested(slot: SuggestedTime) {
+    const day = parseISO(slot.date);
+    if (date && isSameDay(day, date)) {
+      setSlotRetry(value => value + 1);
+      setSlotsLoading(true);
+    } else {
+      chooseDate(day);
+    }
+    setTime(slot.startTime);
   }
   function moveTo(next: Stage) {
     setStage(next);
@@ -176,23 +221,27 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
                     }}>
                       <span className="pt-radio" aria-hidden="true" />
                       <span className="pt-option-copy"><strong>{item.color && <span className="pt-service-color" aria-hidden="true" style={{ backgroundColor: item.color }} />}{item.name}</strong>{item.description && <small>{item.description}</small>}<small>{item.duration} menit</small></span>
-                      <span className="pt-service-price">{item.price ? formatRupiah(item.price) : "Gratis"}{item.price > 0 && item.dpPercentage > 0 && item.dpPercentage < 100 && <small>DP {item.dpPercentage}%</small>}</span>
+                      <span className="pt-service-price">{item.price ? formatRupiah(item.price) : "Gratis"}{item.dueNow > 0 && item.dueNow < item.price && <small>DP {item.dpPercentage}%</small>}</span>
                     </button>)}
                   </div>}
                   {services.length > 0 && <div className="pt-controls"><button className="pt-primary" disabled={!service} onClick={() => moveTo("Jadwal")}>Pilih jadwal <Arrow /></button></div>}
                 </div>}
               </>}
               {stage === "Jadwal" && <>
-                <CalendarPicker selected={date} onSelect={chooseDate} todayLabel={todayLabel} />
+                {serviceId && <NearestSlots key={serviceId} serviceId={serviceId} zone={schedulingZone}
+                  selected={date && time ? format(date, "yyyy-MM-dd") + "T" + time : null} onSelect={chooseSuggested} />}
+                <CalendarPicker key={date ? format(date, "yyyy-MM") : todayLabel} selected={date} onSelect={chooseDate} todayLabel={todayLabel} />
                 {date && <section className="pt-times" aria-label="Pilih waktu">
                   <h3>Waktu tersedia <small className="pt-help">({schedulingZone})</small></h3>
                   {slotsLoading ? <p role="status" className="pt-note">Memuat jadwal…</p> : slotError ? <div role="alert" className="pt-note">{slotError} <button onClick={() => {setSlotsLoading(true); setSlotRetry(value => value + 1);}}>Coba lagi</button></div>
                     : slots.some(slot => slot.available) ? <div className="pt-time-grid">{slots.map(slot => <button key={slot.startTime} type="button" aria-pressed={slot.startTime === time} disabled={!slot.available} onClick={() => setTime(slot.startTime)}>{slot.startTime}</button>)}</div>
                     : <p role="status" className="pt-note">{slots.length ? "Semua slot telah terisi." : "Tidak ada jadwal operasional pada tanggal ini."} Pilih tanggal lain.</p>}
                 </section>}
-                <div className="pt-controls"><button className="pt-primary" disabled={!time} onClick={() => moveTo("Data diri")}>Lanjut isi data diri <Arrow /></button></div>
+                <div className="pt-controls"><button className="pt-primary" disabled={!time || slotsLoading || !!slotError} onClick={() => moveTo("Data diri")}>Lanjut isi data diri <Arrow /></button></div>
               </>}
               {stage === "Data diri" && service && date && time && <form action={formAction} className="pt-form">
+                <input type="hidden" name="expectedTotal" value={service.price} />
+                <input type="hidden" name="expectedDueNow" value={service.dueNow} />
                 <input type="hidden" name="serviceTypeId" value={service.id} />
                 <input type="hidden" name="date" value={format(date, "yyyy-MM-dd")} />
                 <input type="hidden" name="startTime" value={time} />
@@ -200,16 +249,27 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
                 <label htmlFor="patientPhone">Nomor WhatsApp</label><input id="patientPhone" name="patientPhone" type="tel" autoComplete="tel" placeholder="08xxxxxxxxxx" value={details.phone} onChange={e => setDetails({ ...details, phone: e.target.value })} required />
                 <label htmlFor="patientNotes">Catatan <small>(opsional)</small></label><textarea id="patientNotes" name="patientNotes" rows={3} value={details.notes} onChange={e => setDetails({ ...details, notes: e.target.value })} />
                 {result.error && <p className="pt-notice-error" role="alert">{result.error}</p>}
+                <section className="pt-review-appointment" aria-label="Janji yang dipilih">
+                  <h3>{service.name}</h3><p>{provider?.name}</p>
+                  <p>{fullDate(date)} · {time} {schedulingZone}</p>
+                </section>
+                <dl className="pt-price-breakdown" aria-label="Rincian biaya sebelum konfirmasi">
+                  <DetailLine label="Total">{service.price ? formatRupiah(service.price) : "Gratis"}</DetailLine>
+                  {service.price > 0 && <>
+                    <DetailLine label="Bayar sekarang">{formatRupiah(service.dueNow)}</DetailLine>
+                    <DetailLine label="Sisa di kasir">{formatRupiah(service.price - service.dueNow)}</DetailLine>
+                  </>}
+                </dl>
                 <div className="pt-controls"><button className="pt-primary" disabled={pending} type="submit">{pending ? "Memproses reservasi…" : "Konfirmasi reservasi"} <Arrow /></button></div>
               </form>}
             </section>
-            {providers.length > 0 && <aside className="pt-summary" aria-label="Ringkasan pilihan">
+            {providers.length > 0 && <aside className="pt-summary" data-final={stage === "Data diri"} aria-label="Ringkasan pilihan">
               <h2>Ringkasan reservasi</h2>
               <dl className="pt-details">
                 <DetailLine label="Praktisi">{provider?.name || "Belum dipilih"}</DetailLine>
                 <DetailLine label="Layanan">{service?.name || "Belum dipilih"}</DetailLine>
                 <DetailLine label="Jadwal">{date ? format(date, "d MMM yyyy", { locale: localeId }) : "Belum dipilih"}{time && <><br />{time} {schedulingZone}</>}</DetailLine>
-                {service && <DetailLine label="Total layanan">{service.price ? formatRupiah(service.price) : "Gratis"}</DetailLine>}
+                {service && stage !== "Data diri" && <DetailLine label="Total layanan">{service.price ? formatRupiah(service.price) : "Gratis"}</DetailLine>}
               </dl>
             </aside>}
           </div>

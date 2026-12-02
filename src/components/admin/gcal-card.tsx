@@ -49,7 +49,7 @@ export function GCalCard({ connected, configured }: GCalCardProps) {
       </div>
 
       <p className="mb-4 text-sm text-slate-600 dark:text-slate-300">
-        Booking yang dikonfirmasi akan otomatis muncul sebagai event di Google Calendar Anda.
+        Reservasi yang dikonfirmasi membuat satu acara. Jika jadwal berubah atau dibatalkan, NexCal memperbarui acara yang sama.
       </p>
 
       {!configured ? (

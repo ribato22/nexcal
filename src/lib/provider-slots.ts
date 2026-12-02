@@ -1,7 +1,9 @@
 import type { Prisma } from "@prisma/client";
-import { addMinutes, subDays } from "date-fns";
-import { bookingDayRange, toDatabaseDate } from "./booking-date";
+import { addDays, addMinutes, format, startOfDay, subDays } from "date-fns";
+import { toDatabaseDate } from "./booking-date";
+import { getCalendarBusyPeriods } from "./calendar-feed";
 import { prisma } from "./prisma";
+import { expireDepositHolds } from "./payment/deposit-hold";
 import { getAvailableSlots, type ExistingBooking } from "./slots";
 
 type ServiceSchedule = { userId: string; duration: number; bufferTime: number };
@@ -11,22 +13,22 @@ export async function lockProviderSchedule(tx: Prisma.TransactionClient, userId:
   await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR NO KEY UPDATE`;
 }
 
-export async function readProviderSlots(
-  date: Date,
+async function readScheduleRange(
+  firstDay: Date,
+  lastDay: Date,
   service: ServiceSchedule,
-  calendarBusy: ExistingBooking[],
-  db: Prisma.TransactionClient = prisma,
+  db: Prisma.TransactionClient,
   excludeBookingId?: string,
 ) {
   const { userId, bufferTime } = service;
-  const { gte: dayStart, lt: nextDay } = bookingDayRange(date);
+  await expireDepositHolds(db, { userId });
   const [sessions, overrides, bookings] = await Promise.all([
     db.schedule.findMany({
-      where: { userId, dayOfWeek: date.getDay(), isActive: true },
+      where: { userId, isActive: true },
       select: { dayOfWeek: true, startTime: true, endTime: true },
     }),
     db.dateOverride.findMany({
-      where: { userId, date: toDatabaseDate(date) },
+      where: { userId, date: { gte: toDatabaseDate(firstDay), lte: toDatabaseDate(lastDay) } },
       select: { date: true, isBlocked: true, startTime: true, endTime: true },
     }),
     db.booking.findMany({
@@ -34,7 +36,7 @@ export async function readProviderSlots(
         userId, status: { in: ["PENDING", "CONFIRMED"] },
         ...(excludeBookingId && { id: { not: excludeBookingId } }),
         // A late visit's buffer can reach the next day in either direction.
-        startTime: { gte: subDays(dayStart, 1), lt: addMinutes(nextDay, bufferTime) },
+        startTime: { gte: subDays(startOfDay(firstDay), 1), lt: addMinutes(addDays(startOfDay(lastDay), 1), bufferTime) },
       },
       select: { startTime: true, endTime: true, serviceType: { select: { bufferTime: true } } },
     }),
@@ -42,5 +44,30 @@ export async function readProviderSlots(
   const busy = bookings.map(({ startTime, endTime, serviceType }) => ({
     startTime, endTime, bufferTime: serviceType.bufferTime,
   }));
-  return getAvailableSlots(date, sessions, overrides, [...busy, ...calendarBusy], service.duration, bufferTime);
+  return { sessions, overrides, busy };
+}
+
+export async function readProviderSlots(
+  date: Date, service: ServiceSchedule, calendarBusy: ExistingBooking[],
+  db: Prisma.TransactionClient = prisma, excludeBookingId?: string,
+) {
+  const { sessions, overrides, busy } = await readScheduleRange(date, date, service, db, excludeBookingId);
+  return getAvailableSlots(date, sessions, overrides, [...busy, ...calendarBusy], service.duration, service.bufferTime);
+}
+
+export async function readNearestProviderSlots(service: ServiceSchedule, feedUrl: string | null) {
+  const today = startOfDay(new Date());
+  const lastDay = addDays(today, 29);
+  const { sessions, overrides, busy } = await readScheduleRange(today, lastDay, service, prisma);
+  const suggestions: { date: string; startTime: string }[] = [];
+  for (let day = today; day <= lastDay && suggestions.length < 3; day = addDays(day, 1)) {
+    const override = overrides.find(row => +row.date === +toDatabaseDate(day));
+    if (override?.isBlocked || (!override?.startTime && !sessions.some(s => s.dayOfWeek === day.getDay()))) continue;
+    const calendar = await getCalendarBusyPeriods(feedUrl, day, service.bufferTime);
+    const slots = getAvailableSlots(day, sessions, overrides, [...busy, ...calendar], service.duration, service.bufferTime);
+    const times = [...new Set(slots.filter(slot => slot.available).map(slot => slot.startTime))].sort();
+    const date = format(day, "yyyy-MM-dd");
+    suggestions.push(...times.slice(0, 3 - suggestions.length).map(startTime => ({ date, startTime })));
+  }
+  return suggestions;
 }

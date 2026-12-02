@@ -73,7 +73,9 @@ export function PaymentDetails({ booking, showCheckout = false }: PaymentDetails
           </>
         )}
       </dl>
-      {needsReview && <p className="text-xs text-[var(--nc-muted)]">Jumlah akhir masih perlu diverifikasi.</p>}
+      {needsReview && <p className="text-xs text-[var(--nc-muted)]">{showCheckout && status === "CANCELLED" && amountReceived > 0
+        ? "Pembayaran Anda sudah tercatat. Hubungi klinik untuk menyepakati jadwal atau penyelesaian pembayaran sebelum memesan kembali."
+        : "Jumlah akhir masih perlu diverifikasi."}</p>}
       {showCheckout && canCheckout && (
         booking.paymentUrl ? (
           <a href={booking.paymentUrl} target="_blank" rel="noopener noreferrer" className="pt-primary mt-3 w-full">

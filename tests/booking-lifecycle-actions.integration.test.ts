@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import Module, { createRequire } from "node:module";
+import test from "node:test";
+import { addWeeks, format, nextMonday } from "date-fns";
+import nextCache from "next/cache";
+
+test("patient and admin actions keep virtual bookings pending until Meet is ready", async t => {
+  assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Use a migrated, disposable PostgreSQL database");
+  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  const { prisma } = await import("../src/lib/prisma");
+  const day = format(nextMonday(addWeeks(new Date(), 1)), "yyyy-MM-dd");
+  const provider = await prisma.user.create({
+    data: {
+      name: "Test", email: randomUUID() + "@example.invalid", hashedPassword: "unused",
+      schedules: { create: { dayOfWeek: 1, startTime: "09:00", endTime: "12:00" } },
+      serviceTypes: { create: { name: "Consultation", duration: 30, isVirtual: true } },
+    },
+    include: { serviceTypes: true },
+  });
+  const loader = createRequire(__filename);
+  const authPath = loader.resolve("../src/lib/auth");
+  const previous = loader.cache[authPath];
+  const auth = new Module(authPath);
+  let userId = provider.id;
+  auth.exports = { auth: async () => ({ user: { id: userId, role: "STAFF", organizationId: null } }) };
+  loader.cache[authPath] = auth;
+  t.after(async () => {
+    if (previous) loader.cache[authPath] = previous;
+    else delete loader.cache[authPath];
+    try { await prisma.user.delete({ where: { id: provider.id } }); }
+    finally { await prisma.$disconnect(); }
+  });
+  t.mock.method(nextCache, "revalidatePath", () => {});
+  const outbound = t.mock.method(globalThis, "fetch", async () => { throw Error("Unexpected outbound request"); });
+  const { createBookingAction } = await import("../src/actions/booking");
+  const { updateBookingStatus } = await import("../src/actions/admin-bookings");
+  const { getBookingByToken, cancelBookingByPatient, rescheduleBookingByPatient } = await import("../src/actions/booking-manage");
+
+  const form = new FormData();
+  Object.entries({
+    date: day, startTime: "09:00", serviceTypeId: provider.serviceTypes[0].id,
+    patientName: "Test Patient", patientPhone: "0000000000",
+  }).forEach(([key, value]) => form.set(key, value));
+  const created = await createBookingAction({ success: false, error: null, bookingId: null, summary: null }, form);
+  assert.ok(created.bookingId, created.error ?? undefined);
+  const bookingId = created.bookingId;
+  const read = () => prisma.booking.findUniqueOrThrow({ where: { id: bookingId }, include: { lifecycleJobs: true } });
+  const fresh = await read();
+  assert.ok(fresh.lifecycleJobs.some(job => job.kind === "received"));
+
+  const command = new FormData();
+  command.set("bookingId", bookingId);
+  command.set("status", "CONFIRMED");
+  userId = "unrelated-staff";
+  assert.equal((await updateBookingStatus(command)).success, false);
+  userId = provider.id;
+  await prisma.booking.update({ where: { id: bookingId }, data: { totalPrice: 350000, paymentStatus: "UNPAID" } });
+  assert.equal((await updateBookingStatus(command)).success, false);
+  assert.equal((await read()).confirmationRequested, false);
+  await prisma.booking.update({ where: { id: bookingId }, data: { totalPrice: 0, paymentStatus: "PAID" } });
+  assert.equal((await updateBookingStatus(command)).success, true);
+  const accepted = await read();
+  assert.equal(accepted.status, "PENDING");
+  assert.equal(accepted.confirmationRequested, true);
+  assert.equal(accepted.meetingUrl, null);
+  assert.equal((await updateBookingStatus(command)).success, true);
+  assert.deepEqual((await read()).lifecycleJobs, accepted.lifecycleJobs);
+  const token = accepted.managementToken;
+  const moved = await rescheduleBookingByPatient(token, day, "10:30");
+  assert.ok(moved.success, moved.error);
+  const afterMove = await read();
+  assert.equal(afterMove.confirmationRequested, true);
+  assert.equal(format(afterMove.startTime, "HH:mm"), "10:30");
+  assert.equal(afterMove.status, "PENDING");
+
+  // Older rows can contain a leftover Meet URL even while pending or cancelled.
+  await prisma.booking.update({ where: { id: bookingId }, data: { meetingUrl: "https://meet.google.com/abc-defg-hij" } });
+  assert.equal((await getBookingByToken(token))?.meetingUrl, null);
+  assert.equal((await cancelBookingByPatient(token)).success, true);
+  const cancelled = await read();
+  assert.equal(cancelled.status, "CANCELLED");
+  assert.equal(cancelled.confirmationRequested, false);
+  assert.equal(cancelled.meetingUrl, null);
+  assert.equal((await updateBookingStatus(command)).success, false);
+  assert.equal(outbound.mock.callCount(), 0);
+});

@@ -1,7 +1,8 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { readProviderSlots } from "@/lib/provider-slots";
+import { readNearestProviderSlots, readProviderSlots } from "@/lib/provider-slots";
+import { isPaymentEnabled, calculatePaymentAmount } from "@/lib/payment/core";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
 import type { TimeSlot } from "@/lib/slots";
 import { parse } from "date-fns";
@@ -30,15 +31,19 @@ export async function getProviders(): Promise<
  * Mengambil slot yang tersedia untuk tanggal dan layanan tertentu.
  * Dipanggil dari halaman publik booking (tanpa auth).
  */
+function findActiveService(serviceTypeId: string) {
+  return prisma.serviceType.findUnique({
+    where: { id: serviceTypeId, isActive: true },
+    select: { duration: true, bufferTime: true, userId: true, user: { select: { calendarFeedUrl: true } } },
+  });
+}
+
 export async function getAvailableSlotsAction(
   dateStr: string,
   serviceTypeId: string
 ): Promise<{ slots: TimeSlot[]; error: string | null }> {
   try {
-    const service = await prisma.serviceType.findUnique({
-      where: { id: serviceTypeId, isActive: true },
-      select: { duration: true, bufferTime: true, userId: true, user: { select: { calendarFeedUrl: true } } },
-    });
+    const service = await findActiveService(serviceTypeId);
 
     if (!service) {
       return { slots: [], error: "Layanan sudah tidak tersedia. Muat ulang halaman untuk memilih layanan lain." };
@@ -54,11 +59,22 @@ export async function getAvailableSlotsAction(
   }
 }
 
+export async function getNearestSlotsAction(serviceTypeId: string) {
+  try {
+    const service = await findActiveService(serviceTypeId);
+    if (!service) return { suggestions: [], error: "Layanan sudah tidak tersedia." };
+    const suggestions = await readNearestProviderSlots(service, service.user.calendarFeedUrl);
+    return { suggestions, error: null };
+  } catch (error) {
+    return { suggestions: [], error: error instanceof CalendarFeedError ? error.message : "Jadwal terdekat belum dapat dimuat." };
+  }
+}
+
 /**
  * Mengambil daftar layanan aktif milik provider tertentu (untuk halaman publik).
  */
 export async function getActiveServices(providerId?: string) {
-  return prisma.serviceType.findMany({
+  const services = await prisma.serviceType.findMany({
     where: {
       isActive: true,
       ...(providerId ? { userId: providerId } : {}),
@@ -72,8 +88,14 @@ export async function getActiveServices(providerId?: string) {
       description: true,
       color: true,
       userId: true,
-      user: { select: { name: true } },
+      user: { select: { name: true, organizationId: true } },
     },
     orderBy: { name: "asc" },
   });
+  const merchants = new Set(services.filter(s => s.price > 0).map(s => s.user.organizationId));
+  const enabled = new Map(await Promise.all([...merchants].map(async id => [id, await isPaymentEnabled(id)] as const)));
+  return services.map(({ user, ...service }) => ({
+    ...service, user: { name: user.name },
+    dueNow: enabled.get(user.organizationId) ? calculatePaymentAmount(service.price, service.dpPercentage) : 0,
+  }));
 }

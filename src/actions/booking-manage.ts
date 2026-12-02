@@ -16,6 +16,7 @@ import { earliestPatientChange, patientBookingPermissions } from "@/lib/patient-
 import { lockProviderSchedule, readProviderSlots } from "@/lib/provider-slots";
 import { totalReceived } from "@/lib/payment/receipts";
 import { activeSnapUrl } from "@/lib/payment/checkout-link";
+import { expireDepositHolds } from "@/lib/payment/deposit-hold";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
 import type { ExistingBooking } from "@/lib/slots";
 import type { Prisma } from "@prisma/client";
@@ -29,6 +30,7 @@ import { revalidatePath } from "next/cache";
 export interface ManagedBooking {
   id: string;
   status: string;
+  confirmationRequested: boolean;
   date: Date;
   startTime: Date;
   endTime: Date;
@@ -36,6 +38,7 @@ export interface ManagedBooking {
   patientPhone: string;
   patientNotes: string | null;
   paymentStatus: string;
+  paymentDueAt: Date | null;
   totalPrice: number;
   dpAmount: number;
   amountReceived: number;
@@ -64,18 +67,21 @@ export interface ManagedBooking {
 
 export async function getBookingByToken(token: string): Promise<ManagedBooking | null> {
   if (!token || token.length < 10) return null;
+  await expireDepositHolds(prisma, { managementToken: token });
 
   const booking = await prisma.booking.findUnique({
     where: { managementToken: token },
     select: {
       id: true,
       status: true,
+      confirmationRequested: true,
       startTime: true,
       endTime: true,
       patientName: true,
       patientPhone: true,
       patientNotes: true,
       paymentStatus: true,
+      paymentDueAt: true,
       totalPrice: true,
       dpAmount: true,
       receipts: { select: { amount: true } },
@@ -102,6 +108,7 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
   const checkoutUrl = activeSnapUrl({ ...details, paymentUrl, paymentGateway }, receipts.length > 0);
   return {
     ...details,
+    meetingUrl: booking.status === "CONFIRMED" && booking.serviceType.isVirtual ? booking.meetingUrl : null,
     date: toDatabaseDate(booking.startTime),
     amountReceived,
     paymentUrl: checkoutUrl ? `/booking/manage/${encodeURIComponent(token)}/pay` : null,
@@ -119,10 +126,13 @@ export async function cancelBookingByPatient(token: string): Promise<{ success: 
       id: booking.id, status: { in: ["PENDING", "CONFIRMED"] },
       startTime: { equals: booking.startTime, gte: earliestPatientChange() },
     },
-    data: { status: "CANCELLED", cancelReason: "Dibatalkan oleh pasien melalui portal" },
+    data: {
+      status: "CANCELLED", cancelReason: "Dibatalkan oleh pasien melalui portal", confirmationRequested: false, meetingUrl: null,
+    },
   });
   if (!result.count) return { success: false, error: "Reservasi telah berubah. Muat ulang halaman untuk melihat jadwal terbaru." };
   revalidatePath(`/booking/manage/${token}`);
+  revalidatePath("/admin/bookings");
   return { success: true };
 }
 
@@ -209,7 +219,10 @@ export async function rescheduleBookingByPatient(
       });
       return updated.count ? { success: true } : { success: false, error: "Reservasi telah berubah. Muat ulang halaman untuk melihat jadwal terbaru." };
     });
-    if (result.success) revalidatePath(`/booking/manage/${token}`);
+    if (result.success) {
+      revalidatePath(`/booking/manage/${token}`);
+      revalidatePath("/admin/bookings");
+    }
     return result;
   } catch (error) {
     if (error instanceof CalendarFeedError) return { success: false, error: error.message };

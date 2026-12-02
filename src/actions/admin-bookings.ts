@@ -2,12 +2,11 @@
 
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
+import { retryBookingLifecycle } from "@/lib/booking-lifecycle-queue";
 import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
-import { startOfWeek, endOfWeek, format } from "date-fns";
-import { notifyBookingConfirmed, notifyBookingCancelled } from "@/lib/whatsapp";
-import { pushBookingToCalendar } from "@/lib/gcal";
+import { startOfWeek, endOfWeek } from "date-fns";
 import { getDataScope } from "@/lib/rbac";
 import { PaymentActionError, recordCashBalance, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
@@ -24,12 +23,13 @@ export interface BookingFilters {
 export interface BookingWithService {
   id: string;
   status: string;
+  confirmationRequested: boolean;
+  lifecycleJobs: { channel: string; kind: string; state: string; reason: string | null }[];
   date: Date;
   startTime: Date;
   endTime: Date;
   patientName: string;
   patientPhone: string;
-  patientNotes: string | null;
   cancelReason: string | null;
   createdAt: Date;
   paymentStatus: string;
@@ -85,11 +85,13 @@ async function findBookingRows(where: Prisma.BookingWhereInput, order: "asc" | "
     select: {
       id: true,
       status: true,
+      confirmationRequested: true,
+      lifecycleJobs: { where: { state: { in: ["pending", "failed", "attention"] } },
+        select: { channel: true, kind: true, state: true, reason: true }, orderBy: { channel: "asc" } },
       startTime: true,
       endTime: true,
       patientName: true,
       patientPhone: true,
-      patientNotes: true,
       cancelReason: true,
       createdAt: true,
       paymentStatus: true,
@@ -112,6 +114,14 @@ async function findBookingRows(where: Prisma.BookingWhereInput, order: "asc" | "
   return bookings.map(({ receipts, ...booking }) => ({
     ...booking, date: toDatabaseDate(booking.startTime), amountReceived: totalReceived(receipts),
   }));
+}
+
+export async function retryDeliveryAction(id: string, channel: string) {
+  const scope = await getDataScope();
+  if (!scope || (channel !== "calendar" && channel !== "whatsapp")) return false;
+  const retried = await retryBookingLifecycle(id, channel, scope.userFilter);
+  revalidatePath("/admin/bookings");
+  return retried;
 }
 
 // ============================================================
@@ -158,17 +168,24 @@ export async function updateBookingStatus(
     const booking = await prisma.booking.findFirst({
       where: { id: bookingId, ...scope.userFilter },
       select: {
-        id: true, userId: true, status: true, startTime: true, endTime: true,
+        status: true,
         dpAmount: true, totalPrice: true, paymentStatus: true,
-        patientName: true, patientPhone: true, managementToken: true,
         receipts: { select: { amount: true } },
-        serviceType: { select: { name: true, duration: true, isVirtual: true } },
-        user: { select: { clinicName: true, organizationId: true } },
+        serviceType: { select: { isVirtual: true } },
       },
     });
 
     if (!booking) {
       return { success: false, error: "Reservasi tidak ditemukan." };
+    }
+
+    if (booking.status === status) return { success: true, error: null };
+    if (status === "CONFIRMED" && booking.status !== "PENDING") {
+      return { success: false, error: "Hanya reservasi yang menunggu dapat dikonfirmasi." };
+    }
+    if ((status === "CANCELLED" && booking.status !== "PENDING" && booking.status !== "CONFIRMED") ||
+        ((status === "COMPLETED" || status === "NO_SHOW") && booking.status !== "CONFIRMED")) {
+      return { success: false, error: "Status reservasi telah berubah. Muat ulang daftar reservasi." };
     }
 
     // Payment guard: prevent confirming unpaid bookings
@@ -181,68 +198,20 @@ export async function updateBookingStatus(
       };
     }
 
-    if (status === "CONFIRMED" && booking.status === "CONFIRMED") return { success: true, error: null };
-    if (status === "CONFIRMED" && booking.status !== "PENDING") {
-      return { success: false, error: "Hanya reservasi yang menunggu dapat dikonfirmasi." };
-    }
+    const requiresMeet = status === "CONFIRMED" && booking.serviceType.isVirtual;
     const updated = await prisma.booking.updateMany({
-      where: { id: bookingId, status: booking.status, ...(status === "CONFIRMED" && { paymentStatus: booking.paymentStatus }) },
+      where: {
+        id: bookingId, ...scope.userFilter, status: booking.status,
+        ...(status === "CONFIRMED" && { paymentStatus: booking.paymentStatus, serviceType: { isVirtual: booking.serviceType.isVirtual } }),
+      },
       data: {
-        status,
+        status: requiresMeet ? "PENDING" : status,
+        confirmationRequested: requiresMeet,
+        meetingUrl: null,
         cancelReason: status === "CANCELLED" ? (cancelReason || null) : null,
       },
     });
     if (!updated.count) return { success: false, error: "Status reservasi telah berubah. Muat ulang daftar reservasi." };
-
-    // Fire-and-forget WhatsApp notification
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-    const manageUrl = `${appUrl}/booking/manage/${booking.managementToken}`;
-
-    const notifInfo = {
-      patientName: booking.patientName,
-      patientPhone: booking.patientPhone,
-      serviceName: booking.serviceType.name,
-      date: booking.startTime,
-      startTime: format(booking.startTime, "HH:mm"),
-      duration: booking.serviceType.duration,
-      clinicName: booking.user.clinicName || undefined,
-      organizationId: booking.user.organizationId,
-      manageUrl,
-    };
-
-    if (status === "CONFIRMED") {
-      notifyBookingConfirmed(notifInfo);
-      // Push to provider's Google Calendar (with Meet link if virtual)
-      // MUST await so meetingUrl is saved to DB before response returns
-      try {
-        await pushBookingToCalendar({
-          userId: booking.userId,
-          startTime: booking.startTime,
-          endTime: booking.endTime,
-          organizationId: booking.user.organizationId,
-          isVirtual: booking.serviceType.isVirtual,
-          bookingId: booking.id,
-        });
-      } catch (gcalErr) {
-        const errorMsg = gcalErr instanceof Error ? gcalErr.message : "Google Calendar error";
-        console.warn(`[Admin] GCal push failed for ${bookingId}:`, errorMsg);
-
-        // For virtual services, Meet link is REQUIRED — rollback confirmation
-        if (booking.serviceType.isVirtual) {
-          await prisma.booking.updateMany({
-            where: { id: bookingId, status: "CONFIRMED" },
-            data: { status: "PENDING" },
-          });
-          return {
-            success: false,
-            error: `Konfirmasi dibatalkan karena link Google Meet gagal dibuat: ${errorMsg}`,
-          };
-        }
-        // Non-virtual: GCal failure is non-blocking, just log it
-      }
-    } else if (status === "CANCELLED") {
-      notifyBookingCancelled(notifInfo, cancelReason);
-    }
 
     revalidatePath("/admin/bookings");
     revalidatePath("/admin/dashboard");

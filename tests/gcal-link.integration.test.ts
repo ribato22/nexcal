@@ -78,12 +78,12 @@ test("staff link a Google calendar through their current NexCal login", async (t
   }
   function stored(id = staff.id) {
     return prisma.user.findUniqueOrThrow({
-      where: { id }, select: { googleAccessToken: true, googleRefreshToken: true, googleTokenExpiry: true },
+      where: { id }, select: { googleAccessToken: true, googleRefreshToken: true, googleTokenExpiry: true, googleCalendarGrantId: true },
     });
   }
   async function previousConnection() {
     await prisma.user.update({ where: { id: staff.id }, data: {
-      googleAccessToken: "previous-access", googleRefreshToken: "previous-refresh", googleTokenExpiry: new Date(2035, 1, 1),
+      googleAccessToken: "previous-access", googleRefreshToken: "previous-refresh", googleTokenExpiry: new Date(2035, 1, 1), googleCalendarGrantId: randomUUID(),
     } });
     return stored();
   }
@@ -126,6 +126,7 @@ test("staff link a Google calendar through their current NexCal login", async (t
     const saved = await stored();
     assert.equal(saved.googleAccessToken, tokens.access_token);
     assert.equal(saved.googleRefreshToken, tokens.refresh_token);
+    assert.ok(saved.googleCalendarGrantId);
     assert.ok(saved.googleTokenExpiry && saved.googleTokenExpiry.getTime() > Date.now());
     assert.equal((await stored(colleague.id)).googleRefreshToken, null);
     assert.notEqual(await finish(state), "connected");
@@ -220,8 +221,10 @@ test("staff link a Google calendar through their current NexCal login", async (t
       if (newer) {
         assert.deepEqual(await stored(), prior);
         assert.equal(await finish(newer.state), "connected");
+        const replacement = await stored();
+        assert.ok(replacement.googleCalendarGrantId && replacement.googleCalendarGrantId !== prior.googleCalendarGrantId);
       } else {
-        assert.deepEqual(await stored(), { googleAccessToken: null, googleRefreshToken: null, googleTokenExpiry: null });
+        assert.deepEqual(await stored(), { googleAccessToken: null, googleRefreshToken: null, googleTokenExpiry: null, googleCalendarGrantId: null });
       }
     });
   }

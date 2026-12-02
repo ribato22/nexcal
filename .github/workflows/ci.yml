@@ -5,6 +5,7 @@ on:
     branches: [main]
   push:
     branches: [main]
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -13,7 +14,7 @@ jobs:
   calendar:
     name: Calendar, booking and payments
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16-alpine
@@ -43,6 +44,8 @@ jobs:
       - run: npm run test:first-owner
       - run: npm run test:gcal
       - run: npm run test:integrations
+      - run: npm run test:lifecycle
+      - run: npm run test:booking-browser
       - run: node --import tsx --test tests/backup-restore.integration.test.ts
       - run: npm run test:payments
       - run: node --import tsx --test tests/integration-settings-privacy.integration.test.ts
@@ -61,3 +64,50 @@ jobs:
           persist-credentials: false
       - run: sh tests/init-env.sh
       - run: sh tests/docker-smoke.sh
+
+  publish:
+    name: Publish release image
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [calendar, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "v$version"
+          test "$version" = "$(node -p "require('./package-lock.json').packages[''].version")"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$version"
+          echo "NEXCAL_SMOKE_IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Build Linux amd64 release
+        run: |
+          docker build --platform linux/amd64 --tag "$NEXCAL_SMOKE_IMAGE" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}" .
+      - name: Exercise the tagged image with Compose
+        run: sh tests/docker-smoke.sh
+      - name: Publish the verified image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$NEXCAL_SMOKE_IMAGE"
+          docker image inspect "$NEXCAL_SMOKE_IMAGE" --format '{{index .RepoDigests 0}}' >> "$GITHUB_STEP_SUMMARY"
+      - name: Attach the tested image to the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          archive="nexcal-${GITHUB_REF_NAME#v}-linux-amd64.tar.gz"
+          docker save "$NEXCAL_SMOKE_IMAGE" | gzip -1 > "$RUNNER_TEMP/$archive"
+          (cd "$RUNNER_TEMP" && sha256sum "$archive" > SHA256SUMS)
+          awk '/^## / { if (section++) exit } section' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "NexCal $GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/$archive" "$RUNNER_TEMP/SHA256SUMS"

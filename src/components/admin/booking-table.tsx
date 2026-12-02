@@ -1,8 +1,8 @@
 "use client";
 
-import { useId, useRef, useState, useTransition } from "react";
+import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, type BookingWithService } from "@/actions/admin-bookings";
+import { updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
 import { PaymentDetails, formatRupiah } from "@/components/booking/payment-details";
 import { format } from "date-fns";
 import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
@@ -44,6 +44,36 @@ function StatusBadge({ status }: { status: string }) {
       {info.label}
     </span>
   );
+}
+
+const integrationMessages: Record<string, string> = {
+  legacy_calendar: "Sesuaikan acara lama di Google Calendar secara manual.",
+  calendar_unlinked: "Hubungkan Google Calendar di Pengaturan.",
+  calendar_relinked: "Periksa acara di akun Google yang terhubung sebelumnya.",
+  delivery_unknown: "Periksa riwayat WhatsApp sebelum menghubungi pasien.",
+  payment_review: "Periksa pembayaran sebelum mengonfirmasi.",
+};
+
+function BookingStatus({ booking }: { booking: BookingWithService }) {
+  const [working, start] = useTransition();
+  const [feedback, setFeedback] = useState("");
+  return <div className="ops-booking-status">
+    {booking.confirmationRequested && booking.status === "PENDING"
+      ? <span className="ops-pill warn">Menyiapkan Google Meet</span> : <StatusBadge status={booking.status} />}
+    {booking.lifecycleJobs.map(job => {
+      if (job.kind === "skip") return null;
+      const channel = job.channel === "calendar" ? "Google Calendar" : "WhatsApp";
+      if (job.state === "pending") return <small key={job.channel}>{channel} dalam antrean</small>;
+      return <div key={job.channel}>
+        <small>{integrationMessages[job.reason ?? ""] ?? `${channel} perlu diperiksa.`}</small>
+        {job.state === "failed" && <button type="button" disabled={working} onClick={() => start(async () => {
+          const ok = await retryDeliveryAction(booking.id, job.channel);
+          setFeedback(ok ? `${channel} dijadwalkan ulang.` : "Status berubah. Periksa kembali daftar reservasi.");
+        })}>Coba lagi {channel}</button>}
+      </div>;
+    })}
+    {feedback && <small role="status">{feedback}</small>}
+  </div>;
 }
 
 // ============================================================
@@ -116,7 +146,7 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
   }
   if (currentStatus === "PENDING") {
     actions.push(
-      { label: "Konfirmasi", status: "CONFIRMED", className: canConfirm ? "text-green-700 hover:bg-green-50" : "text-slate-400 cursor-not-allowed" },
+      ...(!booking.confirmationRequested ? [{ label: "Konfirmasi", status: "CONFIRMED", className: canConfirm ? "text-green-700 hover:bg-green-50" : "text-slate-400 cursor-not-allowed" }] : []),
       { label: "Batalkan", status: "CANCEL_PROMPT", className: "text-red-700 hover:bg-red-50" },
     );
   }
@@ -339,6 +369,13 @@ export function BookingFilters({
 // ============================================================
 
 export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings: BookingWithService[]; isOwner?: boolean; timeZone: string }) {
+  const router = useRouter();
+  const waiting = bookings.some(b => b.lifecycleJobs.some(j => j.state === "pending"));
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") router.refresh(); }, 15000);
+    return () => window.clearInterval(timer);
+  }, [waiting, router]);
   if (bookings.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 py-16 dark:border-slate-700">
@@ -375,7 +412,7 @@ export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings
                 <p>{formatBookingTime(b.startTime, timeZone)} – {formatBookingTime(b.endTime, timeZone)} {timeZone}</p>
                 {isOwner && b.user?.name && <p>{b.user.name}</p>}
               </td>
-              <td><StatusBadge status={b.status} />{b.cancelReason && <p className="text-red-600">{b.cancelReason}</p>}</td>
+              <td><BookingStatus booking={b} />{b.cancelReason && <p className="text-red-600">{b.cancelReason}</p>}</td>
               <td className="text-xs"><PaymentDetails booking={b} /></td>
               <td><ActionMenu booking={b} /></td>
             </tr>
@@ -395,7 +432,7 @@ export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{b.patientPhone}</p>
               </div>
               <div className="flex items-center gap-2">
-                <StatusBadge status={b.status} />
+                <BookingStatus booking={b} />
                 <ActionMenu booking={b} />
               </div>
             </div>

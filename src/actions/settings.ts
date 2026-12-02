@@ -53,7 +53,7 @@ export async function saveCalendarFeed(
 
 type Feedback = { error: string | null; success: boolean };
 type PublicOrgSettings = Pick<Organization,
-  "id" | "name" | "multiwaUrl" | "multiwaSessionId" | "gcalClientId" | "midtransClientKey" | "midtransIsProd"
+  "id" | "name" | "multiwaUrl" | "multiwaSessionId" | "gcalClientId" | "midtransClientKey" | "midtransIsProd" | "paymentHoldMinutes"
 > & {
   hasMultiwaApiKey: boolean;
   hasGcalClientSecret: boolean;
@@ -92,7 +92,7 @@ export async function getOrgSettings(): Promise<PublicOrgSettings | null> {
   const [settings] = await prisma.$queryRaw<Omit<PublicOrgSettings, "needsMidtransClientKeyReview" | "needsMultiwaUrlReview">[]>`
     SELECT o.id, o.name, o.multiwa_url AS "multiwaUrl", o.multiwa_session_id AS "multiwaSessionId",
            o.gcal_client_id AS "gcalClientId", o.midtrans_client_key AS "midtransClientKey",
-           o.midtrans_is_prod AS "midtransIsProd",
+           o.midtrans_is_prod AS "midtransIsProd", o.payment_hold_minutes AS "paymentHoldMinutes",
            NULLIF(o.multiwa_api_key, '') IS NOT NULL AS "hasMultiwaApiKey",
            NULLIF(o.gcal_client_secret, '') IS NOT NULL AS "hasGcalClientSecret",
            NULLIF(o.midtrans_server_key, '') IS NOT NULL AS "hasMidtransServerKey",
@@ -216,6 +216,9 @@ const midtransSchema = z.object({
 
 export async function saveMidtransSettings(_previous: Feedback, form: FormData): Promise<Feedback> {
   return saveOwnerSettings("Gagal menyimpan pengaturan Midtrans.", async (tx, orgId) => {
+    const minutes = form.has("paymentHoldMinutes") ? Number(form.get("paymentHoldMinutes")) : undefined;
+    if (minutes !== undefined && (!Number.isInteger(minutes) || minutes < 5 || minutes > 10080))
+      return "Masukkan batas pembayaran antara 5 dan 10.080 menit.";
     const parsed = midtransSchema.safeParse({
       server: form.get("midtransServerKey") ?? "", client: form.get("midtransClientKey") ?? "",
       production: form.get("midtransIsProd"), signature: form.get("midtransSignatureSecretKey") ?? "",
@@ -252,6 +255,7 @@ export async function saveMidtransSettings(_previous: Feedback, form: FormData):
         midtransServerKey: removeServer ? null : server || undefined,
         midtransClientKey: client || null,
         midtransIsProd: production,
+        paymentHoldMinutes: minutes,
         midtransSignatureSecretKey: removeSignature ? null : signature || undefined,
       },
     });

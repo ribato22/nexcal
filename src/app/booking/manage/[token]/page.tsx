@@ -30,7 +30,9 @@ export default async function ManageBookingPage({ params }: { params: Promise<{ 
       <PatientHeader clinic={booking.user.clinicName} />
       <main className="pt-frame pt-portal">
         <header className="pt-portal-intro"><h1 className="pt-title">Reservasi Anda.</h1><span className="pt-status" data-status={booking.status}>{statusLabels[booking.status] || booking.status}</span></header>
-        {booking.cancelReason && <p className="pt-notice-error">Alasan pembatalan: {booking.cancelReason}</p>}
+        {booking.cancelReason && <p className="pt-notice-error">{booking.paymentStatus === "REVIEW" && booking.amountReceived > 0
+          ? "Jadwal ini sudah dibatalkan. Lihat rincian pembayaran di bawah."
+          : `Alasan pembatalan: ${booking.cancelReason}`}</p>}
         <div className="pt-portal-grid">
           <section className="pt-sheet" aria-label="Detail reservasi">
             <div className="pt-appointment">
@@ -49,13 +51,19 @@ export default async function ManageBookingPage({ params }: { params: Promise<{ 
               <p className="pt-help" id="calendar-download-help">Buka file di aplikasi kalender Anda. Unduh ulang jika jadwal berubah.</p>
             </div>}
             {booking.meetingUrl ? <a className="pt-secondary" href={booking.meetingUrl} target="_blank" rel="noopener noreferrer">Bergabung di Google Meet</a>
-              : booking.serviceType.isVirtual && active && <p className="pt-note">Tautan Google Meet akan muncul setelah pengelola mengonfirmasi reservasi Anda.</p>}
+              : booking.serviceType.isVirtual && active && <p className="pt-note">{booking.confirmationRequested
+                ? "Reservasi menunggu tautan Google Meet. Muat ulang halaman ini untuk memeriksa konfirmasi."
+                : booking.status === "CONFIRMED"
+                  ? "Hubungi pengelola untuk memperoleh tautan Google Meet."
+                  : "Tautan Google Meet akan muncul setelah reservasi Anda dikonfirmasi."}</p>}
             <PatientPortalClient token={token} canCancel={modification.canCancel} canReschedule={modification.canReschedule}
               reason={modification.reason} bookingStatus={booking.status} rescheduleCount={booking.rescheduleCount}
               earliestDate={format(earliestPatientChange(), "yyyy-MM-dd")} schedulingZone={schedulingZone} />
           </section>
           {(booking.totalPrice > 0 || booking.amountReceived > 0) && <aside className="pt-summary pt-payment" aria-label="Informasi pembayaran">
             <h2>Pembayaran</h2><PaymentDetails booking={booking} showCheckout />
+            {booking.status === "PENDING" && booking.paymentStatus === "UNPAID" && booking.paymentDueAt &&
+              <p className="pt-note">Bayar sebelum {format(booking.paymentDueAt, "d MMM, HH:mm", { locale: localeId })} {schedulingZone} agar jadwal tetap tersimpan.</p>}
           </aside>}
         </div>
         <footer className="pt-receipt-foot">

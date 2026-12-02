@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
 import { auth } from "@/lib/auth";
 import { exchangeCodeForTokens, getGCalConfig } from "@/lib/gcal";
 import { calendarActor, calendarCallbackUrl, claimCalendarLink, clearCalendarLink } from "@/lib/gcal-link";
@@ -38,6 +39,7 @@ export async function GET(request: NextRequest) {
     data: {
       ...clearCalendarLink,
       googleAccessToken: tokens.access_token,
+      googleCalendarGrantId: randomUUID(),
       googleRefreshToken: tokens.refresh_token,
       googleTokenExpiry: tokens.expires_in ? new Date(Date.now() + tokens.expires_in * 1000) : null,
     },
