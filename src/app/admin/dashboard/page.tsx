@@ -26,6 +26,21 @@ export default async function DashboardPage() {
         </div>
       </header>
 
+      {analytics.isOwner && stats.activeServices === 0 && (
+        <section className={styles.panel} aria-labelledby="setup-heading">
+          <div className={styles.sectionHead}>
+            <div>
+              <h2 id="setup-heading">Siapkan reservasi online</h2>
+              <p>Belum ada layanan aktif. Tambahkan layanan dan tentukan jam praktik agar pasien dapat memilih jadwal.</p>
+            </div>
+          </div>
+          <div className={styles.headerActions}>
+            <Link href="/admin/services" className="nc-btn">Kelola layanan</Link>
+            <Link href="/admin/schedule" className={styles.textLink}>Atur jam praktik <span aria-hidden="true">→</span></Link>
+          </div>
+        </section>
+      )}
+
       <div className={styles.overview}>
         <section className={styles.cashCard}>
           <div className={styles.cashHead}><h2>Penerimaan bruto</h2><span>{month.format(now)}</span></div>

@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { cancelBookingByPatient, rescheduleBookingByPatient } from "@/actions/booking-manage";
+import { cancelBookingByPatient, getRescheduleTimes, rescheduleBookingByPatient } from "@/actions/booking-manage";
 
 interface Props {
   token: string;
@@ -23,10 +23,26 @@ export default function PatientPortalClient({ token, canCancel, canReschedule, r
   const [success, setSuccess] = useState("");
   const [date, setDate] = useState("");
   const [time, setTime] = useState("");
+  const [choices, setChoices] = useState<Awaited<ReturnType<typeof getRescheduleTimes>> | null>(null);
+  const lookup = useRef(0);
   const active = ["PENDING", "CONFIRMED"].includes(bookingStatus);
 
   function edit(next: typeof action) {
+    lookup.current++;
+    setDate(""); setTime(""); setChoices(null);
     setAction(next); setError(""); setSuccess("");
+  }
+
+  async function loadTimes(day: string) {
+    const request = ++lookup.current;
+    setDate(day); setTime(""); setChoices(null);
+    if (!day) return;
+    try {
+      const result = await getRescheduleTimes(token, day);
+      if (request === lookup.current) setChoices(result);
+    } catch {
+      if (request === lookup.current) setChoices({ times: [], error: "Jadwal belum dapat dimuat. Periksa koneksi dan coba lagi." });
+    }
   }
 
   async function submit(event: React.FormEvent) {
@@ -35,7 +51,11 @@ export default function PatientPortalClient({ token, canCancel, canReschedule, r
     setError(""); setSuccess(""); setLoading(true);
     try {
       const result = action === "cancel" ? await cancelBookingByPatient(token) : await rescheduleBookingByPatient(token, date, time);
-      if (!result.success) { setError(result.error || "Perubahan belum tersimpan. Silakan coba lagi."); return; }
+      if (!result.success) {
+        setError(result.error || "Perubahan belum tersimpan. Silakan coba lagi.");
+        if (action === "reschedule") void loadTimes(date);
+        return;
+      }
       setSuccess(action === "cancel" ? "Reservasi berhasil dibatalkan." : "Jadwal berhasil diubah.");
       setAction(null); setDate(""); setTime(""); router.refresh();
     } catch {
@@ -57,8 +77,17 @@ export default function PatientPortalClient({ token, canCancel, canReschedule, r
         <h3>{action === "cancel" ? "Batalkan reservasi ini?" : "Pilih jadwal baru"}</h3>
         {action === "cancel" ? <p className="pt-help">Jadwal ini akan dilepas. Untuk berkunjung kembali, Anda perlu membuat reservasi baru.</p> : <>
           <p className="pt-help">Anda dapat mengubah jadwal satu kali. Pilih waktu setidaknya 24 jam dari sekarang sesuai jam operasional praktisi.</p>
-          <label htmlFor="new-date">Tanggal baru</label><input id="new-date" type="date" min={earliestDate} value={date} onChange={e => setDate(e.target.value)} required />
-          <label htmlFor="new-time">Waktu baru ({schedulingZone})</label><input id="new-time" type="time" value={time} onChange={e => setTime(e.target.value)} required />
+          <label htmlFor="new-date">Tanggal baru</label>
+          <input id="new-date" type="date" min={earliestDate} disabled={loading} value={date}
+            onChange={event => { setError(""); void loadTimes(event.target.value); }} required />
+          {date && <section className="pt-times" aria-labelledby="reschedule-times-title">
+            <h3 id="reschedule-times-title">Waktu tersedia <small className="pt-help">({schedulingZone})</small></h3>
+            {!choices ? <p className="pt-note" role="status">Memuat jadwal…</p> :
+              choices.error ? <p className="pt-note" role="alert">{choices.error} <button type="button" onClick={() => void loadTimes(date)}>Coba lagi</button></p> :
+              choices.times.length === 0 ? <p className="pt-note" role="status">Tidak ada waktu lain yang tersedia pada tanggal ini. Pilih tanggal lain.</p> :
+              <div className="pt-time-grid">{choices.times.map(slot => <button type="button" key={slot}
+                aria-pressed={time === slot} disabled={loading} onClick={() => { setTime(slot); setError(""); }}>{slot}</button>)}</div>}
+          </section>}
         </>}
         {error && <p className="pt-notice-error" role="alert">{error}</p>}
         <div className="pt-options">

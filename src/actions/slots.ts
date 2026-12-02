@@ -1,9 +1,9 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
+import { readProviderSlots } from "@/lib/provider-slots";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
-import { getAvailableSlots, type TimeSlot, type ScheduleSession, type DateOverrideData, type ExistingBooking } from "@/lib/slots";
+import type { TimeSlot } from "@/lib/slots";
 import { parse } from "date-fns";
 
 /**
@@ -46,56 +46,8 @@ export async function getAvailableSlotsAction(
 
     const targetDate = parse(dateStr, "yyyy-MM-dd", new Date());
     if (!Number.isFinite(+targetDate)) return { slots: [], error: "Tanggal tidak valid." };
-    const userId = service.userId;
-
-    const [schedules, overrides, bookings, calendarBusy] = await Promise.all([
-      prisma.schedule.findMany({
-        where: { userId, isActive: true },
-        select: { dayOfWeek: true, startTime: true, endTime: true },
-      }),
-      prisma.dateOverride.findMany({
-        where: { userId, date: toDatabaseDate(targetDate) },
-        select: { date: true, isBlocked: true, startTime: true, endTime: true },
-      }),
-      prisma.booking.findMany({
-        where: {
-          userId,
-          startTime: bookingDayRange(targetDate),
-          status: { in: ["PENDING", "CONFIRMED"] },
-        },
-        select: { startTime: true, endTime: true, serviceType: { select: { bufferTime: true } } },
-      }),
-      getCalendarBusyPeriods(service.user.calendarFeedUrl, targetDate, service.bufferTime),
-    ]);
-
-    const scheduleSessions: ScheduleSession[] = schedules.map((s: { dayOfWeek: number; startTime: string; endTime: string }) => ({
-      dayOfWeek: s.dayOfWeek,
-      startTime: s.startTime,
-      endTime: s.endTime,
-    }));
-
-    const dateOverrides: DateOverrideData[] = overrides.map((o: { date: Date; isBlocked: boolean; startTime: string | null; endTime: string | null }) => ({
-      date: o.date,
-      isBlocked: o.isBlocked,
-      startTime: o.startTime,
-      endTime: o.endTime,
-    }));
-
-    const existingBookings: ExistingBooking[] = bookings.map((b: { startTime: Date; endTime: Date; serviceType: { bufferTime: number } }) => ({
-      startTime: b.startTime,
-      endTime: b.endTime,
-      bufferTime: b.serviceType.bufferTime,
-    }));
-
-    const slots = getAvailableSlots(
-      targetDate,
-      scheduleSessions,
-      dateOverrides,
-      [...existingBookings, ...calendarBusy],
-      service.duration,
-      service.bufferTime
-    );
-
+    const calendarBusy = await getCalendarBusyPeriods(service.user.calendarFeedUrl, targetDate, service.bufferTime);
+    const slots = await readProviderSlots(targetDate, service, calendarBusy);
     return { slots, error: null };
   } catch (error) {
     return { slots: [], error: error instanceof CalendarFeedError ? error.message : "Gagal memuat slot. Silakan coba lagi." };

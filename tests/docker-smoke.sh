@@ -18,21 +18,14 @@ EOF
 set -- docker compose -p "$project" --env-file "$test_dir/.env" -f docker-compose.prod.yml "$@"
 cleanup() {
   "$@" down --volumes || true
-  rm -rf "$test_dir"
+  rm -f "$test_dir/.env" "$test_dir/page.html"
+  rmdir "$test_dir"
 }
 trap 'cleanup "$@"' EXIT
 trap 'exit 1' INT TERM
 
-"$@" up -d --build
-attempt=0
-until curl -fsS --max-time 3 "http://127.0.0.1:$port/" > "$test_dir/page.html"; do
-  attempt=$((attempt + 1))
-  if [ "$attempt" -ge 30 ]; then
-    "$@" logs app
-    exit 1
-  fi
-  sleep 2
-done
+"$@" up -d --build --wait
+curl -fsS --max-time 5 "http://127.0.0.1:$port/" > "$test_dir/page.html"
 
 db() {
   "$@" exec -T db psql -X -v ON_ERROR_STOP=1 -U nexcal_admin -d nexcal_db
@@ -89,9 +82,22 @@ BEGIN
 END $$;
 SQL
 
+# Exercise the first-owner CLI inside the final application image on its own install.
+"$@" exec -T db createdb -U nexcal_admin nexcal_first_owner
+"$@" exec -T app sh -ec '
+  export DATABASE_URL="${DATABASE_URL%/*}/nexcal_first_owner"
+  ./node_modules/.bin/prisma migrate deploy
+  node prisma/first-owner.mjs --stdin
+' <<'JSON'
+{"organization":"Smoke practice","name":"Smoke Owner","email":"owner@example.invalid","password":"local smoke fixture only"}
+JSON
+test "$("$@" exec -T db psql -XAt -U nexcal_admin -d nexcal_first_owner -c \
+  "SELECT count(*) FROM users WHERE role = 'OWNER' AND email = 'owner@example.invalid'")" = 1
+test "$("$@" exec -T db psql -XAt -U nexcal_admin -d nexcal_first_owner -c 'SELECT count(*) FROM bookings')" = 0
+
 "$@" exec -T app ./node_modules/.bin/prisma db seed
 curl -fsS --max-time 5 "http://127.0.0.1:$port/" > "$test_dir/page.html"
 grep -q 'Dr. Budi Santoso' "$test_dir/page.html"
 grep -q 'Bidan Sari Dewi' "$test_dir/page.html"
 
-echo 'Docker startup, migrations, booking constraints, and explicit demo seed passed.'
+echo 'Docker startup, migrations, first owner, booking constraints, and explicit demo seed passed.'

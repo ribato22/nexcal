@@ -2,10 +2,10 @@
 
 import { prisma } from "@/lib/prisma";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
-import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
+import { toDatabaseDate } from "@/lib/booking-date";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
 import { z } from "zod";
-import { getAvailableSlots, ScheduleSession, DateOverrideData, ExistingBooking } from "@/lib/slots";
+import { lockProviderSchedule, readProviderSlots } from "@/lib/provider-slots";
 import { parse, startOfDay, addMinutes, format } from "date-fns";
 import { notifyBookingReceived } from "@/lib/whatsapp";
 import { getPaymentProvider, isPaymentEnabled, calculatePaymentAmount } from "@/lib/payment/core";
@@ -107,64 +107,8 @@ export async function createBookingAction(
     // ============================================
     // LAPIS 2: Re-check slot sebelum insert
     // ============================================
-    const [schedules, overrides, bookings, calendarBusy] = await Promise.all([
-      prisma.schedule.findMany({
-        where: { userId: service.userId, isActive: true },
-        select: { dayOfWeek: true, startTime: true, endTime: true },
-      }),
-      prisma.dateOverride.findMany({
-        where: { userId: service.userId, date: toDatabaseDate(targetDate) },
-        select: { date: true, isBlocked: true, startTime: true, endTime: true },
-      }),
-      prisma.booking.findMany({
-        where: {
-          userId: service.userId,
-          startTime: bookingDayRange(targetDate),
-          status: { in: ["PENDING", "CONFIRMED"] },
-        },
-        select: { startTime: true, endTime: true, serviceType: { select: { bufferTime: true } } },
-      }),
-      getCalendarBusyPeriods(owner?.calendarFeedUrl, targetDate, service.bufferTime, true),
-    ]);
-
-    const scheduleSessions: ScheduleSession[] = schedules.map((s: { dayOfWeek: number; startTime: string; endTime: string }) => ({
-      dayOfWeek: s.dayOfWeek,
-      startTime: s.startTime,
-      endTime: s.endTime,
-    }));
-
-    const dateOverrides: DateOverrideData[] = overrides.map((o: { date: Date; isBlocked: boolean; startTime: string | null; endTime: string | null }) => ({
-      date: o.date,
-      isBlocked: o.isBlocked,
-      startTime: o.startTime,
-      endTime: o.endTime,
-    }));
-
-    const existingBookings: ExistingBooking[] = bookings.map((b: { startTime: Date; endTime: Date; serviceType: { bufferTime: number } }) => ({
-      startTime: b.startTime,
-      endTime: b.endTime,
-      bufferTime: b.serviceType.bufferTime,
-    }));
-
-    const availableSlots = getAvailableSlots(
-      targetDate,
-      scheduleSessions,
-      dateOverrides,
-      [...existingBookings, ...calendarBusy],
-      service.duration,
-      service.bufferTime
-    );
-
-    const isSlotAvailable = availableSlots.some(
-      (slot) => slot.startTime === startTime && slot.available
-    );
-
-    if (!isSlotAvailable) {
-      return {
-        ...empty,
-        error: "Maaf, slot ini sudah tidak tersedia. Silakan pilih waktu lain.",
-      };
-    }
+    const calendarBusy = await getCalendarBusyPeriods(owner?.calendarFeedUrl, targetDate, service.bufferTime, true);
+    const slotUnavailable = "Maaf, slot ini sudah tidak tersedia. Silakan pilih waktu lain.";
 
     // ============================================
     // LAPIS 3: Insert dengan DB constraint catch
@@ -179,10 +123,13 @@ export async function createBookingAction(
       const booking = await prisma.$transaction(async tx => {
         // An admin can retire the service while the calendar is being checked.
         // Hold a shared lock only through the insert, before contacting the payment gateway.
+        await lockProviderSchedule(tx, service.userId);
         const active = await tx.$queryRaw<{ id: string }[]>`
           SELECT id FROM service_types WHERE id = ${serviceTypeId} AND is_active FOR SHARE
         `;
-        if (!active.length) return null;
+        if (!active.length) return { error: serviceUnavailable };
+        const slots = await readProviderSlots(targetDate, service, calendarBusy, tx);
+        if (!slots.some(slot => slot.startTime === startTime && slot.available)) return { error: slotUnavailable };
         return tx.booking.create({
           data: {
             userId: service.userId,
@@ -200,7 +147,7 @@ export async function createBookingAction(
           },
         });
       });
-      if (!booking) return { ...empty, error: serviceUnavailable };
+      if ("error" in booking) return { ...empty, error: booking.error };
 
       // Jika layanan berbayar dan gateway dikonfigurasi → buat transaksi
       let paymentUrl: string | undefined;

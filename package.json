@@ -9,6 +9,7 @@
     "lint": "eslint",
     "test:calendar": "node --import tsx --test tests/calendar-feed.test.ts tests/calendar-date.test.ts",
     "test:booking-dates": "node --import tsx --test tests/booking-dates.integration.test.ts",
+    "test:first-owner": "node --test tests/first-owner.integration.test.mjs",
     "test:payments": "node --import tsx --test tests/midtrans-notification.test.ts tests/midtrans-settings.integration.test.ts tests/midtrans-webhook.integration.test.ts tests/payment-receipts.integration.test.ts tests/payment-analytics.integration.test.ts tests/payment-details.test.tsx",
     "db:migrate": "npx prisma migrate dev",
     "db:seed": "npx prisma db seed",

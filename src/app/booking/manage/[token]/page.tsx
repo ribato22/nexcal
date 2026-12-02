@@ -1,7 +1,8 @@
 import { notFound } from "next/navigation";
-import { addDays, format } from "date-fns";
+import { format } from "date-fns";
 import { id as localeId } from "date-fns/locale";
-import { getBookingByToken, type ManagedBooking } from "@/actions/booking-manage";
+import { getBookingByToken } from "@/actions/booking-manage";
+import { earliestPatientChange, patientBookingPermissions } from "@/lib/patient-booking-policy";
 import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
 import { PaymentDetails } from "@/components/booking/payment-details";
 import { DetailLine, PatientHeader } from "@/components/booking/patient-header";
@@ -15,22 +16,12 @@ const statusLabels: Record<string, string> = {
   CANCELLED: "Dibatalkan", NO_SHOW: "Tidak hadir",
 };
 
-function canModifyBooking(booking: ManagedBooking) {
-  if (!["PENDING", "CONFIRMED"].includes(booking.status)) {
-    return { canCancel: false, canReschedule: false };
-  }
-  if (new Date(booking.startTime).getTime() - Date.now() < 24 * 60 * 60 * 1000) {
-    return { canCancel: false, canReschedule: false, reason: "Jadwal Anda kurang dari 24 jam lagi. Hubungi pengelola jika perlu mengubah atau membatalkan reservasi." };
-  }
-  return { canCancel: true, canReschedule: booking.rescheduleCount < 1 };
-}
-
 export default async function ManageBookingPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   const booking = await getBookingByToken(token);
   if (!booking) notFound();
 
-  const modification = canModifyBooking(booking);
+  const modification = patientBookingPermissions(booking);
   const date = fromDatabaseDate(booking.date);
   const schedulingZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const active = ["PENDING", "CONFIRMED"].includes(booking.status);
@@ -57,7 +48,7 @@ export default async function ManageBookingPage({ params }: { params: Promise<{ 
               : booking.serviceType.isVirtual && active && <p className="pt-note">Tautan Google Meet akan muncul setelah pengelola mengonfirmasi reservasi Anda.</p>}
             <PatientPortalClient token={token} canCancel={modification.canCancel} canReschedule={modification.canReschedule}
               reason={modification.reason} bookingStatus={booking.status} rescheduleCount={booking.rescheduleCount}
-              earliestDate={format(addDays(new Date(), 1), "yyyy-MM-dd")} schedulingZone={schedulingZone} />
+              earliestDate={format(earliestPatientChange(), "yyyy-MM-dd")} schedulingZone={schedulingZone} />
           </section>
           {(booking.totalPrice > 0 || booking.amountReceived > 0) && <aside className="pt-summary pt-payment" aria-label="Informasi pembayaran">
             <h2>Pembayaran</h2><PaymentDetails booking={booking} showCheckout />

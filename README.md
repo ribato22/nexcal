@@ -108,7 +108,7 @@ Patients get a unique management link (`/booking/manage/[token]`) to:
 - 📋 View booking details, status, and payment info
 - 💳 Pay the initial deposit or full online charge and check the balance due at the cashier
 - 💻 Access Google Meet link (for virtual services)
-- 📅 Reschedule appointments (up to 24 hours before)
+- 📅 Reschedule once by choosing an available time for the same practitioner. Both the current appointment and the new time must be at least 24 hours away.
 - ❌ Cancel appointments (up to 24 hours before)
 
 ### 🏥 Admin Dashboard & Operations
@@ -187,20 +187,16 @@ cp .env.production.example .env
 #    Generate auth secret: openssl rand -base64 32
 nano .env
 
-# 4. Launch! 🚀
-docker compose -f docker-compose.prod.yml up -d --build
+# 4. Wait for migrations and the login page to be ready
+docker compose -f docker-compose.prod.yml up -d --build --wait
 
-# 5. Open in browser
-open http://localhost:3000
+# 5. Create the first organization and owner on this installation
+docker compose -f docker-compose.prod.yml exec app node prisma/first-owner.mjs
 ```
 
-The app applies Prisma migrations at startup. On a fresh demo instance, set a custom `SEED_PASSWORD` in `.env` before starting Compose, then load the demo organization, users, schedules, and bookings:
+The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
 
-```bash
-docker compose -f docker-compose.prod.yml exec app ./node_modules/.bin/prisma db seed
-```
-
-Use the seed command on an empty demo database. It resets the demo providers' schedules if run again. For remote hosting, set `NEXT_PUBLIC_APP_URL` to the public URL and configure `APP_BIND_ADDRESS` for your reverse proxy.
+The setup command is for an empty installation. Running it again preserves the existing organization and login. For remote hosting, set `NEXT_PUBLIC_APP_URL` to the public URL and configure `APP_BIND_ADDRESS` for your reverse proxy. Before accepting real bookings, practice recovering the database on a separate instance. [Backup and restore guide](docs/backup-and-restore.md)
 
 The booking migration uses PostgreSQL's `btree_gist` extension. For an existing deployment, ensure the migration role can install it or ask the database administrator to install it first. Resolve overlapping active bookings for the same provider before upgrading.
 
@@ -208,7 +204,13 @@ Keep the application server in the same scheduling time zone when upgrading or m
 
 > 💡 **After first login**, go to **Admin → Settings** to configure Midtrans, WhatsApp, and Google Calendar — all from the UI!
 
-### Default Logins (Multi-Provider Demo)
+### Optional multi-provider demo
+
+For a separate, empty demo installation, set a custom `SEED_PASSWORD` in `.env` before starting Compose. Skip first-owner setup on that instance and run the following command to load example staff, services, schedules and bookings. Running the seed again resets the demo providers' schedules.
+
+```bash
+docker compose -f docker-compose.prod.yml exec app ./node_modules/.bin/prisma db seed
+```
 
 | Role | Email |
 |------|-------|
@@ -229,15 +231,15 @@ docker compose up -d
 # Install dependencies
 npm install
 
-# Apply the project migrations, then seed with a custom SEED_PASSWORD
+# Apply the project migrations and create the first owner on an empty database
 npx prisma migrate deploy
-npx prisma db seed
+node --env-file=.env prisma/first-owner.mjs
 
 # Start dev server
 npm run dev
 ```
 
-Run `sh tests/docker-smoke.sh` to verify startup, demo seeding, legacy booking migration, and slot reuse against a temporary PostgreSQL database.
+Run `sh tests/docker-smoke.sh` to verify startup, first-owner creation, optional demo seeding, legacy booking migration and slot reuse on an isolated Docker installation.
 
 Run `npm run test:calendar` for calendar and timezone unit tests. To exercise booking creation, rescheduling, and the patient portal data with PostgreSQL, set `NEXCAL_TEST_DATABASE_URL` to a disposable database with the project migrations applied, then run `npm run test:booking-dates`. CI repeats the integration test in UTC, Jakarta, and Los Angeles.
 
@@ -282,7 +284,7 @@ nexcal/
 ├── Dockerfile                  # Multi-stage production build (standalone)
 ├── docker-compose.yml          # Dev (PostgreSQL only)
 ├── docker-compose.prod.yml     # Production (app + PostgreSQL)
-└── docker-entrypoint.sh        # Auto-migration + seed on startup
+└── docker-entrypoint.sh        # Apply migrations and start the app
 ```
 
 ---
