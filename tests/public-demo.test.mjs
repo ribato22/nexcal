@@ -80,6 +80,10 @@ async function assertBalance(page, received, remaining) {
 }
 
 test("public demo shows one booking and two receipts under the GitHub project path", async t => {
+  const installHeading = "Coba dengan data contoh";
+  const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+  assert.ok(readme.split(/\r?\n/).includes("### " + installHeading), "The demo installation guide should exist");
+  const installUrl = "https://github.com/ribato22/nexcal/blob/main/README.md#" + installHeading.toLowerCase().replaceAll(" ", "-");
   const origin = await serveProjectPage(t);
   const browser = await chromium.launch(process.env.NEXCAL_BROWSER_EXECUTABLE
     ? { executablePath: process.env.NEXCAL_BROWSER_EXECUTABLE } : { channel: "chrome" });
@@ -140,6 +144,11 @@ test("public demo shows one booking and two receipts under the GitHub project pa
         await assertLedger(page);
         await page.reload();
         await assertLedger(page);
+        const install = page.getByRole("link", { name: "Coba di komputer sendiri", exact: true });
+        assert.equal(await install.count(), 1, "The report should offer a direct path to local installation");
+        assert.equal(await install.getAttribute("href"), installUrl);
+        assert.ok(await install.isVisible());
+        if (!mobile) await tabTo(page, install);
         await assertFits(page);
         await capture(page, "public-demo-" + device + "-report");
         await button("Pasien").click();

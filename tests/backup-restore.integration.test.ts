@@ -1,34 +1,47 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import Module, { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 
 const loader = createRequire(__filename);
 const postgresImage = "postgres:16-alpine";
 
-async function freshDatabase(t: TestContext, role: string) {
+function freshDatabase(t: TestContext, role: string) {
   const name = `nexcal-drill-${role}-${randomUUID()}`;
   const password = randomUUID();
-  execFileSync("docker", [
-    "run", "--rm", "-d", "--name", name, "-p", "127.0.0.1::5432",
-    "--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_PASSWORD",
-    "-e", `POSTGRES_USER=${role}`, postgresImage,
-  ], { env: { ...process.env, POSTGRES_PASSWORD: password } });
-  t.after(() => { execFileSync("docker", ["stop", name]); });
-  const port = execFileSync("docker", ["port", name, "5432/tcp"], { encoding: "utf8" }).trim().split(":").pop();
-  for (let attempt = 0; attempt < 60; attempt++) {
-    const ready = spawnSync("docker", ["exec", name, "pg_isready", "-q", "-h", "127.0.0.1", "-U", role, "-d", role]);
-    if (ready.status === 0) return { name, role, url: `postgresql://${role}:${password}@127.0.0.1:${port}/${role}` };
-    await delay(500);
-  }
-  throw new Error("The disposable PostgreSQL server did not start.");
+  const dir = mkdtempSync(join(tmpdir(), "nexcal-drill-compose-"));
+  const file = join(dir, "docker-compose.prod.yml").replaceAll("\\", "/");
+  const env = { ...process.env, COMPOSE_PROJECT_NAME: name, COMPOSE_FILE: "", POSTGRES_PASSWORD: password, MSYS_NO_PATHCONV: "1" };
+  const options = ["-p", name, "-f", file];
+  const compose = (...args: string[]) =>
+    execFileSync("docker", ["compose", ...options, ...args], { encoding: "utf8", env }).trim();
+  const dbService = {
+    image: postgresImage,
+    environment: { POSTGRES_USER: role, POSTGRES_DB: role, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}" },
+    ports: ["127.0.0.1::5432"],
+    tmpfs: ["/var/lib/postgresql/data"],
+    healthcheck: {
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", role, "-d", role],
+      interval: "1s", timeout: "2s", retries: 60,
+    },
+  };
+  writeFileSync(file, JSON.stringify({ services: { db: dbService } }));
+  t.after(() => {
+    try { compose("down", "--volumes"); }
+    finally { rmSync(file); rmdirSync(dir); }
+  });
+  compose("up", "-d", "--wait", "--wait-timeout", "70");
+  const port = compose("port", "db", "5432").split(":").pop();
+  return {
+    name: compose("ps", "-q", "db"), role, env, file, options,
+    url: `postgresql://${role}:${password}@127.0.0.1:${port}/${role}`,
+  };
 }
 
 function migrate(url: string, action: "deploy" | "status") {
@@ -38,16 +51,13 @@ function migrate(url: string, action: "deploy" | "status") {
 }
 
 test("a custom backup restores a paid booking, receipt protections and staff report access on another PostgreSQL server", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "nexcal-drill-"));
-  const archive = join(dir, "clinic.dump");
-  t.after(() => {
-    rmSync(archive, { force: true });
-    rmdirSync(dir);
-  });
-  const source = await freshDatabase(t, "original");
+  const root = mkdtempSync(join(tmpdir(), "nexcal-drill-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = freshDatabase(t, "original");
   migrate(source.url, "deploy");
   const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: source.url }) });
   const paidAt = new Date("2020-06-10T09:00:00Z");
+  let originalReceiptIds: string[];
   try {
     const clinic = await db.organization.create({ data: { name: "Drill", slug: "fixture" } });
     const other = await db.organization.create({ data: { name: "Other drill", slug: "other-fixture" } });
@@ -58,7 +68,7 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
       } });
     }
     const service = await db.serviceType.create({ data: { userId: "provider", name: "Drill session", duration: 30 } });
-    await db.booking.create({ data: {
+    const booking = await db.booking.create({ data: {
       id: "paid-booking", userId: "provider", serviceTypeId: service.id,
       date: paidAt, startTime: paidAt, endTime: new Date(+paidAt + 1800000),
       patientName: "Synthetic", patientPhone: "000", status: "COMPLETED",
@@ -70,30 +80,63 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
           reason: "Pembatalan simulasi", recordedById: "owner", recordedByName: "owner",
         } } },
       ] },
-    } });
+    }, select: { receipts: { orderBy: { receivedAt: "desc" }, select: { id: true } } } });
+    originalReceiptIds = booking.receipts.map(receipt => receipt.id);
   } finally {
     await db.$disconnect();
   }
 
-  execFileSync("docker", ["exec", source.name, "pg_dump", "-Fc", "-U", source.role, "-d", source.role, "-f", "/tmp/clinic.dump"]);
-  execFileSync("docker", ["cp", `${source.name}:/tmp/clinic.dump`, archive]);
-  await t.test("operator drill validates the snapshot, totals and expected counts", {
-    skip: process.platform === "win32" && Boolean(spawnSync("sh", ["-c", "exit 0"]).error),
-  }, () => {
+  const hasShell = process.platform !== "win32" || !spawnSync("sh", ["-c", "exit 0"]).error;
+  const backupRoot = join(root, "clinic backups");
+  const backupScript = resolve("scripts/backup.sh").replaceAll("\\", "/");
+  const backup = (options: string[], cwd = process.cwd()) => spawnSync("sh",
+    [backupScript, backupRoot.replaceAll("\\", "/"), ...options], { cwd, encoding: "utf8", env: source.env });
+  let dir = root;
+  if (hasShell) {
+    const first = backup(source.options);
+    assert.equal(first.status, 0, first.stderr);
+    const published = readdirSync(backupRoot);
+    const printed = first.stdout.trim();
+    assert.doesNotMatch(printed, /[\r\n]/);
+    assert.deepEqual(published, [basename(printed)]);
+    dir = join(backupRoot, published[0]);
+    execFileSync("sh", ["-c", 'test "$1" -ef "$2"', "sh", printed, dir.replaceAll("\\", "/")]);
+  } else {
+    // Keep exercising the database restore and its authorization checks on Windows without sh.
+    execFileSync("docker", ["exec", source.name, "pg_dump", "-Fc", "-U", source.role, "-d", source.role, "-f", "/tmp/clinic.dump"]);
+    execFileSync("docker", ["cp", `${source.name}:/tmp/clinic.dump`, join(dir, "clinic.dump")]);
+  }
+  const archive = join(dir, "clinic.dump");
+  await t.test("retries preserve previous backups and a stopped project leaves no partial archive", { skip: !hasShell }, () => {
+    const manifest = readFileSync(join(dir, "SHA256SUMS"), "utf8");
+    const second = backup([], dirname(source.file));
+    assert.equal(second.status, 0, second.stderr);
+    const secondName = basename(second.stdout.trim());
+    assert.notEqual(secondName, basename(dir));
+    const successful = [basename(dir), secondName].sort();
+    assert.deepEqual(readdirSync(backupRoot).sort(), successful);
+    assert.equal(readFileSync(join(dir, "SHA256SUMS"), "utf8"), manifest);
+    const failed = backup(["-p", `nexcal-drill-absent-${randomUUID()}`, "-f", source.file]);
+    assert.ok(failed.status !== null && failed.status !== 0, failed.stderr);
+    assert.equal(failed.stdout.trim(), "");
+    assert.deepEqual(readdirSync(backupRoot).sort(), successful);
+  });
+  await t.test("operator drill validates the snapshot, totals and expected counts", { skip: !hasShell }, () => {
     const manifest = join(dir, "SHA256SUMS");
     const metadata = join(dir, "backup-started-at.utc");
     const digest = (contents: Buffer | string) => createHash("sha256").update(contents).digest("hex");
     const archiveEntry = digest(readFileSync(archive)) + "  clinic.dump\n";
-    const startTime = "2020-06-12T10:15:00Z\n";
+    const startTime = readFileSync(metadata, "utf8");
+    assert.match(startTime, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n$/);
+    // sha256sum prefixes binary filenames with "*" on Git for Windows.
+    assert.equal(readFileSync(manifest, "utf8").replaceAll(" *", "  "), archiveEntry + digest(startTime) + "  backup-started-at.utc\n");
     const run = (...args: string[]) => spawnSync("sh",
       ["scripts/restore-drill.sh", dir.replaceAll("\\", "/"), ...args],
       { encoding: "utf8", env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
     try {
-      writeFileSync(metadata, startTime);
-      writeFileSync(manifest, archiveEntry + digest(startTime) + "  backup-started-at.utc\n");
       const restored = run("1", "350000");
       assert.equal(restored.status, 0, restored.stderr);
-      assert.match(restored.stdout, /2020-06-12T10:15:00Z/);
+      assert.ok(restored.stdout.includes(startTime.trim()));
       assert.match(restored.stdout, /Jumlah reservasi: 1\b/);
       assert.match(restored.stdout, /Penerimaan bruto bertanggal \(IDR\): 350000\b/);
 
@@ -113,7 +156,7 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
       rmSync(metadata, { force: true });
     }
   });
-  const target = await freshDatabase(t, "restored");
+  const target = freshDatabase(t, "restored");
   execFileSync("docker", ["cp", archive, `${target.name}:/tmp/clinic.dump`]);
   execFileSync("docker", ["exec", target.name, "pg_restore", "--exit-on-error", "--single-transaction", "--no-owner",
     "--no-privileges", "-U", target.role, "-d", target.role, "/tmp/clinic.dump"]);
@@ -149,6 +192,8 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
       if (id === "owner" || id === "provider") {
         assert.equal(report.total, 350000);
         assert.equal(report.count, 2);
+        assert.deepEqual(report.rows.map(row => row.id), originalReceiptIds);
+        assert.ok(report.rows.every(row => row.bookingId === booking.id));
         assert.deepEqual([report.refundCount, report.refundTotal, report.net], [1, 175000, 175000]);
         assert.equal(report.refundRows[0].reason, "Pembatalan simulasi");
         assert.deepEqual(report.rows.map(r => [r.source, r.amount, r.receivedAt?.getTime()]), [

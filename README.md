@@ -247,25 +247,42 @@ If an older installation still uses the credentials shipped in its example file,
 
 ### Coba dengan data contoh
 
-Untuk mencoba sebagai pasien atau staf, gunakan direktori baru pada komputer dengan Linux x86-64 atau WSL, Git, OpenSSL, dan Docker Compose 2.24.4+. Demo ini memakai volume Docker sendiri dan port 3010.
+Jalankan NexCal di komputer sendiri untuk melihat jadwal dan reservasi pasien fiktif. Gunakan Bash di Linux x86-64 atau WSL dengan integrasi Docker Desktop. Siapkan Git, OpenSSL, dan Docker Compose 2.24.4 atau lebih baru. Mulai dari direktori baru.
 
 ```bash
-git clone --branch v2.9.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo
-cd nexcal-demo
+git clone --branch v2.9.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
+cd nexcal-demo &&
 sh scripts/init-env.sh
 ```
 
-Di `.env`, isi `SEED_PASSWORD` dengan kata sandi pilihanmu, ubah `APP_PORT` menjadi `3010`, dan atur `NEXT_PUBLIC_APP_URL=http://localhost:3010`. Akun contoh dibuat saat data berikut dimuat.
+Di terminal yang sama, jalankan klinik contoh di `localhost:3010`. Nama proyek `nexcal-demo` memberi klinik ini volume PostgreSQL sendiri. Untuk percobaan terpisah, pilih nama proyek baru dan port yang tersedia.
 
 ```bash
-demo() { docker compose -p nexcal-demo -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
+demo_project=nexcal-demo
+demo_port=3010
+demo() {
+  APP_PORT="$demo_port" NEXT_PUBLIC_APP_URL="http://localhost:$demo_port" \
+    docker compose -p "$demo_project" -f docker-compose.prod.yml -f docker-compose.image.yml "$@"
+}
 demo up -d --wait
-demo exec -T app ./node_modules/.bin/prisma db seed
 ```
 
-Jika akses ke registry terbatas, unduh dan muat arsip image dari [panduan instalasi](#pasang-untuk-klinik), lalu ulangi `demo up -d --wait`. Jalankan seed sekali pada instalasi demo kosong karena pengulangan mengatur ulang jadwal praktisi contoh.
+Jika registry aplikasi tidak dapat dijangkau, unduh dan muat arsip image rilis dari [panduan instalasi](#pasang-untuk-klinik), lalu ulangi `demo up -d --wait`. Setelah aplikasi siap, muat data contoh sekali pada instalasi demo kosong. Ketik kata sandi pilihanmu saat diminta. Ketikan disembunyikan. Menjalankan seed lagi mengatur ulang jadwal praktisi contoh.
 
-Buka [halaman pasien](http://localhost:3010) untuk memilih praktisi, layanan, dan jam. Di [halaman masuk staf](http://localhost:3010/login), gunakan `admin@kliniku.com` untuk melihat seluruh klinik, atau masuk sebagai `dr.budi@kliniku.com` atau `bidan.sari@kliniku.com` untuk melihat reservasi satu praktisi. Ketiga akun memakai kata sandi demo yang kamu tentukan. Untuk menghentikan demo, jalankan `demo stop` di terminal yang sama.
+```bash
+(
+  read -rs -p 'Kata sandi akun demo: ' SEED_PASSWORD </dev/tty
+  echo
+  export SEED_PASSWORD
+  demo exec -T -e SEED_PASSWORD app ./node_modules/.bin/prisma db seed
+)
+```
+
+1. Buka [halaman masuk staf](http://localhost:3010/login). Masuk sebagai `admin@kliniku.com` dengan kata sandi yang baru kamu tentukan.
+2. Buka **Reservasi** dan cari **Ahmad Fauzi**. Pada instalasi baru, pasien contoh ini memiliki janji **Konsultasi Umum** dengan **Dr. Budi Santoso** pukul **09.00 WIB**, sehari setelah data contoh dimuat. [Buka reservasi contoh](http://localhost:3010/admin/bookings?search=Ahmad%20Fauzi)
+3. Untuk mencoba dari sisi pasien, pilih praktisi, layanan dan jam di [halaman pasien](http://localhost:3010). Jika kamu mengganti port, gunakan port pilihanmu untuk semua tautan lokal.
+
+Kamu juga bisa masuk sebagai `dr.budi@kliniku.com` atau `bidan.sari@kliniku.com` untuk melihat reservasi satu praktisi dengan kata sandi yang sama. Jalankan `demo stop` di terminal yang sama untuk menghentikan aplikasi dan menyimpan data percobaan.
 
 ### Local Development
 
