@@ -63,6 +63,32 @@ legacy "$@" < prisma/migrations/20260228160000_restore_booking_schema/migration.
 test "$("$@" exec -T db psql -XAt -U nexcal_admin -d nexcal_legacy -c \
   'SELECT count(*) FROM bookings WHERE id = '\''legacy-booking'\'' AND management_token IS NOT NULL')" = 1
 
+legacy "$@" <<'SQL'
+INSERT INTO bookings (id, user_id, service_type_id, date, start_time, end_time, patient_name,
+  patient_phone, updated_at, management_token, status, total_price, dp_amount, payment_status, payment_gateway)
+SELECT 'legacy-cash-' || n, 'legacy-provider', 'legacy-service', CURRENT_DATE, now(),
+  now() + interval '30 minutes', 'Fixture', '0000000000', now(), 'legacy-token-' || n, 'COMPLETED',
+  CASE WHEN n = 4 THEN 0 ELSE 100000 END, 50000,
+  CASE WHEN n = 3 THEN 'UNPAID'::"PaymentStatus" ELSE 'PAID'::"PaymentStatus" END,
+  CASE WHEN n = 1 THEN 'MIDTRANS' ELSE NULL END
+FROM generate_series(1,4) n;
+SQL
+for migration in prisma/migrations/20261202*/migration.sql; do
+  legacy "$@" < "$migration"
+done
+legacy "$@" <<'SQL'
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM bookings WHERE id IN ('legacy-cash-1','legacy-cash-2')
+        AND payment_status = 'REVIEW' AND legacy_payment_review) <> 2
+     OR (SELECT count(*) FROM bookings WHERE id = 'legacy-cash-3' AND payment_status = 'UNPAID') <> 1
+     OR (SELECT count(*) FROM bookings WHERE id = 'legacy-cash-4' AND payment_status = 'PAID') <> 1
+     OR EXISTS (SELECT 1 FROM payment_receipts) THEN
+    RAISE EXCEPTION 'Unexpected balance or receipt after upgrading historical payments';
+  END IF;
+END $$;
+SQL
+
 "$@" exec -T app ./node_modules/.bin/prisma db seed
 curl -fsS --max-time 5 "http://127.0.0.1:$port/" > "$test_dir/page.html"
 grep -q 'Dr. Budi Santoso' "$test_dir/page.html"

@@ -201,12 +201,10 @@ export function notifyBookingReceived(info: BookingInfo): void {
   })();
 }
 
-export function notifyBookingConfirmed(info: BookingInfo): void {
+export async function notifyBookingConfirmed(info: BookingInfo): Promise<void> {
   const message = buildBookingConfirmedMessage(info);
-  (async () => {
-    const config = await getConfig(info.organizationId);
-    sendWhatsApp(info.patientPhone, message, config).catch(() => {});
-  })();
+  const config = await getConfig(info.organizationId);
+  await sendWhatsApp(info.patientPhone, message, config);
 }
 
 export function notifyBookingCancelled(info: BookingInfo, reason?: string | null): void {

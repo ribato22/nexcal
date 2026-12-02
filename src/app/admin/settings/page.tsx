@@ -1,3 +1,4 @@
+import "@/components/admin/operations.css";
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { getGCalStatus } from "@/actions/gcal";
@@ -25,78 +26,45 @@ export default async function SettingsPage({
   ]);
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
-          Pengaturan
-        </h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          Kelola integrasi dan konfigurasi akun Anda
-        </p>
-      </div>
-
-      {/* Flash messages from OAuth flow */}
-      {params.gcal === "connected" && (
-        <div className="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800 dark:border-green-800 dark:bg-green-950/30 dark:text-green-300">
-          ✅ Google Calendar berhasil terhubung!
-        </div>
-      )}
-      {params.gcal === "denied" && (
-        <div className="rounded-xl border border-yellow-200 bg-yellow-50 px-4 py-3 text-sm text-yellow-800 dark:border-yellow-800 dark:bg-yellow-950/30 dark:text-yellow-300">
-          ⚠️ Anda membatalkan proses koneksi Google Calendar.
-        </div>
-      )}
-      {params.gcal === "error" && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-800 dark:bg-red-950/30 dark:text-red-300">
-          ❌ Terjadi kesalahan saat menghubungkan Google Calendar.
-        </div>
-      )}
-
-      {/* ========================================================== */}
-      {/* Section 1: Kalender Pribadi (ALL ROLES — Owner & Staff) */}
-      {/* ========================================================== */}
-      <div>
-        <h2 className="mb-4 text-lg font-semibold text-slate-900 dark:text-white">
-          📅 Kalender Pribadi
-        </h2>
-        <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
-          Hubungkan akun Google Calendar Anda agar jadwal booking otomatis muncul di kalender pribadi.
-        </p>
-        <div className="grid gap-4 sm:grid-cols-2">
+    <div className="nc-page ops-page">
+      <header className="ops-header"><div><h1 className="nc-title">Pengaturan</h1>
+        <p>{isOwner ? "Hubungkan kalender pribadi dan kelola integrasi organisasi." : "Kelola sambungan kalender pribadi Anda."}</p></div></header>
+      {params.gcal === "connected" && <p role="status" className="ops-notice">Google Calendar berhasil terhubung.</p>}
+      {params.gcal === "disconnected" && <p role="status" className="ops-notice">Sambungan Google Calendar telah diputus.</p>}
+      {params.gcal === "denied" && <p role="status" className="ops-notice">Koneksi Google Calendar dibatalkan.</p>}
+      {params.gcal === "error" && <p role="alert" className="ops-notice danger">Google Calendar belum terhubung. Coba hubungkan kembali.</p>}
+      <section className="ops-settings-group" aria-labelledby="personal-heading">
+        <div className="ops-section-title"><h2 id="personal-heading">Kalender pribadi</h2>
+          <p>Pengaturan ini berlaku untuk akun Anda.</p></div>
+        <div className="ops-settings-cards">
           <GCalCard connected={gcalStatus.connected} configured={gcalStatus.configured} />
           <CalendarFeedForm connected={Boolean(user?.calendarFeedUrl)} />
         </div>
-      </div>
-
-      {/* ========================================================== */}
-      {/* Section 2: Integrasi Organisasi (OWNER ONLY) */}
-      {/* ========================================================== */}
+      </section>
       {isOwner && orgSettings && (
-        <div>
-          <h2 className="mb-4 text-lg font-semibold text-slate-900 dark:text-white">
-            ⚙️ Integrasi Organisasi
-          </h2>
-          <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
-            Atur kunci API untuk seluruh organisasi. Kredensial ini digunakan oleh semua staf untuk menghubungkan kalender dan notifikasi WhatsApp.
-          </p>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <MultiwaSettingsForm data={{
-              multiwaUrl: orgSettings.multiwaUrl,
-              multiwaApiKey: orgSettings.multiwaApiKey,
-              multiwaSessionId: orgSettings.multiwaSessionId,
-            }} />
-            <GcalSettingsForm data={{
-              gcalClientId: orgSettings.gcalClientId,
-              gcalClientSecret: orgSettings.gcalClientSecret,
-            }} />
+        <section className="ops-settings-group" aria-labelledby="org-heading">
+          <div className="ops-section-title"><h2 id="org-heading">Integrasi organisasi</h2>
+            <p>Kredensial pembayaran, pesan, dan kalender digunakan bersama oleh tim.</p></div>
+          <div className="ops-settings-cards">
             <MidtransSettingsForm data={{
               midtransServerKey: orgSettings.midtransServerKey,
               midtransClientKey: orgSettings.midtransClientKey,
               midtransIsProd: orgSettings.midtransIsProd,
+              hasMidtransSignatureSecretKey: orgSettings.hasMidtransSignatureSecretKey,
             }} />
+            <div className="ops-settings-stack">
+              <MultiwaSettingsForm data={{
+                multiwaUrl: orgSettings.multiwaUrl,
+                multiwaApiKey: orgSettings.multiwaApiKey,
+                multiwaSessionId: orgSettings.multiwaSessionId,
+              }} />
+              <GcalSettingsForm data={{
+                gcalClientId: orgSettings.gcalClientId,
+                gcalClientSecret: orgSettings.gcalClientSecret,
+              }} />
+            </div>
           </div>
-        </div>
+        </section>
       )}
     </div>
   );

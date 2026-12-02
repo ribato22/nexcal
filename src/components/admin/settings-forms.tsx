@@ -1,7 +1,8 @@
 "use client";
 
-import { useActionState } from "react";
+import { startTransition, useActionState, useState } from "react";
 import { saveCalendarFeed, saveMultiwaSettings, saveGcalSettings, saveMidtransSettings } from "@/actions/settings";
+import { midtransKeyError, midtransSignatureInputError, signatureModeError } from "@/lib/payment/midtrans-key";
 
 // ============================================================
 // Feedback Banner
@@ -10,15 +11,15 @@ import { saveCalendarFeed, saveMultiwaSettings, saveGcalSettings, saveMidtransSe
 function Feedback({ state }: { state: { error: string | null; success: boolean } }) {
   if (state.success) {
     return (
-      <div className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-800 dark:bg-green-950/30 dark:text-green-400">
-        ✅ Pengaturan berhasil disimpan!
+      <div role="status" className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-800 dark:bg-green-950/30 dark:text-green-400">
+        Pengaturan berhasil disimpan!
       </div>
     );
   }
   if (state.error) {
     return (
-      <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-400">
-        ❌ {state.error}
+      <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-400">
+        {state.error}
       </div>
     );
   }
@@ -29,7 +30,7 @@ export function CalendarFeedForm({ connected }: { connected: boolean }) {
   const [state, formAction, isPending] = useActionState(saveCalendarFeed, { error: null, success: false });
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+    <section className="ops-sheet ops-padded">
       <h3 className="font-semibold text-slate-900 dark:text-white">Kalender Eksternal (ICS)</h3>
       <p id="calendar-feed-help" className="mb-4 text-sm text-slate-600 dark:text-slate-300">
         {connected ? "Kalender terhubung. " : ""}
@@ -45,7 +46,7 @@ export function CalendarFeedForm({ connected }: { connected: boolean }) {
           placeholder="https://… atau webcal://…"
           className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
         />
-        <button type="submit" disabled={isPending} className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
+        <button type="submit" disabled={isPending} className="ops-primary">
           {isPending ? "Memproses…" : "Simpan Kalender"}
         </button>
         {connected && (
@@ -76,7 +77,7 @@ export function MultiwaSettingsForm({ data }: { data: MultiwaData }) {
   });
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+    <div className="ops-sheet ops-padded">
       <div className="mb-4 flex items-center gap-3">
         <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-green-100 dark:bg-green-950/50">
           <svg className="h-5 w-5 text-green-600 dark:text-green-400" viewBox="0 0 24 24" fill="currentColor">
@@ -93,30 +94,30 @@ export function MultiwaSettingsForm({ data }: { data: MultiwaData }) {
 
       <form action={formAction} className="space-y-3">
         <div>
-          <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">API URL</label>
-          <input name="multiwaUrl" type="url" defaultValue={data.multiwaUrl || ""}
+          <label htmlFor="multiwaUrl" className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">API URL</label>
+          <input id="multiwaUrl" name="multiwaUrl" type="url" defaultValue={data.multiwaUrl || ""}
             placeholder="https://wa.example.com"
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
           />
         </div>
         <div>
-          <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">API Key</label>
-          <input name="multiwaApiKey" type="password" defaultValue={data.multiwaApiKey || ""}
+          <label htmlFor="multiwaApiKey" className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">API Key</label>
+          <input id="multiwaApiKey" name="multiwaApiKey" type="password" defaultValue={data.multiwaApiKey || ""}
             placeholder="Your API Key"
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
           />
         </div>
         <div>
-          <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Session ID</label>
-          <input name="multiwaSessionId" type="text" defaultValue={data.multiwaSessionId || ""}
+          <label htmlFor="multiwaSessionId" className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Session ID</label>
+          <input id="multiwaSessionId" name="multiwaSessionId" type="text" defaultValue={data.multiwaSessionId || ""}
             placeholder="default"
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
           />
         </div>
         <button type="submit" disabled={isPending}
-          className="w-full rounded-xl bg-green-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-green-700 disabled:opacity-60"
+          className="ops-primary w-full"
         >
-          {isPending ? "Menyimpan..." : "💾 Simpan Pengaturan WhatsApp"}
+          {isPending ? "Menyimpan..." : "Simpan Pengaturan WhatsApp"}
         </button>
       </form>
     </div>
@@ -139,7 +140,7 @@ export function GcalSettingsForm({ data }: { data: GcalData }) {
   });
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+    <div className="ops-sheet ops-padded">
       <div className="mb-4 flex items-center gap-3">
         <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-100 dark:bg-blue-950/50">
           <svg className="h-5 w-5 text-blue-600 dark:text-blue-400" viewBox="0 0 24 24" fill="currentColor">
@@ -156,23 +157,23 @@ export function GcalSettingsForm({ data }: { data: GcalData }) {
 
       <form action={formAction} className="space-y-3">
         <div>
-          <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Client ID</label>
-          <input name="gcalClientId" type="text" defaultValue={data.gcalClientId || ""}
+          <label htmlFor="gcalClientId" className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Client ID</label>
+          <input id="gcalClientId" name="gcalClientId" type="text" defaultValue={data.gcalClientId || ""}
             placeholder="xxxx.apps.googleusercontent.com"
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
           />
         </div>
         <div>
-          <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Client Secret</label>
-          <input name="gcalClientSecret" type="password" defaultValue={data.gcalClientSecret || ""}
+          <label htmlFor="gcalClientSecret" className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Client Secret</label>
+          <input id="gcalClientSecret" name="gcalClientSecret" type="password" defaultValue={data.gcalClientSecret || ""}
             placeholder="GOCSPX-xxxx"
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
           />
         </div>
         <button type="submit" disabled={isPending}
-          className="w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+          className="ops-primary w-full"
         >
-          {isPending ? "Menyimpan..." : "💾 Simpan Pengaturan Google Calendar"}
+          {isPending ? "Menyimpan..." : "Simpan Pengaturan Google Calendar"}
         </button>
       </form>
     </div>
@@ -187,16 +188,34 @@ interface MidtransData {
   midtransServerKey: string | null;
   midtransClientKey: string | null;
   midtransIsProd: boolean;
+  hasMidtransSignatureSecretKey: boolean;
 }
 
 export function MidtransSettingsForm({ data }: { data: MidtransData }) {
-  const [state, formAction, isPending] = useActionState(saveMidtransSettings, {
-    error: null,
-    success: false,
-  });
+  const [serverKey, setServerKey] = useState(data.midtransServerKey ?? "");
+  const [clientKey, setClientKey] = useState(data.midtransClientKey ?? "");
+  const [isProduction, setIsProduction] = useState(data.midtransIsProd);
+  const [signatureKey, setSignatureKey] = useState("");
+  const [removeSignatureKey, setRemoveSignatureKey] = useState(false);
+  const [state, formAction, isPending] = useActionState(async (previous: Parameters<typeof saveMidtransSettings>[0], formData: FormData) => {
+    const result = await saveMidtransSettings(previous, formData);
+    if (result.success) {
+      setSignatureKey("");
+      setRemoveSignatureKey(false);
+    }
+    return result;
+  }, { error: null, success: false });
+  const serverError = midtransKeyError(serverKey, "server", isProduction);
+  const clientError = midtransKeyError(clientKey, "client", isProduction);
+  const retainingAcrossModes = data.hasMidtransSignatureSecretKey && isProduction !== data.midtransIsProd
+    && !signatureKey.trim() && !removeSignatureKey;
+  const signatureError = retainingAcrossModes ? signatureModeError : midtransSignatureInputError(signatureKey, removeSignatureKey);
+  const matchesSaved = serverKey.trim() === (data.midtransServerKey ?? "")
+    && clientKey.trim() === (data.midtransClientKey ?? "")
+    && isProduction === data.midtransIsProd && !signatureKey && !removeSignatureKey;
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+    <div className="ops-sheet ops-padded">
       <div className="mb-4 flex items-center gap-3">
         <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-100 dark:bg-amber-950/50">
           <svg className="h-5 w-5 text-amber-600 dark:text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
@@ -204,46 +223,82 @@ export function MidtransSettingsForm({ data }: { data: MidtransData }) {
           </svg>
         </div>
         <div>
-          <h3 className="font-semibold text-slate-900 dark:text-white">Payment Gateway (Midtrans)</h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">Konfigurasi pembayaran online via Midtrans Snap</p>
+          <h3 className="font-semibold text-slate-900 dark:text-white">Midtrans</h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Pembayaran dan verifikasi webhook</p>
         </div>
       </div>
 
-      <Feedback state={state} />
+      <div aria-live="polite">{(!state.success || matchesSaved) && <Feedback state={state} />}</div>
 
-      <form action={formAction} className="space-y-3">
+      <form method="post" className="space-y-3" onSubmit={event => {
+        event.preventDefault();
+        const submission = new FormData(event.currentTarget);
+        // Dispatch explicitly so React does not reset these fields when the server returns a validation error.
+        startTransition(() => formAction(submission));
+      }}>
         <div>
-          <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Server Key</label>
-          <input name="midtransServerKey" type="password" defaultValue={data.midtransServerKey || ""}
-            placeholder="SB-Mid-server-xxxx atau Mid-server-xxxx"
+          <label htmlFor="midtrans-server-key" className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Server Key</label>
+          <input id="midtrans-server-key" name="midtransServerKey" type="password" value={serverKey}
+            onChange={event => setServerKey(event.target.value)} autoComplete="off" spellCheck={false}
+            aria-invalid={!!serverError} aria-describedby={serverError ? "midtrans-server-error" : undefined}
+            placeholder={isProduction ? "Mid-server-…" : "SB-Mid-server-…"}
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
           />
+          {serverError && <p id="midtrans-server-error" aria-live="polite" className="mt-1 text-sm text-red-700 dark:text-red-400">{serverError}</p>}
         </div>
         <div>
-          <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Client Key</label>
-          <input name="midtransClientKey" type="password" defaultValue={data.midtransClientKey || ""}
-            placeholder="SB-Mid-client-xxxx atau Mid-client-xxxx"
+          <label htmlFor="midtrans-client-key" className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Client Key (opsional)</label>
+          <input id="midtrans-client-key" name="midtransClientKey" type="password" value={clientKey}
+            onChange={event => setClientKey(event.target.value)} autoComplete="off" spellCheck={false}
+            aria-invalid={!!clientError} aria-describedby={clientError ? "midtrans-client-error midtrans-client-help" : "midtrans-client-help"}
+            placeholder={isProduction ? "Mid-client-…" : "SB-Mid-client-…"}
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
           />
+          {clientError && <p id="midtrans-client-error" aria-live="polite" className="mt-1 text-sm text-red-700 dark:text-red-400">{clientError}</p>}
+          <p id="midtrans-client-help" className="mt-1 text-xs text-slate-600 dark:text-slate-300">Boleh dikosongkan jika pelanggan membayar di halaman Midtrans.</p>
+        </div>
+        <div>
+          <label htmlFor="midtrans-signature-key" className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Signature Secret Key</label>
+          <input id="midtrans-signature-key" name="midtransSignatureSecretKey" type="password" value={signatureKey}
+            onChange={event => setSignatureKey(event.target.value)} disabled={removeSignatureKey || isPending}
+            autoComplete="new-password" spellCheck={false} aria-invalid={!!signatureError}
+            aria-describedby={signatureError ? "midtrans-signature-help midtrans-signature-error" : "midtrans-signature-help"}
+            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+          />
+          <p id="midtrans-signature-help" className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+            {data.hasMidtransSignatureSecretKey
+              ? "Kunci webhook sudah tersimpan. Biarkan kosong untuk mempertahankannya."
+              : "Salin kunci webhook dari Access Keys Midtrans. Jika kosong, NexCal memakai Server Key untuk integrasi lama."}
+          </p>
+          {data.hasMidtransSignatureSecretKey && (
+            <label className="mt-2 flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300">
+              <input type="checkbox" name="removeMidtransSignatureSecretKey" value="true"
+                checked={removeSignatureKey} disabled={isPending}
+                onChange={event => { setRemoveSignatureKey(event.target.checked); setSignatureKey(""); }}
+              />
+              Hapus Signature Secret Key tersimpan
+            </label>
+          )}
+          {signatureError && <p id="midtrans-signature-error" aria-live="polite" className="mt-1 text-sm text-red-700 dark:text-red-400">{signatureError}</p>}
         </div>
         <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-slate-800">
           <div>
             <p className="text-sm font-medium text-slate-700 dark:text-slate-300">Mode Produksi</p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {data.midtransIsProd ? "🟢 Aktif — Transaksi uang sungguhan" : "🟡 Sandbox — Mode pengujian"}
+              {isProduction ? "Produksi — Transaksi uang sungguhan" : "Sandbox — Mode pengujian"}
             </p>
           </div>
           <label className="relative inline-flex cursor-pointer items-center">
-            <input type="checkbox" name="midtransIsProd" value="true" defaultChecked={data.midtransIsProd}
-              className="peer sr-only"
+            <input type="checkbox" name="midtransIsProd" value="true" checked={isProduction}
+              onChange={event => setIsProduction(event.target.checked)} aria-label="Mode Produksi" className="peer sr-only"
             />
-            <div className="peer h-6 w-11 rounded-full bg-slate-300 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:bg-amber-500 peer-checked:after:translate-x-full dark:bg-slate-600 dark:peer-checked:bg-amber-500" />
+            <div className="peer h-6 w-11 rounded-full bg-slate-300 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:bg-amber-500 peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 dark:bg-slate-600 dark:peer-checked:bg-amber-500" />
           </label>
         </div>
-        <button type="submit" disabled={isPending}
-          className="w-full rounded-xl bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+        <button type="submit" disabled={isPending || !!serverError || !!clientError || !!signatureError}
+          className="ops-primary w-full"
         >
-          {isPending ? "Menyimpan..." : "💾 Simpan Pengaturan Midtrans"}
+          {isPending ? "Menyimpan..." : "Simpan Pengaturan Midtrans"}
         </button>
       </form>
     </div>

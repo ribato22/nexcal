@@ -30,9 +30,10 @@ model Organization {
   gcalClientSecret String?  @map("gcal_client_secret")
 
   // Integration: Midtrans Payment Gateway
-  midtransServerKey  String?  @map("midtrans_server_key")
-  midtransClientKey  String?  @map("midtrans_client_key")
-  midtransIsProd     Boolean  @default(false) @map("midtrans_is_prod")
+  midtransServerKey          String? @map("midtrans_server_key")
+  midtransClientKey          String? @map("midtrans_client_key")
+  midtransSignatureSecretKey String? @map("midtrans_signature_secret_key")
+  midtransIsProd             Boolean @default(false) @map("midtrans_is_prod")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -169,8 +170,10 @@ model Booking {
   totalPrice      Int           @default(0) @map("total_price")       // Jumlah yang harus dibayar (Rupiah)
   dpAmount        Int           @default(0) @map("dp_amount")         // Jumlah DP (Rupiah)
   paymentGateway  String?       @map("payment_gateway")              // 'MIDTRANS', 'XENDIT', dll
-  paymentRefId    String?       @map("payment_ref_id")               // Token/Order ID dari gateway
+  paymentRefId    String?       @map("payment_ref_id")               // Token checkout Snap, berbeda dari order_id
   paymentUrl      String?       @map("payment_url")                  // Redirect URL pembayaran
+  legacyPaymentReview Boolean   @default(false) @map("legacy_payment_review")
+  receipts        PaymentReceipt[]
 
   // Metadata
   cancelReason    String?       @map("cancel_reason")
@@ -188,6 +191,7 @@ model Booking {
 
   // The SQL migration excludes overlapping PENDING and CONFIRMED bookings per provider.
   @@index([userId, date, status])
+  @@index([userId, startTime])
   @@map("bookings")
 }
 
@@ -204,4 +208,19 @@ enum PaymentStatus {
   PAID
   REFUNDED
   FAILED
+  PARTIAL
+  REVIEW
+}
+
+model PaymentReceipt {
+  id         String    @id @default(cuid())
+  bookingId  String    @map("booking_id")
+  booking    Booking   @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  amount     Int
+  source     String
+  receivedAt DateTime? @map("received_at")
+
+  @@unique([bookingId, source])
+  @@index([receivedAt])
+  @@map("payment_receipts")
 }

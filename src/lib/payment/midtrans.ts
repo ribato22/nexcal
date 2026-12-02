@@ -2,10 +2,8 @@
  * NexCal — Midtrans Payment Plugin
  *
  * Implementasi PaymentProvider untuk Midtrans Snap API.
- * Konfigurasi diambil SECARA DINAMIS dari tabel Organization di database,
- * BUKAN dari environment variables — sesuai prinsip SaaS B2B.
- *
- * Fallback: jika config DB kosong, cek env vars sebagai backup.
+ * Gunakan konfigurasi organisasi, atau konfigurasi environment jika
+ * organisasi belum menyimpan Server Key.
  *
  * Referensi: https://docs.midtrans.com/reference/create-transaction-token
  */
@@ -15,57 +13,83 @@ import type {
   CreateTransactionInput,
   CreateTransactionResult,
 } from "./core";
-import { prisma } from "@/lib/prisma";
+import { getMidtransConfig } from "./midtrans-config";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
 
-// ============================================================
-// Config — DB-first, env fallback
-// ============================================================
+const rupiah = /^\d{1,16}(?:\.0{1,2})?$/;
+const signedNotification = z.object({
+  order_id: z.string().max(50).regex(/^NEXCAL-[A-Za-z0-9_-]+$/),
+  status_code: z.string().regex(/^\d{3}$/),
+  gross_amount: z.string().regex(rupiah),
+  signature_key: z.string().regex(/^[0-9a-fA-F]{128}$/),
+  payment_type: z.string().optional(),
+  transaction_id: z.string().optional(),
+}).refine(data => data.payment_type !== "dana" || /^[A-Za-z0-9_-]{1,128}$/.test(data.transaction_id ?? ""));
+type MidtransNotification = z.infer<typeof signedNotification>;
 
-interface MidtransConfig {
-  serverKey: string;
-  clientKey: string | null;
-  isProduction: boolean;
-  baseUrl: string;
+export function parseMidtransNotification(input: unknown): MidtransNotification | null {
+  const result = signedNotification.safeParse(input);
+  return result.success ? result.data : null;
 }
 
-async function getMidtransConfig(organizationId?: string | null): Promise<MidtransConfig | null> {
-  // 1. Try DB config first
-  if (organizationId) {
-    const org = await prisma.organization.findUnique({
-      where: { id: organizationId },
-      select: {
-        midtransServerKey: true,
-        midtransClientKey: true,
-        midtransIsProd: true,
-      },
-    });
+type VerifiedNotification =
+  | { status: "PAID"; amount: number; receivedAt: Date | null }
+  | { status: "PENDING" | "FAILED" | "DENIED_OR_CANCELLED" | "REVIEW" | "IGNORED" | "REJECTED" | "UNAVAILABLE" };
 
-    if (org?.midtransServerKey) {
-      const isProduction = org.midtransIsProd;
-      return {
-        serverKey: org.midtransServerKey,
-        clientKey: org.midtransClientKey,
-        isProduction,
-        baseUrl: isProduction
-          ? "https://app.midtrans.com"
-          : "https://app.sandbox.midtrans.com",
-      };
+function orderIdForBooking(bookingId: string) {
+  return `NEXCAL-${bookingId}`;
+}
+
+// Midtrans reports capture and settlement timestamps in WIB (UTC+7).
+function receiptTime(timestamp: unknown): Date | null {
+  if (typeof timestamp !== "string" || !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(timestamp)) return null;
+  const wallTime = timestamp.replace(" ", "T");
+  const date = new Date(wallTime + "Z");
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 19) !== wallTime) return null;
+  return new Date(wallTime + "+07:00");
+}
+
+function readVerifiedStatus(data: Record<string, unknown>, amount: number): VerifiedNotification {
+  if (typeof data.transaction_status !== "string" || typeof data.status_code !== "string" ||
+      !/^2\d\d$/.test(data.status_code)) return { status: "UNAVAILABLE" };
+  const status = data.transaction_status.toLowerCase();
+  switch (status) {
+    case "settlement":
+    case "capture": {
+      const isCapture = status === "capture";
+      if (data.fraud_status === "challenge") return { status: "PENDING" };
+      if (data.fraud_status === undefined) {
+        if (isCapture || typeof data.payment_type !== "string" || data.payment_type === "credit_card") {
+          return { status: "UNAVAILABLE" };
+        }
+      } else if (data.fraud_status !== "accept") {
+        return { status: "IGNORED" };
+      }
+      if (data.status_code !== "200") return { status: "UNAVAILABLE" };
+      const timestamp = isCapture ? data.capture_time : data.settlement_time;
+      if (timestamp === undefined) return { status: "PAID", amount, receivedAt: null };
+      const receivedAt = receiptTime(timestamp);
+      return receivedAt ? { status: "PAID", amount, receivedAt } : { status: "UNAVAILABLE" };
     }
+    case "authorize":
+    case "pending":
+      return { status: "PENDING" };
+    case "deny":
+    case "cancel":
+      return { status: "DENIED_OR_CANCELLED" };
+    case "expire":
+    case "failure":
+      return { status: "FAILED" };
+    case "refund":
+    case "partial_refund":
+    case "chargeback":
+    case "partial_chargeback":
+    case "reversal":
+      return { status: "REVIEW" };
+    default:
+      return { status: "IGNORED" };
   }
-
-  // 2. Fallback to env vars
-  const serverKey = process.env.MIDTRANS_SERVER_KEY;
-  if (!serverKey) return null; // No config anywhere → payment not available
-
-  const isProduction = process.env.MIDTRANS_IS_PRODUCTION === "true";
-  return {
-    serverKey,
-    clientKey: process.env.MIDTRANS_CLIENT_KEY || null,
-    isProduction,
-    baseUrl: isProduction
-      ? "https://app.midtrans.com"
-      : "https://app.sandbox.midtrans.com",
-  };
 }
 
 // ============================================================
@@ -93,16 +117,16 @@ export class MidtransProvider implements PaymentProvider {
     try {
       const config = await getMidtransConfig(this.organizationId);
       if (!config) {
-        console.warn("[Midtrans] Tidak ada konfigurasi Midtrans — payment dilewati.");
+        console.warn("[Midtrans] Konfigurasi pembayaran belum tersedia atau tidak valid.");
         return {
           success: false,
-          error: "Payment gateway belum dikonfigurasi. Atur di Pengaturan → Payment Gateway.",
+          error: "Periksa kunci dan mode Midtrans di Pengaturan → Payment Gateway.",
         };
       }
 
       const payload = {
         transaction_details: {
-          order_id: `NEXCAL-${input.bookingId}`,
+          order_id: orderIdForBooking(input.bookingId),
           gross_amount: input.amount,
         },
         item_details: [
@@ -118,7 +142,7 @@ export class MidtransProvider implements PaymentProvider {
           phone: input.customerPhone,
         },
         callbacks: {
-          finish: `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/booking/payment-status?order_id=NEXCAL-${input.bookingId}`,
+          finish: `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/booking/payment-status`,
         },
       };
 
@@ -127,6 +151,8 @@ export class MidtransProvider implements PaymentProvider {
 
       const response = await fetch(`${config.baseUrl}/snap/v1/transactions`, {
         method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
@@ -136,11 +162,10 @@ export class MidtransProvider implements PaymentProvider {
       });
 
       if (!response.ok) {
-        const errorBody = await response.text();
-        console.error("[Midtrans] Snap API error:", response.status, errorBody);
+        console.error("[Midtrans] Snap API error:", response.status);
         return {
           success: false,
-          error: `Midtrans error: ${response.status} — ${errorBody}`,
+          error: "Midtrans belum dapat membuat tautan pembayaran.",
         };
       }
 
@@ -154,69 +179,67 @@ export class MidtransProvider implements PaymentProvider {
         paymentRefId: data.token,
         paymentUrl: data.redirect_url,
       };
-    } catch (err) {
-      console.error("[Midtrans] createTransaction failed:", err);
+    } catch {
+      console.error("[Midtrans] Snap checkout unavailable.");
       return {
         success: false,
-        error: err instanceof Error ? err.message : "Unknown Midtrans error",
+        error: "Midtrans belum dapat membuat tautan pembayaran.",
       };
     }
   }
 
-  /**
-   * Verifikasi status transaksi via Midtrans Status API.
-   *
-   * Endpoint: GET /v2/{order_id}/status
-   */
-  async verifyTransaction(paymentRefId: string): Promise<{
-    status: "PAID" | "PENDING" | "FAILED" | "EXPIRED";
-    raw?: Record<string, unknown>;
-  }> {
+  async verifyNotification(
+    notification: MidtransNotification,
+    bookingId: string,
+    expectedAmount: number,
+  ): Promise<VerifiedNotification> {
+    const orderId = orderIdForBooking(bookingId);
+    // Snap DANA requires its provider transaction ID. Other methods use the current status of the order.
+    const isDana = notification.payment_type === "dana";
+    const lookupId = isDana ? notification.transaction_id : orderId;
+    if (!lookupId || notification.order_id !== orderId || !Number.isSafeInteger(expectedAmount) ||
+        expectedAmount <= 0 || Number(notification.gross_amount) !== expectedAmount) {
+      return { status: "REJECTED" };
+    }
+
     try {
       const config = await getMidtransConfig(this.organizationId);
-      if (!config) return { status: "FAILED" };
+      if (!config) return { status: "UNAVAILABLE" };
+
+      const signature = createHash("sha512")
+        .update(orderId + notification.status_code + notification.gross_amount + config.signatureSecretKey)
+        .digest();
+      const supplied = Buffer.from(notification.signature_key, "hex");
+      if (supplied.length !== signature.length || !timingSafeEqual(signature, supplied)) {
+        return { status: "REJECTED" };
+      }
 
       const authString = Buffer.from(`${config.serverKey}:`).toString("base64");
-
-      // Midtrans Status API uses the base API URL, not Snap
       const apiBase = config.isProduction
         ? "https://api.midtrans.com"
         : "https://api.sandbox.midtrans.com";
 
-      const response = await fetch(
-        `${apiBase}/v2/${paymentRefId}/status`,
-        {
-          headers: {
-            Accept: "application/json",
-            Authorization: `Basic ${authString}`,
-          },
-        }
-      );
+      const response = await fetch(`${apiBase}/v2/${encodeURIComponent(lookupId)}/status`, {
+        headers: {
+          Accept: "application/json", Authorization: `Basic ${authString}`,
+          ...(isDana && { "transaction-source": "SNAP_API" }),
+        },
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) return { status: "UNAVAILABLE" };
 
-      if (!response.ok) {
-        return { status: "FAILED" };
+      const data = await response.json();
+      if (!data || data.order_id !== orderId || data.currency !== "IDR" ||
+          isDana !== (data.payment_type === "dana") || (isDana && data.transaction_id !== lookupId) ||
+          typeof data.gross_amount !== "string" || !rupiah.test(data.gross_amount) ||
+          Number(data.gross_amount) !== expectedAmount) {
+        return { status: "UNAVAILABLE" };
       }
-
-      const data = (await response.json()) as Record<string, unknown>;
-      const txStatus = data.transaction_status as string;
-
-      // Map Midtrans statuses → our enum
-      switch (txStatus) {
-        case "capture":
-        case "settlement":
-          return { status: "PAID", raw: data };
-        case "pending":
-          return { status: "PENDING", raw: data };
-        case "expire":
-          return { status: "EXPIRED", raw: data };
-        case "deny":
-        case "cancel":
-        default:
-          return { status: "FAILED", raw: data };
-      }
-    } catch (err) {
-      console.error("[Midtrans] verifyTransaction failed:", err);
-      return { status: "FAILED" };
+      return readVerifiedStatus(data, expectedAmount);
+    } catch {
+      return { status: "UNAVAILABLE" };
     }
   }
 }

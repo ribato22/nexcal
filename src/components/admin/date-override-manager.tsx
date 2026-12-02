@@ -3,6 +3,7 @@
 import { useActionState } from "react";
 import { createDateOverrideAction, deleteDateOverrideAction } from "@/actions/date-override";
 import { format } from "date-fns";
+import { fromDatabaseDate } from "@/lib/booking-date";
 import { id as idLocale } from "date-fns/locale";
 
 interface Override {
@@ -27,7 +28,7 @@ export function DateOverrideManager({
   return (
     <div>
       {/* Form Tambah Override */}
-      <form action={formAction} className="space-y-4">
+      <form action={formAction} className="ops-exceptions space-y-4">
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label htmlFor="date" className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">
@@ -62,14 +63,14 @@ export function DateOverrideManager({
           </label>
           <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300">
             <input type="radio" name="isBlocked" value="false" className="text-blue-600" />
-            Jam Khusus
+            Jam khusus
           </label>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="ops-exception-times grid gap-3 grid-cols-2">
           <div>
             <label htmlFor="startTime" className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">
-              Jam Mulai (jika jam khusus)
+              Jam mulai
             </label>
             <input
               id="startTime"
@@ -80,7 +81,7 @@ export function DateOverrideManager({
           </div>
           <div>
             <label htmlFor="endTime" className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">
-              Jam Selesai (jika jam khusus)
+              Jam selesai
             </label>
             <input
               id="endTime"
@@ -92,10 +93,10 @@ export function DateOverrideManager({
         </div>
 
         {state.error && (
-          <p className="text-sm text-red-600 dark:text-red-400">❌ {state.error}</p>
+          <p className="text-sm text-red-600 dark:text-red-400">{state.error}</p>
         )}
         {state.success && (
-          <p className="text-sm text-green-600 dark:text-green-400">✅ Override berhasil disimpan!</p>
+          <p className="text-sm text-green-600 dark:text-green-400">Pengecualian tanggal tersimpan.</p>
         )}
 
         <button
@@ -103,7 +104,7 @@ export function DateOverrideManager({
           disabled={isPending}
           className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-all hover:bg-slate-800 active:scale-[0.98] disabled:opacity-60 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100"
         >
-          {isPending ? "Menyimpan..." : "+ Tambah Override"}
+          {isPending ? "Menyimpan..." : "Simpan pengecualian"}
         </button>
       </form>
 
@@ -111,7 +112,7 @@ export function DateOverrideManager({
       {overrides.length > 0 && (
         <div className="mt-6 space-y-2">
           <h4 className="text-sm font-medium text-slate-700 dark:text-slate-300">
-            Override Terdaftar
+            Tanggal yang diatur
           </h4>
           {overrides.map((o) => (
             <div
@@ -119,18 +120,10 @@ export function DateOverrideManager({
               className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900"
             >
               <div className="flex items-center gap-3">
-                <span
-                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg text-xs font-bold ${
-                    o.isBlocked
-                      ? "bg-red-100 text-red-600 dark:bg-red-950/30 dark:text-red-400"
-                      : "bg-amber-100 text-amber-600 dark:bg-amber-950/30 dark:text-amber-400"
-                  }`}
-                >
-                  {o.isBlocked ? "🚫" : "⏰"}
-                </span>
+                <span className="ops-date-number" aria-hidden="true">{format(fromDatabaseDate(o.date), "dd")}</span>
                 <div>
                   <p className="text-sm font-medium text-slate-900 dark:text-white">
-                    {format(new Date(o.date), "EEEE, d MMMM yyyy", { locale: idLocale })}
+                    {format(fromDatabaseDate(o.date), "EEEE, d MMMM yyyy", { locale: idLocale })}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {o.isBlocked
@@ -142,7 +135,7 @@ export function DateOverrideManager({
               </div>
               <form action={deleteDateOverrideAction.bind(null, o.id)}>
                 <button
-                  type="submit"
+                  type="submit" aria-label={"Hapus pengecualian " + format(fromDatabaseDate(o.date), "d MMMM yyyy", { locale: idLocale })}
                   className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-950/30"
                 >
                   <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">

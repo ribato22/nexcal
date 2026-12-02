@@ -2,6 +2,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
+import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
 import { z } from "zod";
 import { getAvailableSlots, ScheduleSession, DateOverrideData, ExistingBooking } from "@/lib/slots";
@@ -49,6 +50,7 @@ export interface BookingResult {
     patientName: string;
     paymentUrl?: string; // URL redirect ke gateway pembayaran
     totalPrice?: number;
+    paymentAmount?: number;
     manageUrl?: string;  // URL portal pasien (self-service)
   } | null;
 }
@@ -112,13 +114,13 @@ export async function createBookingAction(
         select: { dayOfWeek: true, startTime: true, endTime: true },
       }),
       prisma.dateOverride.findMany({
-        where: { userId: service.userId },
+        where: { userId: service.userId, date: toDatabaseDate(targetDate) },
         select: { date: true, isBlocked: true, startTime: true, endTime: true },
       }),
       prisma.booking.findMany({
         where: {
           userId: service.userId,
-          date: refDate,
+          startTime: bookingDayRange(targetDate),
           status: { in: ["PENDING", "CONFIRMED"] },
         },
         select: { startTime: true, endTime: true, serviceType: { select: { bufferTime: true } } },
@@ -179,7 +181,7 @@ export async function createBookingAction(
         data: {
           userId: service.userId,
           serviceTypeId,
-          date: refDate,
+          date: toDatabaseDate(targetDate),
           startTime: slotStart,
           endTime: slotEnd,
           patientName,
@@ -198,6 +200,8 @@ export async function createBookingAction(
       if (isPaid && await isPaymentEnabled(owner?.organizationId)) {
         try {
           const provider = getPaymentProvider(owner?.organizationId);
+          // A notification can arrive before Snap returns the checkout token.
+          await prisma.booking.update({ where: { id: booking.id }, data: { paymentGateway: provider.name } });
           const txResult = await provider.createTransaction({
             bookingId: booking.id,
             amount: paymentAmount,
@@ -212,7 +216,6 @@ export async function createBookingAction(
             await prisma.booking.update({
               where: { id: booking.id },
               data: {
-                paymentGateway: provider.name,
                 paymentRefId: txResult.paymentRefId,
                 paymentUrl: txResult.paymentUrl || null,
               },
@@ -237,6 +240,7 @@ export async function createBookingAction(
         startTime: format(slotStart, "HH:mm"),
         duration: service.duration,
         clinicName: owner?.clinicName || undefined,
+        organizationId: owner?.organizationId,
         manageUrl,
       });
 
@@ -249,8 +253,9 @@ export async function createBookingAction(
           date,
           time: startTime,
           patientName,
-          paymentUrl,
-          totalPrice: isPaid ? paymentAmount : undefined,
+          paymentUrl: paymentUrl ? `${manageUrl}/pay` : undefined,
+          totalPrice: isPaid ? service.price : undefined,
+          paymentAmount: isPaid ? paymentAmount : undefined,
           manageUrl,
         },
       };

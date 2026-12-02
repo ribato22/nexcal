@@ -10,7 +10,7 @@
  * fallback ke environment variables.
  */
 
-import { prisma } from "@/lib/prisma";
+import { getMidtransConfig } from "./midtrans-config";
 
 // ============================================================
 // Interface
@@ -40,7 +40,7 @@ export interface CreateTransactionInput {
 export interface CreateTransactionResult {
   /** Berhasil atau tidak */
   success: boolean;
-  /** Token/Order ID dari gateway (untuk tracking) */
+  /** Referensi checkout dari gateway (token Snap untuk Midtrans) */
   paymentRefId?: string;
   /** URL redirect ke halaman pembayaran gateway */
   paymentUrl?: string;
@@ -62,15 +62,6 @@ export interface PaymentProvider {
   createTransaction(
     input: CreateTransactionInput
   ): Promise<CreateTransactionResult>;
-
-  /**
-   * Memverifikasi status pembayaran berdasarkan paymentRefId.
-   * Digunakan oleh webhook handler atau polling.
-   */
-  verifyTransaction(paymentRefId: string): Promise<{
-    status: "PAID" | "PENDING" | "FAILED" | "EXPIRED";
-    raw?: Record<string, unknown>;
-  }>;
 }
 
 // ============================================================
@@ -118,18 +109,7 @@ export function getPaymentProvider(
  * Berguna untuk menentukan apakah fitur pembayaran diaktifkan.
  */
 export async function isPaymentEnabled(organizationId?: string | null): Promise<boolean> {
-  // Check DB config first
-  if (organizationId) {
-    const org = await prisma.organization.findUnique({
-      where: { id: organizationId },
-      select: { midtransServerKey: true },
-    });
-    if (org?.midtransServerKey) return true;
-  }
-  // Fallback to env
-  const gateway = process.env.DEFAULT_PAYMENT_GATEWAY;
-  const serverKey = process.env.MIDTRANS_SERVER_KEY;
-  return (!!gateway && gateway.trim().length > 0) || !!serverKey;
+  return Boolean(await getMidtransConfig(organizationId));
 }
 
 /**

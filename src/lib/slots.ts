@@ -9,6 +9,7 @@ import {
   eachDayOfInterval,
   getDay,
 } from "date-fns";
+import { toDatabaseDate } from "./booking-date";
 
 /**
  * Representasi satu slot waktu yang tersedia.
@@ -32,7 +33,7 @@ export interface ScheduleSession {
  * Data override tanggal (libur/cuti/custom hours).
  */
 export interface DateOverrideData {
-  date: Date;
+  date: Date; // PostgreSQL DATE, represented by Prisma as midnight UTC
   isBlocked: boolean;
   startTime: string | null; // null jika blocked
   endTime: string | null;
@@ -113,59 +114,25 @@ export function getAvailableSlots(
   const dayOfWeek = getDay(date); // 0=Sunday ... 6=Saturday
 
   // 1. Cek DateOverride
-  const override = overrides.find(
-    (o) => startOfDay(o.date).getTime() === targetDate.getTime()
+  const calendarDate = toDatabaseDate(targetDate);
+  const override = overrides.find((o) => o.date.getTime() === calendarDate.getTime());
+
+  if (override?.isBlocked) return [];
+  const daySessions = override?.startTime && override.endTime
+    ? [{ startTime: override.startTime, endTime: override.endTime }]
+    : schedules.filter((s) => s.dayOfWeek === dayOfWeek);
+  const allSlots = daySessions.flatMap(({ startTime, endTime }) =>
+    generateSlotsFromSession(startTime, endTime, durationMinutes)
   );
-
-  if (override) {
-    if (override.isBlocked) {
-      return []; // Hari libur / diblokir
-    }
-    // Custom hours
-    if (override.startTime && override.endTime) {
-      const slots = generateSlotsFromSession(
-        override.startTime,
-        override.endTime,
-        durationMinutes
-      );
-      return markBookedSlots(slots, bookings, date, bufferMinutes);
-    }
-  }
-
-  // 2. Gunakan jadwal reguler
-  const daySessions = schedules.filter((s) => s.dayOfWeek === dayOfWeek);
-
-  if (daySessions.length === 0) {
-    return []; // Hari tidak beroperasi
-  }
-
-  // 3. Generate slot dari semua sesi
-  const allSlots: TimeSlot[] = [];
-  for (const session of daySessions) {
-    const sessionSlots = generateSlotsFromSession(
-      session.startTime,
-      session.endTime,
-      durationMinutes
-    );
-    allSlots.push(...sessionSlots);
-  }
-
-  // 4. Tandai slot yang sudah di-booking (dengan buffer time)
   const markedSlots = markBookedSlots(allSlots, bookings, date, bufferMinutes);
 
-  // 5. Filter slot yang sudah lewat jika tanggal = hari ini
+  // Jam khusus dan jadwal reguler mengikuti batas waktu pemesanan yang sama.
   const now = new Date();
-  if (startOfDay(now).getTime() === targetDate.getTime()) {
-    return markedSlots.map((slot) => {
-      const slotStart = parse(slot.startTime, "HH:mm", targetDate);
-      if (isBefore(slotStart, now)) {
-        return { ...slot, available: false };
-      }
-      return slot;
-    });
-  }
-
-  return markedSlots;
+  if (isBefore(now, targetDate)) return markedSlots;
+  return markedSlots.map((slot) => {
+    const slotStart = parse(slot.startTime, "HH:mm", targetDate);
+    return isBefore(slotStart, now) ? { ...slot, available: false } : slot;
+  });
 }
 
 /**

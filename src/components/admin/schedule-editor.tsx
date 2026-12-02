@@ -64,13 +64,13 @@ export function ScheduleEditor({
     <div>
       {/* Success/Error */}
       {state.success && (
-        <div className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-800 dark:bg-green-950/30 dark:text-green-400">
-          ✅ Jadwal berhasil disimpan!
+        <div role="status" className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-800 dark:bg-green-950/30 dark:text-green-400">
+          Jadwal berhasil disimpan!
         </div>
       )}
       {state.error && (
-        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-400">
-          ❌ {state.error}
+        <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-400">
+          {state.error}
         </div>
       )}
 
@@ -80,7 +80,7 @@ export function ScheduleEditor({
           formAction(formData);
         }}
       >
-        <div className="space-y-3">
+        <div className="ops-days">
           {DAY_LABELS.map((label, dayOfWeek) => {
             const daySessions = sessions.filter(
               (s) => s.dayOfWeek === dayOfWeek
@@ -90,11 +90,7 @@ export function ScheduleEditor({
             return (
               <div
                 key={dayOfWeek}
-                className={`rounded-xl border p-4 transition-all ${
-                  isActive
-                    ? "border-blue-200 bg-blue-50/30 dark:border-blue-800/50 dark:bg-blue-950/10"
-                    : "border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
-                }`}
+                className={"ops-day" + (isActive ? " active" : "")}
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
@@ -118,13 +114,14 @@ export function ScheduleEditor({
                     </span>
                     {!isActive && (
                       <span className="text-xs text-slate-400 dark:text-slate-500">
-                        (Libur)
+                        Libur
                       </span>
                     )}
                   </div>
 
                   <button
                     type="button"
+                    aria-label={"Tambah sesi " + label}
                     onClick={() => addSession(dayOfWeek)}
                     className="flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-blue-100 hover:text-blue-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:bg-blue-900/30 dark:hover:text-blue-300"
                   >
@@ -140,10 +137,10 @@ export function ScheduleEditor({
                     {daySessions.map((session, idx) => (
                       <div
                         key={idx}
-                        className="flex items-center gap-2"
+                        className="ops-day-times"
                       >
                         <input
-                          type="time"
+                          type="time" aria-label={label + " mulai, sesi " + (idx + 1)}
                           value={session.startTime}
                           onChange={(e) =>
                             updateSession(dayOfWeek, idx, "startTime", e.target.value)
@@ -152,7 +149,7 @@ export function ScheduleEditor({
                         />
                         <span className="text-xs text-slate-400">→</span>
                         <input
-                          type="time"
+                          type="time" aria-label={label + " selesai, sesi " + (idx + 1)}
                           value={session.endTime}
                           onChange={(e) =>
                             updateSession(dayOfWeek, idx, "endTime", e.target.value)
@@ -161,6 +158,7 @@ export function ScheduleEditor({
                         />
                         <button
                           type="button"
+                          aria-label={"Hapus sesi " + (idx + 1) + " " + label}
                           onClick={() => removeSession(dayOfWeek, idx)}
                           className="ml-1 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-950/30"
                         >
@@ -180,9 +178,9 @@ export function ScheduleEditor({
         <button
           type="submit"
           disabled={isPending}
-          className="mt-6 w-full rounded-xl bg-linear-to-r from-blue-600 to-cyan-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-500/20 transition-all hover:shadow-xl hover:brightness-110 active:scale-[0.98] disabled:opacity-60"
+          className="ops-primary w-full"
         >
-          {isPending ? "Menyimpan..." : "💾 Simpan Jadwal"}
+          {isPending ? "Menyimpan..." : "Simpan Jadwal"}
         </button>
       </form>
     </div>

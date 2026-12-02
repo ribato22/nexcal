@@ -1,0 +1,24 @@
+.nc-login { min-height: 100dvh; max-width: 1800px; margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .95fr); padding: 22px; }
+.nc-login-sheet { padding: clamp(16px, 2.2vw, 40px) clamp(24px, 6vw, 110px); display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between; gap: 40px; }
+.nc-login-form { width: 100%; max-width: 410px; align-self: center; margin-block: 24px; }
+.nc-login-form h1 { font-size: clamp(2.6rem, 4.6vw, 4.8rem); font-weight: 520; line-height: 1.03; letter-spacing: -.065em; color: var(--nc-ink); margin: 0; }
+.nc-login-form h1 em { display: block; font-family: var(--nc-editorial); font-weight: 400; color: var(--nc-accent); letter-spacing: -.025em; }
+.nc-login-form > p { font-size: .98rem; line-height: 1.6; color: var(--nc-muted); margin-block: 18px 30px; max-width: 36ch; }
+.nc-login-form form { display: grid; gap: 19px; }
+.nc-login-form label { display: block; font-weight: 600; font-size: .86rem; margin-bottom: 6px; }
+.nc-login-form input { width: 100%; padding: .72rem .95rem; min-height: 47px; background: var(--nc-surface); border: 1px solid var(--nc-line); border-radius: 8px; }
+.nc-login-password { position: relative; }
+.nc-login-password input { padding-right: 48px; }
+.nc-login-password button { position: absolute; top: 0; bottom: 0; right: 0; width: 46px; display: grid; place-items: center; color: var(--nc-muted); }
+.nc-login-form .nc-btn { min-height: 48px; }
+.nc-login-error { color: var(--nc-danger); font-size: .875rem; }
+.nc-login-back { font-size: .85rem; color: var(--nc-muted); display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+.nc-login-back:hover { color: var(--nc-accent); text-decoration: underline; }
+.nc-login-photo { background: var(--nc-soft); position: relative; border-radius: 16px 56px 16px 16px; overflow: hidden; }
+.nc-login-photo img { object-fit: cover; object-position: 53% 52%; }
+@media (max-width: 760px) {
+  .nc-login { grid-template-columns: 1fr; padding: 20px; }
+  .nc-login-sheet { padding: 6px 4px; }
+  .nc-login-photo { display: none; }
+  .nc-login-form { margin-block: 35px; }
+}

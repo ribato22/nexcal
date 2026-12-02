@@ -11,9 +11,21 @@ permissions:
 
 jobs:
   calendar:
-    name: ICS regression
+    name: Calendar, booking and payments
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: nexcal_test
+          POSTGRES_PASSWORD: nexcal_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NEXCAL_TEST_DATABASE_URL: postgresql://postgres:nexcal_test@localhost:5432/nexcal_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,7 +34,15 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci
+      - run: npm run lint
       - run: npm run test:calendar
+      - run: npx prisma generate
+      - run: DATABASE_URL="$NEXCAL_TEST_DATABASE_URL" npx prisma migrate deploy
+      - run: npm run test:payments
+      - run: |
+          for timezone in UTC Asia/Jakarta America/Los_Angeles; do
+            TZ="$timezone" npm run test:booking-dates
+          done
 
   docker:
     name: Docker quick start

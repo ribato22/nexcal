@@ -1,8 +1,11 @@
 "use client";
 
-import { useState, useTransition } from "react";
-import { updateBookingStatus, markAsPaidAction } from "@/actions/admin-bookings";
+import { useId, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, type BookingWithService } from "@/actions/admin-bookings";
+import { PaymentDetails, formatRupiah } from "@/components/booking/payment-details";
 import { format } from "date-fns";
+import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
 import { id as idLocale } from "date-fns/locale";
 
 // ============================================================
@@ -12,23 +15,23 @@ import { id as idLocale } from "date-fns/locale";
 const statusMap: Record<string, { label: string; color: string }> = {
   PENDING: {
     label: "Menunggu",
-    color: "bg-amber-100 text-amber-700 border-amber-200",
+    color: "ops-pill warn",
   },
   CONFIRMED: {
     label: "Dikonfirmasi",
-    color: "bg-green-100 text-green-700 border-green-200",
+    color: "ops-pill good",
   },
   CANCELLED: {
     label: "Dibatalkan",
-    color: "bg-red-100 text-red-700 border-red-200",
+    color: "ops-pill danger",
   },
   COMPLETED: {
     label: "Selesai",
-    color: "bg-blue-100 text-blue-700 border-blue-200",
+    color: "ops-pill good",
   },
   NO_SHOW: {
     label: "Tidak Hadir",
-    color: "bg-slate-100 text-slate-600 border-slate-200",
+    color: "ops-pill",
   },
 };
 
@@ -36,37 +39,10 @@ function StatusBadge({ status }: { status: string }) {
   const info = statusMap[status] || statusMap.PENDING;
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${info.color}`}
+      className={info.color}
     >
       {info.label}
     </span>
-  );
-}
-
-const paymentStatusMap: Record<string, { label: string; color: string }> = {
-  UNPAID: { label: "Belum Bayar", color: "border-amber-200 bg-amber-50 text-amber-700" },
-  PAID:   { label: "Lunas", color: "border-green-200 bg-green-50 text-green-700" },
-  REFUNDED: { label: "Refund", color: "border-purple-200 bg-purple-50 text-purple-700" },
-  FAILED: { label: "Gagal", color: "border-red-200 bg-red-50 text-red-700" },
-};
-
-function PaymentBadge({ status, totalPrice }: { status: string; totalPrice: number }) {
-  if (totalPrice === 0) {
-    return (
-      <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-500">
-        Gratis
-      </span>
-    );
-  }
-  const info = paymentStatusMap[status] || paymentStatusMap.UNPAID;
-  const formattedPrice = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", minimumFractionDigits: 0 }).format(totalPrice);
-  return (
-    <div className="flex flex-col gap-1">
-      <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${info.color}`}>
-        {info.label}
-      </span>
-      <span className="text-[10px] text-slate-400">{formattedPrice}</span>
-    </div>
   );
 }
 
@@ -74,17 +50,12 @@ function PaymentBadge({ status, totalPrice }: { status: string; totalPrice: numb
 // Action Menu (per row)
 // ============================================================
 
-function ActionMenu({
-  bookingId,
-  currentStatus,
-  paymentStatus,
-  totalPrice,
-}: {
-  bookingId: string;
-  currentStatus: string;
-  paymentStatus: string;
-  totalPrice: number;
-}) {
+function ActionMenu({ booking }: { booking: BookingWithService }) {
+  const { id: bookingId, status: currentStatus, paymentStatus, totalPrice, amountReceived, dpAmount } = booking;
+  const reviewDialog = useRef<HTMLDialogElement>(null);
+  const router = useRouter();
+  const reviewTitleId = useId();
+  const [decision, setDecision] = useState<"RECORDED_ONLY" | "CASH_SETTLED" | null>(null);
   const [open, setOpen] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
@@ -112,46 +83,102 @@ function ActionMenu({
   const handleMarkAsPaid = () => {
     setActionError(null);
     startTransition(async () => {
-      const result = await markAsPaidAction(bookingId);
+      const result = await markAsPaidAction(bookingId, balance);
       if (result && !result.success && result.error) {
         setActionError(result.error);
+        router.refresh();
         return;
       }
       setOpen(false);
     });
   };
 
-  const needsPayment = totalPrice > 0 && paymentStatus !== "PAID";
+  const balance = Math.max(0, totalPrice - amountReceived);
+  const canSettle = balance > 0 && ["UNPAID", "PARTIAL", "FAILED"].includes(paymentStatus)
+    && ["PENDING", "CONFIRMED", "COMPLETED"].includes(currentStatus);
+  const canConfirm = totalPrice === 0 || paymentStatus === "PAID"
+    || (paymentStatus === "PARTIAL" && dpAmount > 0 && amountReceived >= dpAmount);
+  const canReview = paymentStatus === "REVIEW" && booking.legacyPaymentReview;
 
   // Tentukan aksi yang tersedia berdasarkan status saat ini
-  const actions: { label: string; status: string; icon: string; className: string; handler?: () => void }[] = [];
+  const actions: { label: string; status: string; className: string; handler?: () => void }[] = [];
 
+  if (canSettle) {
+    actions.push({
+      label: `Catat pelunasan kasir ${formatRupiah(balance)}`, status: "MARK_PAID",
+      className: "text-emerald-700 hover:bg-emerald-50", handler: handleMarkAsPaid,
+    });
+  }
+  if (canReview) {
+    actions.push({
+      label: "Rekonsiliasi pembayaran lama", status: "REVIEW", className: "text-slate-700 hover:bg-slate-50",
+    });
+  }
   if (currentStatus === "PENDING") {
-    if (needsPayment) {
-      // Unpaid: show "Mark as Paid" first, then allow confirm
-      actions.push(
-        { label: "Tandai Lunas (Bayar Kasir)", status: "MARK_PAID", icon: "💳", className: "text-emerald-700 hover:bg-emerald-50", handler: handleMarkAsPaid },
-      );
-    }
     actions.push(
-      { label: "Konfirmasi", status: "CONFIRMED", icon: "✅", className: needsPayment ? "text-slate-400 cursor-not-allowed opacity-50" : "text-green-700 hover:bg-green-50" },
-      { label: "Batalkan", status: "CANCEL_PROMPT", icon: "❌", className: "text-red-700 hover:bg-red-50" },
+      { label: "Konfirmasi", status: "CONFIRMED", className: canConfirm ? "text-green-700 hover:bg-green-50" : "text-slate-400 cursor-not-allowed" },
+      { label: "Batalkan", status: "CANCEL_PROMPT", className: "text-red-700 hover:bg-red-50" },
     );
   }
   if (currentStatus === "CONFIRMED") {
     actions.push(
-      { label: "Tandai Selesai", status: "COMPLETED", icon: "✔️", className: "text-blue-700 hover:bg-blue-50" },
-      { label: "Tidak Hadir", status: "NO_SHOW", icon: "⛔", className: "text-slate-700 hover:bg-slate-50" },
-      { label: "Batalkan", status: "CANCEL_PROMPT", icon: "❌", className: "text-red-700 hover:bg-red-50" },
+      { label: "Tandai Selesai", status: "COMPLETED", className: "text-blue-700 hover:bg-blue-50" },
+      { label: "Tidak Hadir", status: "NO_SHOW", className: "text-slate-700 hover:bg-slate-50" },
+      { label: "Batalkan", status: "CANCEL_PROMPT", className: "text-red-700 hover:bg-red-50" },
     );
   }
 
   if (actions.length === 0) return null;
 
   return (
-    <div className="relative">
+    <div className="relative" onKeyDown={event => { if (event.key === "Escape" && open) { setOpen(false); event.currentTarget.querySelector<HTMLButtonElement>("button[aria-expanded]")?.focus(); } }}>
+      {canReview && (
+        <dialog ref={reviewDialog} aria-labelledby={reviewTitleId}
+          className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-xl border border-slate-200 bg-white p-5 text-left text-sm text-slate-800 shadow-xl backdrop:bg-slate-900/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            if (!decision || isPending) return;
+            setActionError(null);
+            startTransition(async () => {
+              const result = await reconcileLegacyPaymentAction(bookingId, decision, amountReceived);
+              if (!result.success) {
+                setActionError(result.error || "Rekonsiliasi gagal. Silakan coba lagi.");
+                setDecision(null);
+                router.refresh();
+                return;
+              }
+              reviewDialog.current?.close();
+            });
+          }}>
+            <h2 id={reviewTitleId} className="font-semibold">Rekonsiliasi pembayaran lama</h2>
+            <p className="mt-2">{booking.patientName} · {booking.serviceType.name}</p>
+            <div className="mt-3"><PaymentDetails booking={booking} /></div>
+            <p className="mt-3 text-slate-600 dark:text-slate-400">Periksa bukti kasir dan riwayat Midtrans. Jika transaksi online belum tercatat, kirim ulang notifikasi dari Midtrans sebelum melanjutkan.</p>
+            <fieldset className="mt-4 space-y-2" disabled={isPending}>
+              <legend className="mb-2 font-medium">Hasil pemeriksaan bukti</legend>
+              <label className="flex items-start gap-2">
+                <input className="mt-1" type="radio" name="decision" checked={decision === "RECORDED_ONLY"} onChange={() => setDecision("RECORDED_ONLY")} required />
+                Hanya penerimaan tercatat ({formatRupiah(amountReceived)}) yang terbukti.
+              </label>
+              {balance > 0 && (
+                <label className="flex items-start gap-2">
+                  <input className="mt-1" type="radio" name="decision" checked={decision === "CASH_SETTLED"} onChange={() => setDecision("CASH_SETTLED")} />
+                  Bukti kasir menunjukkan sisa {formatRupiah(balance)} sudah dilunasi sebelumnya.
+                </label>
+              )}
+            </fieldset>
+            {actionError && <p role="alert" className="mt-3 text-red-700 dark:text-red-300">{actionError}</p>}
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => reviewDialog.current?.close()} className="rounded-lg border border-slate-200 px-3 py-2">Kembali</button>
+              <button type="submit" disabled={!decision || isPending} className="rounded-lg bg-slate-800 px-3 py-2 font-semibold text-white disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900">Simpan hasil</button>
+            </div>
+          </form>
+        </dialog>
+      )}
       <button
         type="button"
+        aria-label={`Aksi reservasi ${booking.patientName}`}
+        aria-expanded={open}
         onClick={() => { setOpen(!open); setShowCancel(false); setActionError(null); }}
         className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
       >
@@ -165,11 +192,11 @@ function ActionMenu({
           {/* Backdrop */}
           <div className="fixed inset-0 z-10" onClick={() => { setOpen(false); setShowCancel(false); setActionError(null); }} />
 
-          <div className="absolute right-0 z-20 mt-1 w-64 rounded-xl border border-slate-200 bg-white shadow-xl">
+          <div className="ops-dropdown absolute right-0 z-20 mt-1 w-64">
             {/* Error Banner */}
             {actionError && (
               <div className="border-b border-red-100 bg-red-50 p-3">
-                <p className="text-xs font-medium text-red-700">⚠️ {actionError}</p>
+                <p className="text-xs font-medium text-red-700">{actionError}</p>
                 <button
                   type="button"
                   onClick={() => setActionError(null)}
@@ -185,30 +212,31 @@ function ActionMenu({
                   <button
                     key={action.status}
                     type="button"
-                    disabled={isPending}
+                    disabled={isPending || (action.status === "CONFIRMED" && !canConfirm)}
                     onClick={() => {
                       if (action.status === "CANCEL_PROMPT") {
                         setShowCancel(true);
+                      } else if (action.status === "REVIEW") {
+                        setDecision(null);
+                        setActionError(null);
+                        setOpen(false);
+                        reviewDialog.current?.showModal();
                       } else if (action.handler) {
                         action.handler();
-                      } else if (action.status === "CONFIRMED" && needsPayment) {
-                        // blocked — backend will also reject
-                        return;
                       } else {
                         handleAction(action.status);
                       }
                     }}
                     className={`flex w-full items-center gap-2 px-4 py-2.5 text-sm font-medium transition-colors disabled:opacity-50 ${action.className}`}
                   >
-                    <span>{action.icon}</span>
                     {action.label}
                   </button>
                 ))}
               </div>
             ) : (
               <div className="p-3">
-                <p className="mb-2 text-xs font-semibold text-red-700">Alasan Pembatalan</p>
-                <textarea
+                <p className="mb-2 text-xs font-semibold text-red-700">Alasan pembatalan</p>
+                <textarea aria-label="Alasan pembatalan"
                   value={cancelReason}
                   onChange={(e) => setCancelReason(e.target.value)}
                   className="mb-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-700 outline-none focus:border-red-300 focus:ring-1 focus:ring-red-100 resize-none"
@@ -262,24 +290,24 @@ export function BookingFilters({
   ];
 
   return (
-    <form method="GET" className="flex flex-col gap-3 sm:flex-row sm:items-center">
+    <form method="GET" className="ops-search" role="search">
       {/* Search */}
       <div className="relative flex-1">
         <svg className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
         </svg>
         <input
-          name="search"
-          type="text"
+          name="search" aria-label="Cari nama atau nomor WhatsApp"
+          type="search"
           defaultValue={currentSearch}
-          placeholder="Cari nama atau nomor WA..."
+          placeholder="Cari nama atau nomor WhatsApp"
           className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-sm text-slate-700 outline-none transition-all focus:border-blue-400 focus:ring-2 focus:ring-blue-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:ring-blue-900/30"
         />
       </div>
 
       {/* Status Filter */}
       <select
-        name="status"
+        name="status" aria-label="Status reservasi"
         defaultValue={currentStatus}
         className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-700 outline-none transition-all focus:border-blue-400 focus:ring-2 focus:ring-blue-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
       >
@@ -292,7 +320,7 @@ export function BookingFilters({
 
       <button
         type="submit"
-        className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-slate-800 transition-colors dark:bg-slate-700 dark:hover:bg-slate-600"
+        className="ops-primary"
       >
         Filter
       </button>
@@ -304,30 +332,7 @@ export function BookingFilters({
 // Booking Table
 // ============================================================
 
-interface BookingRow {
-  id: string;
-  status: string;
-  date: Date;
-  startTime: Date;
-  endTime: Date;
-  patientName: string;
-  patientPhone: string;
-  patientNotes: string | null;
-  cancelReason: string | null;
-  createdAt: Date;
-  serviceType: {
-    name: string;
-    duration: number;
-    color: string | null;
-  };
-  user?: {
-    name: string;
-  };
-  paymentStatus: string;
-  totalPrice: number;
-}
-
-export function BookingTable({ bookings, isOwner = false }: { bookings: BookingRow[]; isOwner?: boolean }) {
+export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings: BookingWithService[]; isOwner?: boolean; timeZone: string }) {
   if (bookings.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 py-16 dark:border-slate-700">
@@ -343,99 +348,37 @@ export function BookingTable({ bookings, isOwner = false }: { bookings: BookingR
   }
 
   return (
-    <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
-      {/* Desktop Table */}
-      <table className="hidden min-w-full sm:table">
-        <thead className="border-b border-slate-100 bg-slate-50/80 dark:border-slate-700 dark:bg-slate-800/60">
-          <tr>
-            <th className="px-5 py-3.5 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Pasien
-            </th>
-            <th className="px-5 py-3.5 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Layanan
-            </th>
-            {isOwner && (
-              <th className="px-5 py-3.5 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Staf
-              </th>
-            )}
-            <th className="px-5 py-3.5 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Tanggal & Waktu
-            </th>
-            <th className="px-5 py-3.5 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Status
-            </th>
-            <th className="px-5 py-3.5 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Bayar
-            </th>
-            <th className="px-5 py-3.5 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Aksi
-            </th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-          {bookings.map((b) => (
-            <tr key={b.id} className="transition-colors hover:bg-slate-50/50 dark:hover:bg-slate-800/50">
-              <td className="px-5 py-4">
-                <div>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                    {b.patientName}
-                  </p>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    {b.patientPhone}
-                  </p>
-                </div>
+    <div className="ops-booking-list">
+      <table className="ops-booking-table">
+        <thead><tr>
+          <th scope="col">Pasien &amp; layanan</th>
+          <th scope="col">Jadwal kunjungan</th>
+          <th scope="col">Status</th>
+          <th scope="col">Pembayaran</th>
+          <th scope="col"><span className="sr-only">Aksi reservasi</span></th>
+        </tr></thead>
+        <tbody>
+          {bookings.map(b => (
+            <tr key={b.id}>
+              <td>
+                <strong>{b.patientName}</strong><p>{b.patientPhone}</p>
+                <span className="ops-service-mark"><i aria-hidden="true" style={{backgroundColor: b.serviceType.color || "var(--nc-accent)"}} />{b.serviceType.name}</span>
               </td>
-              <td className="px-5 py-4">
-                <div className="flex items-center gap-2">
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: b.serviceType.color || "#6366f1" }}
-                  />
-                  <span className="text-sm text-slate-700 dark:text-slate-300">
-                    {b.serviceType.name}
-                  </span>
-                </div>
+              <td>
+                <strong>{format(fromDatabaseDate(b.date), "EEE, d MMM yyyy", {locale: idLocale})}</strong>
+                <p>{formatBookingTime(b.startTime, timeZone)} – {formatBookingTime(b.endTime, timeZone)} {timeZone}</p>
+                {isOwner && b.user?.name && <p>{b.user.name}</p>}
               </td>
-              {isOwner && (
-                <td className="px-5 py-4">
-                  <span className="inline-flex items-center gap-1.5 text-sm text-slate-600 dark:text-slate-400">
-                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-blue-100 text-[10px] font-bold text-blue-700">
-                      {(b.user?.name || "?").charAt(0)}
-                    </span>
-                    {b.user?.name || "-"}
-                  </span>
-                </td>
-              )}
-              <td className="px-5 py-4">
-                <p className="text-sm text-slate-900 dark:text-white">
-                  {format(new Date(b.date), "EEE, d MMM yyyy", { locale: idLocale })}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {format(new Date(b.startTime), "HH:mm")} – {format(new Date(b.endTime), "HH:mm")}
-                </p>
-              </td>
-              <td className="px-5 py-4">
-                <StatusBadge status={b.status} />
-                {b.cancelReason && (
-                  <p className="mt-1 text-xs text-red-500 italic">
-                    {b.cancelReason}
-                  </p>
-                )}
-              </td>
-              <td className="px-5 py-4">
-                <PaymentBadge status={b.paymentStatus} totalPrice={b.totalPrice} />
-              </td>
-              <td className="px-5 py-4 text-right">
-                <ActionMenu bookingId={b.id} currentStatus={b.status} paymentStatus={b.paymentStatus} totalPrice={b.totalPrice} />
-              </td>
+              <td><StatusBadge status={b.status} />{b.cancelReason && <p className="text-red-600">{b.cancelReason}</p>}</td>
+              <td className="text-xs"><PaymentDetails booking={b} /></td>
+              <td><ActionMenu booking={b} /></td>
             </tr>
           ))}
         </tbody>
       </table>
 
       {/* Mobile Cards */}
-      <div className="divide-y divide-slate-100 dark:divide-slate-800 sm:hidden">
+      <div className="ops-booking-cards">
         {bookings.map((b) => (
           <div key={b.id} className="p-4">
             <div className="flex items-start justify-between">
@@ -447,14 +390,14 @@ export function BookingTable({ bookings, isOwner = false }: { bookings: BookingR
               </div>
               <div className="flex items-center gap-2">
                 <StatusBadge status={b.status} />
-                <ActionMenu bookingId={b.id} currentStatus={b.status} paymentStatus={b.paymentStatus} totalPrice={b.totalPrice} />
+                <ActionMenu booking={b} />
               </div>
             </div>
-            <div className="mt-2 flex items-center gap-3 text-xs text-slate-600 dark:text-slate-400">
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
               <div className="flex items-center gap-1">
                 <span
                   className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: b.serviceType.color || "#6366f1" }}
+                  style={{ backgroundColor: b.serviceType.color || "var(--nc-accent)" }}
                 />
                 {b.serviceType.name}
               </div>
@@ -466,8 +409,11 @@ export function BookingTable({ bookings, isOwner = false }: { bookings: BookingR
                 </>
               )}
               <span>
-                {format(new Date(b.date), "d MMM", { locale: idLocale })}, {format(new Date(b.startTime), "HH:mm")}
+                {format(fromDatabaseDate(b.date), "d MMM", { locale: idLocale })}, {formatBookingTime(b.startTime, timeZone)} {timeZone}
               </span>
+            </div>
+            <div className="mt-3 border-t border-slate-100 pt-2 text-xs dark:border-slate-800">
+              <PaymentDetails booking={b} />
             </div>
             {b.cancelReason && (
               <p className="mt-1.5 text-xs text-red-500 italic">{b.cancelReason}</p>

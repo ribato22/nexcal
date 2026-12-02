@@ -11,198 +11,63 @@ interface Props {
   reason?: string;
   bookingStatus: string;
   rescheduleCount: number;
+  earliestDate: string;
+  schedulingZone: string;
 }
 
-export default function PatientPortalClient({
-  token,
-  canCancel,
-  canReschedule,
-  reason,
-  bookingStatus,
-  rescheduleCount,
-}: Props) {
+export default function PatientPortalClient({ token, canCancel, canReschedule, reason, bookingStatus, rescheduleCount, earliestDate, schedulingZone }: Props) {
   const router = useRouter();
+  const [action, setAction] = useState<"reschedule" | "cancel" | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-  const [showCancel, setShowCancel] = useState(false);
-  const [showReschedule, setShowReschedule] = useState(false);
-  const [newDate, setNewDate] = useState("");
-  const [newTime, setNewTime] = useState("");
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [date, setDate] = useState("");
+  const [time, setTime] = useState("");
+  const active = ["PENDING", "CONFIRMED"].includes(bookingStatus);
 
-  const isActive = ["PENDING", "CONFIRMED"].includes(bookingStatus);
+  function edit(next: typeof action) {
+    setAction(next); setError(""); setSuccess("");
+  }
 
-  if (!isActive) return null;
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (loading || !action) return;
+    setError(""); setSuccess(""); setLoading(true);
+    try {
+      const result = action === "cancel" ? await cancelBookingByPatient(token) : await rescheduleBookingByPatient(token, date, time);
+      if (!result.success) { setError(result.error || "Perubahan belum tersimpan. Silakan coba lagi."); return; }
+      setSuccess(action === "cancel" ? "Reservasi berhasil dibatalkan." : "Jadwal berhasil diubah.");
+      setAction(null); setDate(""); setTime(""); router.refresh();
+    } catch {
+      setError("Perubahan belum dapat dikirim. Periksa koneksi dan coba lagi.");
+    } finally { setLoading(false); }
+  }
 
-  const handleCancel = async () => {
-    setLoading(true);
-    setError(null);
-    const result = await cancelBookingByPatient(token);
-    if (result.success) {
-      setSuccess("Reservasi berhasil dibatalkan.");
-      setShowCancel(false);
-      router.refresh();
-    } else {
-      setError(result.error || "Gagal membatalkan.");
-    }
-    setLoading(false);
-  };
-
-  const handleReschedule = async () => {
-    if (!newDate || !newTime) {
-      setError("Pilih tanggal dan waktu baru.");
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    const result = await rescheduleBookingByPatient(token, newDate, newTime);
-    if (result.success) {
-      setSuccess("Jadwal berhasil diubah!");
-      setShowReschedule(false);
-      setNewDate("");
-      setNewTime("");
-      router.refresh();
-    } else {
-      setError(result.error || "Gagal mengubah jadwal.");
-    }
-    setLoading(false);
-  };
-
-  // Minimum date for reschedule: tomorrow
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 2);
-  const minDate = tomorrow.toISOString().split("T")[0];
-
-  return (
-    <div className="space-y-3">
-      {/* Error / Success messages */}
-      {error && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-          {error}
+  if (!active && !success) return null;
+  return <div className="pt-management">
+    {success && <p className="pt-note" role="status">{success}</p>}
+    {active && <>
+      {reason && <p className="pt-note">{reason}</p>}
+      {!canReschedule && canCancel && rescheduleCount >= 1 && <p className="pt-help">Anda sudah pernah mengubah jadwal. Untuk bantuan, hubungi pengelola.</p>}
+      {!action && (canCancel || canReschedule) && <div className="pt-options">
+        {canReschedule && <button type="button" className="pt-secondary" onClick={() => edit("reschedule")}>Jadwalkan ulang</button>}
+        {canCancel && <button type="button" className="pt-text-button pt-danger-text" onClick={() => edit("cancel")}>Batalkan reservasi</button>}
+      </div>}
+      {action && <form className="pt-form" onSubmit={submit}>
+        <h3>{action === "cancel" ? "Batalkan reservasi ini?" : "Pilih jadwal baru"}</h3>
+        {action === "cancel" ? <p className="pt-help">Jadwal ini akan dilepas. Untuk berkunjung kembali, Anda perlu membuat reservasi baru.</p> : <>
+          <p className="pt-help">Anda dapat mengubah jadwal satu kali. Pilih waktu setidaknya 24 jam dari sekarang sesuai jam operasional praktisi.</p>
+          <label htmlFor="new-date">Tanggal baru</label><input id="new-date" type="date" min={earliestDate} value={date} onChange={e => setDate(e.target.value)} required />
+          <label htmlFor="new-time">Waktu baru ({schedulingZone})</label><input id="new-time" type="time" value={time} onChange={e => setTime(e.target.value)} required />
+        </>}
+        {error && <p className="pt-notice-error" role="alert">{error}</p>}
+        <div className="pt-options">
+          <button className={action === "cancel" ? "pt-danger" : "pt-primary"} disabled={loading || (action === "reschedule" && (!date || !time))} type="submit">
+            {loading ? "Memproses…" : action === "cancel" ? "Ya, batalkan reservasi" : "Simpan jadwal baru"}
+          </button>
+          <button type="button" className="pt-secondary" disabled={loading} onClick={() => edit(null)}>Kembali</button>
         </div>
-      )}
-      {success && (
-        <div className="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">
-          {success}
-        </div>
-      )}
-
-      {/* Warning if cannot modify */}
-      {reason && !canCancel && !canReschedule && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">
-          ⚠️ {reason}
-        </div>
-      )}
-
-      {/* Action buttons */}
-      {(canCancel || canReschedule) && !showCancel && !showReschedule && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {canReschedule && (
-            <button
-              onClick={() => setShowReschedule(true)}
-              className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-100"
-            >
-              📅 Jadwalkan Ulang
-            </button>
-          )}
-          {!canReschedule && rescheduleCount >= 1 && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-center text-xs text-slate-500">
-              Batas perubahan jadwal telah habis.<br />
-              Silakan hubungi admin.
-            </div>
-          )}
-          {canCancel && (
-            <button
-              onClick={() => setShowCancel(true)}
-              className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700 transition-colors hover:bg-red-100"
-            >
-              ❌ Batalkan Reservasi
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Cancel confirmation */}
-      {showCancel && (
-        <div className="rounded-2xl border border-red-200 bg-white p-5 shadow-sm">
-          <h3 className="mb-2 text-sm font-semibold text-red-800">
-            Yakin ingin membatalkan?
-          </h3>
-          <p className="mb-4 text-xs text-slate-500">
-            Tindakan ini tidak dapat dibatalkan. Anda harus membuat booking baru jika ingin menjadwalkan ulang.
-          </p>
-          <div className="flex gap-2">
-            <button
-              onClick={handleCancel}
-              disabled={loading}
-              className="flex-1 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
-            >
-              {loading ? "Membatalkan..." : "Ya, Batalkan"}
-            </button>
-            <button
-              onClick={() => setShowCancel(false)}
-              disabled={loading}
-              className="flex-1 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-            >
-              Kembali
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Reschedule form */}
-      {showReschedule && (
-        <div className="rounded-2xl border border-blue-200 bg-white p-5 shadow-sm">
-          <h3 className="mb-1 text-sm font-semibold text-blue-800">
-            Pilih Jadwal Baru
-          </h3>
-          <p className="mb-4 text-xs text-slate-500">
-            Jadwal baru harus minimal 24 jam dari sekarang. Anda hanya bisa reschedule 1 kali.
-          </p>
-
-          <div className="mb-3 space-y-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Tanggal Baru</label>
-              <input
-                type="date"
-                min={minDate}
-                value={newDate}
-                onChange={(e) => setNewDate(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Waktu Baru</label>
-              <input
-                type="time"
-                value={newTime}
-                onChange={(e) => setNewTime(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100"
-              />
-              <p className="mt-1 text-[10px] text-slate-400">
-                Pilih waktu sesuai jam operasional penyedia. Jika slot tidak tersedia, sistem akan menolak.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex gap-2">
-            <button
-              onClick={handleReschedule}
-              disabled={loading || !newDate || !newTime}
-              className="flex-1 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
-            >
-              {loading ? "Memproses..." : "Ubah Jadwal"}
-            </button>
-            <button
-              onClick={() => { setShowReschedule(false); setError(null); }}
-              disabled={loading}
-              className="flex-1 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-            >
-              Kembali
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+      </form>}
+    </>}
+  </div>;
 }

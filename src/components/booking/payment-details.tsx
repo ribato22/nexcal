@@ -1,0 +1,94 @@
+interface PaymentDetailsProps {
+  booking: {
+    status: string;
+    paymentStatus: string;
+    totalPrice: number;
+    amountReceived: number;
+    dpAmount: number;
+    paymentUrl?: string | null;
+  };
+  showCheckout?: boolean;
+}
+
+const rupiah = new Intl.NumberFormat("id-ID", {
+  style: "currency", currency: "IDR", maximumFractionDigits: 0, minimumFractionDigits: 0,
+});
+
+export function formatRupiah(amount: number) {
+  return rupiah.format(amount);
+}
+
+const paymentLabels: Record<string, string> = {
+  PAID: "Lunas",
+  UNPAID: "Belum bayar",
+  PARTIAL: "Dibayar sebagian",
+  FAILED: "Pembayaran gagal",
+  REVIEW: "Perlu rekonsiliasi",
+  REFUNDED: "Dikembalikan",
+};
+
+function Amount({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="text-[var(--nc-muted)]">{label}</dt>
+      <dd className="whitespace-nowrap font-medium tabular-nums">{formatRupiah(value)}</dd>
+    </div>
+  );
+}
+
+export function PaymentDetails({ booking, showCheckout = false }: PaymentDetailsProps) {
+  const { amountReceived, dpAmount, paymentStatus, status, totalPrice } = booking;
+  if (totalPrice === 0 && amountReceived === 0) return <span>Gratis</span>;
+
+  const needsReview = paymentStatus === "REVIEW";
+  const refunded = paymentStatus === "REFUNDED";
+  const collectible = ["PENDING", "CONFIRMED", "COMPLETED"].includes(status);
+  const isDeposit = dpAmount > 0 && dpAmount < totalPrice;
+  const initialCharge = isDeposit ? dpAmount : totalPrice;
+  const remaining = Math.max(0, totalPrice - amountReceived);
+  const canCheckout = status === "PENDING" && paymentStatus === "UNPAID" && amountReceived === 0 && initialCharge > 0;
+  const label = paymentLabels[paymentStatus] ?? paymentStatus;
+  const statusColor = needsReview || paymentStatus === "FAILED"
+    ? "text-[var(--nc-danger)]"
+    : paymentStatus === "PAID" || paymentStatus === "PARTIAL" ? "text-[var(--nc-accent)]" : "text-[var(--nc-muted)]";
+
+  return (
+    <div className="space-y-2 text-[var(--nc-ink)]">
+      <p className={`inline-flex items-center gap-2 font-semibold ${statusColor}`}><span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />{label}</p>
+      <dl className="space-y-1.5">
+        <Amount label="Total layanan" value={totalPrice} />
+        {needsReview ? (
+          amountReceived > 0 && (
+            <>
+              <Amount label="Penerimaan tercatat" value={amountReceived} />
+              {amountReceived > totalPrice && <Amount label="Kelebihan tercatat" value={amountReceived - totalPrice} />}
+            </>
+          )
+        ) : !refunded && (
+          <>
+            <Amount label="Sudah diterima" value={amountReceived} />
+            {collectible && <Amount label="Sisa pembayaran" value={remaining} />}
+            {canCheckout && isDeposit && <Amount label="DP yang ditagihkan" value={initialCharge} />}
+            {amountReceived > totalPrice && <Amount label="Kelebihan pembayaran" value={amountReceived - totalPrice} />}
+          </>
+        )}
+      </dl>
+      {needsReview && <p className="text-xs text-[var(--nc-muted)]">Jumlah akhir masih perlu diverifikasi.</p>}
+      {showCheckout && canCheckout && (
+        booking.paymentUrl ? (
+          <a href={booking.paymentUrl} target="_blank" rel="noopener noreferrer" className="pt-primary mt-3 w-full">
+            {isDeposit ? "Bayar DP" : "Bayar sekarang"} {formatRupiah(initialCharge)}
+          </a>
+        ) : (
+          <p className="text-sm text-[var(--nc-muted)]">Hubungi pengelola untuk membayar langsung.</p>
+        )
+      )}
+      {showCheckout && collectible && paymentStatus === "PARTIAL" && remaining > 0 && (
+        <p className="text-sm text-[var(--nc-muted)]">Sisa pembayaran dapat dilunasi melalui kasir.</p>
+      )}
+      {showCheckout && collectible && paymentStatus === "FAILED" && remaining > 0 && (
+        <p className="text-sm text-[var(--nc-muted)]">Hubungi pengelola untuk membayar melalui kasir.</p>
+      )}
+    </div>
+  );
+}
