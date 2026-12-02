@@ -14,6 +14,14 @@ async function expectFocus(control: Locator) {
   await control.page().waitForFunction(el => document.activeElement === el, element);
 }
 
+async function documentTop(control: Locator) {
+  return control.evaluate(element => element.getBoundingClientRect().top + window.scrollY);
+}
+
+async function expectBookingTitle(page: Page) {
+  assert.deepEqual(await page.getByRole("heading", { level: 1 }).allTextContents(), ["Buat janji temu."]);
+}
+
 async function capture(page: Page, directory: string | undefined, filename: string, fullPage = true) {
   if (!directory) return;
   await page.screenshot({ path: join(directory, filename), fullPage,
@@ -94,6 +102,11 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
         if (await provider.count()) await provider.click();
         const service = page.getByRole("button", { name: /Konsultasi awal/ });
         await service.waitFor();
+        await page.evaluate(async () => { await document.fonts.ready; });
+        await expectBookingTitle(page);
+        const progress = page.getByRole("list", { name: "Langkah reservasi" });
+        const summary = page.getByRole("complementary", { name: "Ringkasan pilihan" });
+        const sheet = page.locator(".pt-form-sheet");
         if (!mobile) await capture(page, screenshotDir, "booking-start-desktop.png");
         if (recording) {
           await mkdir(dirname(recording), { recursive: true });
@@ -103,10 +116,15 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
         }
         await service.press("Space");
         assert.equal(await service.getAttribute("aria-pressed"), "true");
+        const serviceProgressTop = await documentTop(progress);
+        const serviceSummaryTop = !mobile ? await documentTop(summary) : undefined;
         if (recording) await page.waitForTimeout(600);
         await page.getByRole("button", { name: "Pilih jadwal" }).press("Enter");
-        await expectFocus(page.getByRole("heading", { name: "Pilih jadwal", exact: true }));
-        const progress = page.getByRole("list", { name: "Langkah reservasi" });
+        await expectFocus(page.getByRole("heading", { level: 2, name: "Pilih jadwal", exact: true }));
+        await expectBookingTitle(page);
+        assert.ok(Math.abs(await documentTop(progress) - serviceProgressTop) <= 1, "Step indicator moved on the page");
+        if (serviceSummaryTop !== undefined)
+          assert.ok(Math.abs(await documentTop(summary) - serviceSummaryTop) <= 1, "Desktop summary moved on the page");
         assert.match(await progress.locator('[aria-current="step"]').innerText(), /Jadwal/);
         const stage = page.locator(".pt-stage");
         if (mobile) await expectReducedMotion(stage);
@@ -115,7 +133,8 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
         await suggestions.nth(2).waitFor();
         assert.deepEqual(await suggestions.locator("strong").allTextContents(), ["10:00", "10:30", "08:00"]);
         if (mobile) {
-          await capture(page, screenshotDir, "booking-slots-phone.png");
+          await sheet.evaluate(el => el.scrollIntoView({ block: "start", behavior: "instant" }));
+          await capture(page, screenshotDir, "booking-slots-phone.png", false);
           await page.getByText("Pilih lewat kalender", { exact: true }).press("Enter");
           const dates = page.getByRole("group", { name: /Pilih tanggal/ });
           await dates.waitFor();
@@ -133,7 +152,8 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
         const continueButton = page.getByRole("button", { name: "Lanjut isi data diri" });
         if (recording) await page.waitForTimeout(650);
         await continueButton.click();
-        await expectFocus(page.getByRole("heading", { name: "Data diri Anda" }));
+        await expectFocus(page.getByRole("heading", { level: 2, name: "Data diri Anda" }));
+        await expectBookingTitle(page);
         await page.getByLabel("Nama lengkap").fill("Pasien Uji");
         await page.getByLabel("Nomor WhatsApp").fill("080000000000");
         assert.equal(await page.locator('input[name="startTime"]').inputValue(), "08:00");
@@ -155,8 +175,10 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
         }
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await page.getByLabel("Nomor WhatsApp").blur();
-        await capture(page, screenshotDir, `booking-costs-${viewport.name}.png`);
+        if (mobile) await sheet.evaluate(el => el.scrollIntoView({ block: "end", behavior: "instant" }));
+        await capture(page, screenshotDir, `booking-costs-${viewport.name}.png`, !mobile);
         if (recording) {
+          await submit.scrollIntoViewIfNeeded();
           await page.waitForTimeout(1200);
           await page.screencast.stop();
         }
