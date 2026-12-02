@@ -83,7 +83,7 @@ test("public demo shows one booking and two receipts under the GitHub project pa
   const installHeading = "Coba dengan data contoh";
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   assert.ok(readme.split(/\r?\n/).includes("### " + installHeading), "The demo installation guide should exist");
-  const installUrl = "https://github.com/ribato22/nexcal/blob/main/README.md#" + installHeading.toLowerCase().replaceAll(" ", "-");
+  const installUrl = "https://github.com/ribato22/nexcal#" + installHeading.toLowerCase().replaceAll(" ", "-");
   const origin = await serveProjectPage(t);
   const browser = await chromium.launch(process.env.NEXCAL_BROWSER_EXECUTABLE
     ? { executablePath: process.env.NEXCAL_BROWSER_EXECUTABLE } : { channel: "chrome" });
