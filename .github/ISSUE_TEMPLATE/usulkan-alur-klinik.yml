@@ -1,0 +1,27 @@
+name: Usulkan alur klinik
+description: Ceritakan pekerjaan pasien atau staf yang ingin dipermudah di NexCal.
+body:
+  - type: markdown
+    attributes:
+      value: "Gunakan klinik dan pasien fiktif untuk contoh di formulir publik ini."
+  - type: textarea
+    id: task
+    attributes:
+      label: Pekerjaan apa yang ingin diselesaikan, dan oleh siapa?
+      placeholder: "Contoh: Resepsionis menjadwalkan kunjungan lanjutan dengan praktisi yang sama."
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: Bagaimana pekerjaan itu dilakukan sekarang?
+      description: Ceritakan langkah yang paling memakan waktu atau paling mudah keliru.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Apa contoh hasil yang sesuai?
+      placeholder: "Contoh: Saat jam 10.30 penuh, staf dapat memilih 11.00 untuk pasien dan praktisi yang sama."
+    validations:
+      required: true

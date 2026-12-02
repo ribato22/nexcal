@@ -1,0 +1,68 @@
+name: Public clinic demo
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/demo/**'
+      - 'public/fonts/**'
+      - 'public/images/appointment-studio.webp'
+      - 'scripts/build-public-demo.mjs'
+      - 'tests/public-demo.test.mjs'
+      - 'package*.json'
+      - '.github/workflows/public-demo.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/demo/**'
+      - 'public/fonts/**'
+      - 'public/images/appointment-studio.webp'
+      - 'scripts/build-public-demo.mjs'
+      - 'tests/public-demo.test.mjs'
+      - 'package*.json'
+      - '.github/workflows/public-demo.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo:
+    name: Test the patient and cashier demo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: node --test tests/public-demo.test.mjs
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: node scripts/build-public-demo.mjs "$RUNNER_TEMP/nexcal-public-demo"
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/nexcal-public-demo
+
+  publish:
+    name: Publish the demo
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: demo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy the tested demo
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

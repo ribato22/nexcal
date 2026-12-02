@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#164e40">
+  <meta name="description" content="Coba NexCal sebagai pasien dan kasir di klinik simulasi. Pilih jadwal, catat pelunasan, dan lihat laporan penerimaan di browser.">
+  <title>Demo reservasi klinik · NexCal</title>
+  <link rel="stylesheet" href="./demo.css">
+  <script src="./demo.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#alur">Langsung ke demo</a>
+  <header class="masthead">
+    <div class="wrap">
+      <a class="brand" href="./" aria-label="NexCal, halaman demo">
+        <svg width="34" height="34" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <rect width="40" height="40" rx="10" fill="currentColor"/>
+          <g fill="#edf2d8">
+            <path d="M8 12.5c3.8-.4 7.2.3 10.5 2.8v15.1c-3.3-2.5-6.7-3.2-10.5-2.8z"/>
+            <path d="M20.8 13.2C24.4 9.7 28 8 32 7.3v16c-4 .7-7.6 2.4-11.2 5.9z"/>
+          </g>
+        </svg>
+        NexCal
+      </a>
+      <a class="repo-link" href="https://github.com/ribato22/nexcal">Lihat di GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="intro" aria-labelledby="page-title">
+      <div class="intro-copy">
+        <h1 id="page-title">Satu janji, dari pasien sampai kasir.</h1>
+        <p>Pilih jam di Klinik Melati, lalu ikuti pembayarannya sampai ke laporan. Semua transaksi dalam demo ini adalah simulasi.</p>
+      </div>
+      <img class="intro-photo" src="./assets/appointment-studio.webp" alt="" width="1400" height="933">
+    </section>
+
+    <noscript><p>Aktifkan JavaScript untuk mencoba demo atau <a href="https://github.com/ribato22/nexcal#demo-reservasi-dan-pembayaran">lihat contoh reservasi di GitHub</a>.</p></noscript>
+    <div id="alur" tabindex="-1">
+      <nav aria-label="Langkah demo">
+        <ol class="journey">
+          <li><button type="button" data-view="patient" aria-current="step"><span class="step-index" aria-hidden="true">1</span> Pasien</button></li>
+          <li><button type="button" data-view="cashier" disabled><span class="step-index" aria-hidden="true">2</span> Kasir</button></li>
+          <li><button type="button" data-view="report" disabled><span class="step-index" aria-hidden="true">3</span> Laporan</button></li>
+        </ol>
+      </nav>
+      <div class="spread">
+        <section class="sheet" id="patient" aria-labelledby="patient-title">
+          <div class="sheet-head">
+            <h2 id="patient-title" tabindex="-1">Pilih jadwal konsultasi</h2>
+            <p id="patient-detail">Konsultasi awal bersama dr. Intan · 30 menit</p>
+          </div>
+          <div class="sheet-body">
+            <div id="patient-choice">
+              <fieldset class="slot-picker">
+                <legend>Pilih jam kunjungan</legend>
+                <p class="meta"><span data-appointment-day></span> · WIB</p>
+                <div class="slots">
+                  <label><input type="radio" name="slot" value="09.00"><span>09.00</span></label>
+                  <label><input type="radio" name="slot" value="10.30"><span>10.30</span></label>
+                  <label><input type="radio" name="slot" value="13.00"><span>13.00</span></label>
+                </div>
+              </fieldset>
+              <p class="payment-note">DP 50% mengonfirmasi jadwal. Sisa Rp175.000 dibayar di kasir.</p>
+              <div class="actions"><button class="primary" id="deposit" type="button" disabled>Simulasikan DP Rp175.000</button></div>
+            </div>
+            <div id="patient-booked" hidden>
+              <p class="receipt-status">DP Midtrans Rp175.000 tercatat untuk reservasi BJ-001.</p>
+              <p class="meta" data-appointment></p>
+              <div class="actions"><button class="primary" data-go="cashier" type="button">Lanjut ke kasir</button></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="sheet" id="cashier" aria-labelledby="cashier-title" hidden>
+          <div class="sheet-head">
+            <h2 id="cashier-title" tabindex="-1">Pelunasan di kasir</h2>
+            <p>Reservasi BJ-001 · Ayu Simulasi</p>
+          </div>
+          <div class="sheet-body">
+            <dl class="facts">
+              <div><dt>Layanan</dt><dd>Konsultasi awal</dd></div>
+              <div><dt>Jadwal</dt><dd data-appointment></dd></div>
+              <div><dt>DP Midtrans</dt><dd>Rp175.000</dd></div>
+              <div><dt>Sisa tagihan</dt><dd data-balance></dd></div>
+            </dl>
+            <p class="payment-note" id="cashier-note">Ayu menyerahkan sisa pembayaran. Catat penerimaan ini pada reservasi yang sama.</p>
+            <div class="actions">
+              <button class="primary" id="settle" type="button">Catat pelunasan Rp175.000</button>
+              <button class="primary" data-go="report" type="button" hidden>Buka laporan</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="sheet" id="report" aria-labelledby="report-title" hidden>
+          <div class="sheet-head">
+            <h2 id="report-title" tabindex="-1">Laporan penerimaan</h2>
+            <p>Reservasi BJ-001 · Seluruh penerimaan untuk Ayu Simulasi</p>
+          </div>
+          <div class="sheet-body">
+            <table class="receipt-table" aria-label="Penerimaan reservasi BJ-001">
+              <thead><tr><th scope="col">Sumber</th><th scope="col">Keterangan</th><th scope="col">Nominal</th></tr></thead>
+              <tbody id="receipt-rows"></tbody>
+              <tfoot><tr><th colspan="2" scope="row">Total penerimaan</th><td id="receipt-total"></td></tr></tfoot>
+            </table>
+            <p class="meta">Lunas · <span id="receipt-count"></span> penerimaan untuk satu reservasi.</p>
+            <p class="feedback-links">
+              <a href="https://github.com/ribato22/nexcal/issues/new?template=laporkan-masalah.yml">Laporkan masalah</a>
+              <span aria-hidden="true"> · </span>
+              <a href="https://github.com/ribato22/nexcal/issues/new?template=usulkan-alur-klinik.yml">Usulkan alur klinik</a>
+            </p>
+          </div>
+        </section>
+
+        <aside class="summary" aria-labelledby="summary-title">
+          <div class="summary-head">
+            <h2 id="summary-title">Ringkasan reservasi</h2>
+            <p>Klinik Melati · Konsultasi awal</p>
+          </div>
+          <dl class="summary-lines">
+            <div><dt>Tarif layanan</dt><dd>Rp350.000</dd></div>
+            <div><dt>Sudah diterima</dt><dd id="summary-received">Rp0</dd></div>
+            <div class="summary-total"><dt>Sisa tagihan</dt><dd data-balance>Rp350.000</dd></div>
+          </dl>
+          <p class="summary-status" id="summary-status">Jadwal belum dipilih</p>
+          <button class="secondary" id="restart" type="button" hidden>Mulai ulang</button>
+        </aside>
+      </div>
+      <p class="sr-only" id="announce" role="status"></p>
+    </div>
+  </main>
+</body>
+</html>
