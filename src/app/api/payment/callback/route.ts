@@ -1,167 +1,103 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
+import { format } from "date-fns";
 import { prisma } from "@/lib/prisma";
 import { notifyBookingConfirmed } from "@/lib/whatsapp";
 import { pushBookingToCalendar } from "@/lib/gcal";
-import { format } from "date-fns";
-
-/**
- * NexCal — Payment Webhook / Callback Handler
- *
- * Menerima notifikasi HTTP POST dari payment gateway (Midtrans, dll).
- * Memvalidasi status transaksi dan mengupdate paymentStatus di booking.
- * On PAID: auto-confirm, push to GCal (with Meet), send WhatsApp.
- *
- * Midtrans notification format:
- * {
- *   "order_id": "NEXCAL-clxxx...",
- *   "status_code": "200",
- *   "transaction_status": "settlement" | "capture" | "pending" | "deny" | "expire" | "cancel",
- *   "gross_amount": "75000.00",
- *   "signature_key": "...",
- *   "payment_type": "bank_transfer",
- *   ...
- * }
- */
+import { MidtransProvider, parseMidtransNotification } from "@/lib/payment/midtrans";
+import { applyMidtransStatus, recordMidtransPayment } from "@/lib/payment/receipts";
 
 export async function POST(request: NextRequest) {
+  const notification = parseMidtransNotification(await request.json().catch(() => null));
+  if (!notification) {
+    return NextResponse.json({ error: "Invalid notification" }, { status: 400 });
+  }
+
   try {
-    const body = await request.json();
-    const orderId = body.order_id as string;
-    const transactionStatus = body.transaction_status as string;
-
-    if (!orderId) {
-      return NextResponse.json(
-        { error: "Missing order_id" },
-        { status: 400 }
-      );
-    }
-
-    // Extract booking ID from order_id (format: "NEXCAL-{bookingId}")
-    const bookingId = orderId.replace(/^NEXCAL-/, "");
-
-    // Find the booking with all details needed for GCal + WA
+    const bookingId = notification.order_id.slice("NEXCAL-".length);
     const booking = await prisma.booking.findUnique({
       where: { id: bookingId },
       select: {
         id: true,
         userId: true,
-        paymentStatus: true,
         paymentGateway: true,
+        dpAmount: true,
+        totalPrice: true,
         patientName: true,
         patientPhone: true,
         patientNotes: true,
-        date: true,
         startTime: true,
         endTime: true,
-        totalPrice: true,
         managementToken: true,
         serviceType: { select: { name: true, duration: true, isVirtual: true } },
         user: { select: { clinicName: true, organizationId: true } },
       },
     });
-
-    if (!booking) {
-      console.warn(`[Webhook] Booking not found: ${bookingId}`);
-      return NextResponse.json(
-        { error: "Booking not found" },
-        { status: 404 }
-      );
+    if (booking?.paymentGateway !== "MIDTRANS") {
+      return NextResponse.json({ error: "Invalid notification" }, { status: 403 });
     }
 
-    // Skip if already paid (idempotent)
-    if (booking.paymentStatus === "PAID") {
-      return NextResponse.json({ status: "already_paid" });
-    }
-
-    // Map gateway status → our PaymentStatus
-    let newPaymentStatus: "PAID" | "FAILED" | "UNPAID";
-
-    switch (transactionStatus) {
-      case "capture":
-      case "settlement":
-        newPaymentStatus = "PAID";
-        break;
-      case "deny":
-      case "cancel":
-      case "expire":
-        newPaymentStatus = "FAILED";
-        break;
-      case "pending":
-      default:
-        newPaymentStatus = "UNPAID";
-        break;
-    }
-
-    // Update booking payment status
-    await prisma.booking.update({
-      where: { id: bookingId },
-      data: { paymentStatus: newPaymentStatus },
-    });
-
-    console.log(
-      `[Webhook] Booking ${bookingId}: ${booking.paymentStatus} → ${newPaymentStatus} (gateway: ${transactionStatus})`
+    const provider = new MidtransProvider(booking.user.organizationId);
+    const verified = await provider.verifyNotification(
+      notification, booking.id, booking.dpAmount || booking.totalPrice,
     );
+    switch (verified.status) {
+      case "REJECTED":
+        return NextResponse.json({ error: "Invalid notification" }, { status: 403 });
+      case "UNAVAILABLE":
+        console.warn("[Midtrans] Could not verify payment status. Callback will be retried.");
+        return NextResponse.json({ error: "Verification unavailable" }, { status: 503 });
+      case "PENDING":
+      case "FAILED":
+      case "DENIED_OR_CANCELLED":
+      case "REVIEW":
+        await applyMidtransStatus(booking.id, verified.status);
+        break;
+      case "IGNORED":
+        break;
+      case "PAID": {
+        const { confirmed } = await recordMidtransPayment(booking.id, verified.amount, verified.receivedAt);
+        if (!confirmed) break;
 
-    // If payment confirmed → auto-confirm booking + GCal + WhatsApp
-    if (newPaymentStatus === "PAID") {
-      // Auto-confirm booking when payment is received
-      const confirmation = await prisma.booking.updateMany({
-        where: { id: bookingId, status: "PENDING" },
-        data: { status: "CONFIRMED" },
-      });
-      if (confirmation.count === 0) {
-        return NextResponse.json({ status: "payment_recorded" });
+        after(async () => {
+          const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+          const organizationId = booking.user.organizationId;
+          const notification = notifyBookingConfirmed({
+            patientName: booking.patientName,
+            patientPhone: booking.patientPhone,
+            serviceName: booking.serviceType.name,
+            date: booking.startTime,
+            startTime: format(booking.startTime, "HH:mm"),
+            duration: booking.serviceType.duration,
+            clinicName: booking.user.clinicName || undefined,
+            organizationId,
+            manageUrl: `${appUrl}/booking/manage/${booking.managementToken}`,
+          });
+          const calendar = pushBookingToCalendar({
+            userId: booking.userId,
+            patientName: booking.patientName,
+            patientPhone: booking.patientPhone,
+            serviceName: booking.serviceType.name,
+            startTime: booking.startTime,
+            endTime: booking.endTime,
+            notes: booking.patientNotes,
+            clinicName: booking.user.clinicName,
+            organizationId,
+            isVirtual: booking.serviceType.isVirtual,
+            bookingId: booking.id,
+          }).catch(() => console.warn("[Midtrans] Calendar confirmation unavailable."));
+          await Promise.all([notification, calendar]);
+        });
+        break;
       }
-
-      // Build management URL for patient portal
-      const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-      const manageUrl = `${appUrl}/booking/manage/${booking.managementToken}`;
-
-      // Push to Google Calendar (with Meet link for virtual services)
-      pushBookingToCalendar({
-        userId: booking.userId,
-        patientName: booking.patientName,
-        patientPhone: booking.patientPhone,
-        serviceName: booking.serviceType.name,
-        startTime: booking.startTime,
-        endTime: booking.endTime,
-        notes: booking.patientNotes,
-        clinicName: booking.user?.clinicName,
-        organizationId: booking.user?.organizationId,
-        isVirtual: booking.serviceType.isVirtual,
-        bookingId: booking.id,
-      }).catch((err) => {
-        console.warn(`[Webhook] GCal push failed (non-blocking):`, err);
-      });
-
-      // Fire-and-forget WhatsApp notification (with manageUrl)
-      Promise.resolve(
-        notifyBookingConfirmed({
-          patientName: booking.patientName,
-          patientPhone: booking.patientPhone,
-          serviceName: booking.serviceType.name,
-          date: booking.date,
-          startTime: format(new Date(booking.startTime), "HH:mm"),
-          duration: booking.serviceType.duration,
-          clinicName: booking.user?.clinicName || undefined,
-          manageUrl,
-        })
-      ).catch(() => {});
-
-      console.log(`[Webhook] Booking ${bookingId} auto-confirmed after payment ✅`);
     }
 
-    return NextResponse.json({ status: "ok", paymentStatus: newPaymentStatus });
-  } catch (error) {
-    console.error("[Webhook] Error processing payment callback:", error);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return NextResponse.json({ status: "ok" });
+  } catch {
+    console.error("[Midtrans] Payment notification processing unavailable.");
+    return NextResponse.json({ error: "Processing unavailable" }, { status: 503 });
   }
 }
 
-// Also accept GET for health check
 export async function GET() {
   return NextResponse.json({
     service: "NexCal Payment Webhook",

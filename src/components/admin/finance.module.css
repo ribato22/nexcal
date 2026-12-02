@@ -1,0 +1,123 @@
+.finance {
+  display: grid; gap: clamp(1rem, 2vw, 1.5rem); min-width: 0;
+  color: var(--nc-ink); font-variant-numeric: tabular-nums;
+}
+.finance > * { min-width: 0; }
+.header { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
+.header p, .sectionHead p, .ledgerHead p { color: var(--nc-muted); font-size: .875rem; line-height: 1.5; margin: .35rem 0 0; }
+.overview, .activity, .lower { display: grid; gap: 1rem; min-width: 0; }
+.overview { grid-template-columns: 1.08fr 1fr; }
+.activity { grid-template-columns: minmax(0,1.6fr) minmax(0,1fr); }
+.lower { grid-template-columns: repeat(auto-fit,minmax(min(100%, 21rem),1fr)); }
+.panel, .metrics, .ledger, .reportSummary { min-width: 0; border: 1px solid var(--nc-line); border-radius: 14px; background: var(--nc-surface); }
+.panel, .ledgerHead { padding: clamp(1.05rem, 2vw, 1.55rem); }
+.cashCard, .reportTotal { background: #143f35; color: #f7fbf4; padding: clamp(1.3rem, 2.5vw, 2rem); }
+.cashCard { border-radius: 14px; display: flex; flex-direction: column; }
+.cashHead, .sectionHead, .ledgerHead, .filters, .dateForm, .focusBooking, .pagination { display: flex; justify-content: space-between; align-items: center; gap: .8rem; flex-wrap: wrap; }
+.cashHead h2, .reportTotal h2 { font-size: .95rem; font-weight: 600; }
+.cashHead > span, .comparison, .cashSources dt, .reportTotal p { color: #c4d6cb; font-size: .8rem; }
+.cashAmount, .reportTotal > strong { display: block; font-size: clamp(2.15rem, 3.7vw, 3.9rem); font-weight: 550; line-height: 1.12; letter-spacing: -.055em; margin-block: .9rem .25rem; overflow-wrap: anywhere; }
+.comparison { margin-bottom: 1.25rem; }
+.cashSources { margin-top: auto; display: flex; flex-wrap: wrap; gap: .8rem 2.1rem; padding-top: .9rem; border-top: 1px solid #527168; }
+.cashSources dd { font-size: 1rem; margin-top: .15rem; font-weight: 600; }
+.metrics { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); overflow: hidden; }
+.metrics > div { padding: clamp(.9rem, 1.7vw, 1.35rem); }
+.metrics > div:nth-child(2n) { border-left: 1px solid var(--nc-line); }
+.metrics > div:nth-child(n+3) { border-top: 1px solid var(--nc-line); }
+.metrics dt { font-size: .85rem; font-weight: 580; }
+.metrics dd { font-size: clamp(1.6rem,2.5vw,2.3rem); font-weight: 570; line-height: 1.18; letter-spacing: -.05em; margin: .3rem 0; }
+.metrics small, .metrics a, .agenda small { display: block; font-size: .77rem; line-height: 1.5; color: var(--nc-muted); }
+.metrics a, .textLink, .pagination a, .focusBooking a, .receiptTable a { color: var(--nc-accent); font-weight: 610; }
+.textLink { display: inline-flex; align-items: center; gap: .5rem; font-size: .85rem; padding-block: .3rem; }
+.finance a:hover { text-decoration: underline; text-underline-offset: .2em; }
+.sectionHead h2, .ledgerHead h2 { font-size: clamp(1.04rem,1.55vw,1.25rem); line-height: 1.25; letter-spacing: -.035em; font-weight: 630; }
+.switch { display: inline-flex; gap: 2px; padding: 3px; border-radius: 8px; border: 1px solid var(--nc-line); background: var(--nc-canvas); font-size: .78rem; }
+.switch > * { padding: .42rem .65rem; min-height: 34px; border-radius: 5px; color: var(--nc-muted); cursor: pointer; align-content: center; }
+.switch > [aria-pressed=true], .switch > [aria-current=page] { background: var(--nc-surface); color: var(--nc-ink); font-weight: 640; box-shadow: 0 1px 3px #10251c25; }
+.chart { --axis-width: 5.3rem; margin: 2.25rem .25rem .9rem 0; padding-left: var(--axis-width); }
+.plot { position: relative; height: 9.5rem; }
+.gridLine { position: absolute; inset-inline: 0; border-bottom: 1px dashed var(--nc-line); }
+.gridLine span { position: absolute; right: calc(100% + .65rem); transform: translateY(-50%); color: var(--nc-muted); font-size: .68rem; white-space: nowrap; }
+.bars { position: absolute; inset: 0; display: flex; gap: clamp(1px, .32vw, 6px); align-items: end; }
+.barCell { flex: 1; display: flex; height: 100%; align-items: end; }
+.bar { width: 100%; background: var(--nc-accent); border-radius: 3px 3px 0 0; }
+.axis { margin-top: .5rem; display: flex; justify-content: space-between; color: var(--nc-muted); font-size: .68rem; }
+.chartData { border-top: 1px solid var(--nc-line); padding-top: .5rem; font-size: .78rem; }
+.chartData summary { cursor: pointer; color: var(--nc-accent); width: fit-content; padding: .35rem .1rem; }
+.dataScroll { max-height: 15rem; overflow: auto; }
+.chartData table { width: 100%; text-align: left; }
+.chartData th, .chartData td { padding: .4rem; }
+.empty { display: grid; place-content: center; justify-items: center; gap: .65rem; min-height: 11rem; text-align: center; color: var(--nc-muted); font-size: .87rem; }
+.calendarDay { width: 3.25rem; padding-block: .26rem; border: 1px solid var(--nc-line); border-radius: 7px; color: var(--nc-ink); box-shadow: 0 3px 0 var(--nc-soft); }
+.calendarDay span { display: block; text-transform: uppercase; font-size: .62rem; font-weight: 650; color: var(--nc-muted); letter-spacing: .05em; border-bottom: 1px solid var(--nc-line); }
+.calendarDay strong { font-size: 1.25rem; font-weight: 580; }
+.emptyText { padding-block: 1.25rem; color: var(--nc-muted); font-size: .875rem; }
+.agenda { list-style: none; padding: 0; margin: .75rem 0; }
+.agenda li { display: flex; gap: .8rem; padding-block: .8rem; border-bottom: 1px solid var(--nc-line); }
+.agenda time { font-size: .84rem; color: var(--nc-accent); font-weight: 620; }
+.agenda strong, .receiptTable strong { font-size: .87rem; font-weight: 610; }
+.simpleTable, .receiptTable { border-collapse: collapse; width: 100%; text-align: left; font-size: .82rem; }
+.simpleTable { margin-top: .9rem; }
+.simpleTable td, .simpleTable th { padding: .7rem .2rem; }
+.simpleTable th, .receiptTable th { color: var(--nc-muted); font-weight: 560; font-size: .74rem; }
+.simpleTable :is(td,th):not(:first-child), .receiptTable :is(td,th):last-child { text-align: right; }
+.simpleTable tr:not(:last-child), .simpleTable thead, .receiptTable thead, .receiptTable tbody tr:not(:last-child) { border-bottom: 1px solid var(--nc-line); }
+.simpleTable td:first-child { overflow-wrap: anywhere; }
+.footnote { font-size: .77rem; line-height: 1.6; color: var(--nc-muted); }
+.filters { justify-content: flex-start; }
+.dateForm { justify-content: flex-start; font-size: .85rem; gap: .55rem; }
+.dateForm input, .dateForm button { min-height: 2.4rem; border: 1px solid var(--nc-line); border-radius: .48rem; padding: .35rem .7rem; color: var(--nc-ink); background: var(--nc-surface); }
+.dateForm button { font-weight: 610; cursor: pointer; }
+.dateForm label { color: var(--nc-muted); }
+.reportSummary { display: flex; flex-wrap: wrap; overflow: hidden; }
+.reportTotal { flex: 1.6 1 15rem; }
+.reportTotal > strong { font-size: clamp(2rem,3.4vw,3rem); margin-block: .65rem .5rem; }
+.sourceTotal { flex: 1 1 10rem; padding: clamp(1.1rem,2vw,1.8rem); align-content: center; border-left: 1px solid var(--nc-line); }
+.sourceTotal > div, .sourceName { display: inline-flex; align-items: center; gap: .45rem; font-size: .85rem; }
+.midtransMark, .cashierMark { width: .65rem; height: .65rem; display: inline-block; border-radius: 2px; flex-shrink: 0; }
+.midtransMark { background: var(--nc-accent); }
+.cashierMark { background: var(--nc-soft); border: 1px solid var(--nc-muted); }
+.sourceTotal strong { display: block; font-weight: 600; font-size: clamp(1.4rem,2.3vw,2rem); letter-spacing: -.045em; margin-block: .5rem .18rem; }
+.sourceTotal p, .receiptTable small { font-size: .78rem; color: var(--nc-muted); }
+.ledger { overflow: hidden; }
+.ledger > .emptyText { padding-inline: 1.4rem; }
+.receiptTable thead { background: var(--nc-canvas); border-top: 1px solid var(--nc-line); }
+.receiptTable td, .receiptTable th { padding: .85rem clamp(.65rem,2vw,1.5rem); }
+.receiptTable td:last-child { font-size: .95rem; font-weight: 650; white-space: nowrap; }
+.receiptTable small, .receiptTable td:nth-child(2) strong { display: block; }
+.receiptTable td:nth-child(2) { overflow-wrap: anywhere; }
+.receiptTable a { font-size: .72rem; text-underline-offset: .15rem; text-decoration: underline; }
+.focusBooking { border-left: 3px solid var(--nc-accent); padding: .45rem .9rem; background: var(--nc-soft); border-radius: .2rem; font-size: .8rem; }
+.focusBooking strong { display: block; font-weight: 590; overflow-wrap: anywhere; }
+.pagination { justify-content: flex-end; padding: .8rem 1.3rem; border-top: 1px solid var(--nc-line); font-size: .83rem; }
+.pagination span { margin-right: auto; }
+
+@media (max-width: 1050px) {
+  .activity { grid-template-columns: minmax(0,1.4fr) minmax(0,1fr); }
+}
+@media (max-width: 780px) {
+  .overview, .activity, .lower { grid-template-columns: 1fr; }
+  .cashAmount { font-size: clamp(2.2rem,8vw,3.5rem); }
+  .panel { padding: 1.05rem; }
+  .empty { min-height: 8rem; }
+}
+@media (max-width: 560px) {
+  .receiptTable, .receiptTable tbody { display: block; }
+  .receiptTable thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .receiptTable tbody tr { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .45rem .6rem; padding: .9rem 1rem; }
+  .receiptTable td { padding: 0; align-self: start; }
+  .receiptTable td:first-child { grid-area: 2 / 1; color: var(--nc-muted); font-size: .77rem; }
+  .receiptTable time small { display: inline; }
+  .receiptTable td:nth-child(2) { grid-area: 1 / 1; }
+  .receiptTable td:nth-child(3) { grid-area: 2 / 2; text-align: right; }
+  .receiptTable td:last-child { grid-area: 1 / 2; }
+  .sourceTotal { flex-basis: 42%; border-top: 1px solid var(--nc-line); }
+  .reportTotal { flex-basis: 100%; }
+  .dateForm { gap: .4rem; }
+  .chart { --axis-width: 4.35rem; }
+  .simpleTable { font-size: .78rem; }
+}
+@media (pointer: coarse) {
+  .switch > *, .dateForm input, .dateForm button, .chartData summary { min-height: 44px; }
+  .pagination a, .focusBooking a { display: inline-flex; align-items: center; min-height: 44px; }
+}

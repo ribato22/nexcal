@@ -2,6 +2,7 @@ import "dotenv/config";
 import { PrismaClient } from "@prisma/client/index.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { hash } from "bcryptjs";
+import { toDatabaseDate } from "../src/lib/booking-date";
 
 const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL! });
 const prisma = new PrismaClient({ adapter });
@@ -245,6 +246,7 @@ async function main() {
 
   const tomorrow = new Date(today);
   tomorrow.setDate(tomorrow.getDate() + 1);
+  const tomorrowDate = toDatabaseDate(tomorrow);
 
   // Dr. Budi — 2 bookings for tomorrow
   const budiBooking1Start = new Date(tomorrow);
@@ -259,7 +261,7 @@ async function main() {
       id: "bk-budi-001",
       userId: drBudi.id,
       serviceTypeId: konsultasiUmum.id,
-      date: tomorrow,
+      date: tomorrowDate,
       startTime: budiBooking1Start,
       endTime: budiBooking1End,
       patientName: "Ahmad Fauzi",
@@ -281,7 +283,7 @@ async function main() {
       id: "bk-budi-002",
       userId: drBudi.id,
       serviceTypeId: medicalCheckup.id,
-      date: tomorrow,
+      date: tomorrowDate,
       startTime: budiBooking2Start,
       endTime: budiBooking2End,
       patientName: "Rina Handayani",
@@ -305,7 +307,7 @@ async function main() {
       id: "bk-sari-001",
       userId: bidanSari.id,
       serviceTypeId: pemeriksaanKehamilan.id,
-      date: tomorrow,
+      date: tomorrowDate,
       startTime: sariBooking1Start,
       endTime: sariBooking1End,
       patientName: "Dewi Lestari",
@@ -327,7 +329,7 @@ async function main() {
       id: "bk-sari-002",
       userId: bidanSari.id,
       serviceTypeId: imunisasi.id,
-      date: tomorrow,
+      date: tomorrowDate,
       startTime: sariBooking2Start,
       endTime: sariBooking2End,
       patientName: "Putri Rahayu",
@@ -390,7 +392,7 @@ async function main() {
           id: bookingId,
           userId: svcPick.user.id,
           serviceTypeId: svcPick.svc.id,
-          date: bookingDate,
+          date: toDatabaseDate(bookingDate),
           startTime,
           endTime,
           patientName: patient,
@@ -398,6 +400,9 @@ async function main() {
           status,
           paymentStatus: "PAID",
           totalPrice: svcPick.svc.price,
+          receipts: svcPick.svc.price > 0
+            ? { create: { amount: svcPick.svc.price, source: "MANUAL", receivedAt: startTime } }
+            : undefined,
           dpAmount: Math.round(svcPick.svc.price * svcPick.svc.dpPercentage / 100),
           createdAt: startTime, // backdate createdAt for chart accuracy
         },

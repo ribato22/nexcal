@@ -1,12 +1,15 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@prisma/client";
+import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
-import { startOfDay, endOfDay, startOfWeek, endOfWeek, format } from "date-fns";
+import { startOfWeek, endOfWeek, format } from "date-fns";
 import { notifyBookingConfirmed, notifyBookingCancelled } from "@/lib/whatsapp";
 import { pushBookingToCalendar } from "@/lib/gcal";
 import { getDataScope } from "@/lib/rbac";
+import { PaymentActionError, recordCashBalance, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
 // ============================================================
 // Tipe & Interface
@@ -30,6 +33,9 @@ export interface BookingWithService {
   createdAt: Date;
   paymentStatus: string;
   totalPrice: number;
+  dpAmount: number;
+  amountReceived: number;
+  legacyPaymentReview: boolean;
   serviceType: {
     name: string;
     duration: number;
@@ -68,12 +74,15 @@ export async function getBookings(
     ];
   }
 
-  return prisma.booking.findMany({
+  return findBookingRows(where, "desc");
+}
+
+async function findBookingRows(where: Prisma.BookingWhereInput, order: "asc" | "desc"): Promise<BookingWithService[]> {
+  const bookings = await prisma.booking.findMany({
     where,
     select: {
       id: true,
       status: true,
-      date: true,
       startTime: true,
       endTime: true,
       patientName: true,
@@ -83,6 +92,9 @@ export async function getBookings(
       createdAt: true,
       paymentStatus: true,
       totalPrice: true,
+      dpAmount: true,
+      legacyPaymentReview: true,
+      receipts: { select: { amount: true } },
       serviceType: {
         select: { name: true, duration: true, color: true },
       },
@@ -91,8 +103,13 @@ export async function getBookings(
         select: { name: true },
       },
     },
-    orderBy: [{ date: "desc" }, { startTime: "desc" }],
-  }) as Promise<BookingWithService[]>;
+    orderBy: { startTime: order },
+  });
+
+  // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
+  return bookings.map(({ receipts, ...booking }) => ({
+    ...booking, date: toDatabaseDate(booking.startTime), amountReceived: totalReceived(receipts),
+  }));
 }
 
 // ============================================================
@@ -139,6 +156,7 @@ export async function updateBookingStatus(
     const booking = await prisma.booking.findFirst({
       where: { id: bookingId, ...scope.userFilter },
       include: {
+        receipts: { select: { amount: true } },
         serviceType: { select: { name: true, duration: true, isVirtual: true } },
         user: { select: { clinicName: true, organizationId: true } },
       },
@@ -149,21 +167,27 @@ export async function updateBookingStatus(
     }
 
     // Payment guard: prevent confirming unpaid bookings
-    if (status === "CONFIRMED" && booking.totalPrice > 0 && booking.paymentStatus !== "PAID") {
+    const depositReceived = booking.paymentStatus === "PARTIAL" && booking.dpAmount > 0 &&
+      totalReceived(booking.receipts) >= booking.dpAmount;
+    if (status === "CONFIRMED" && booking.totalPrice > 0 && booking.paymentStatus !== "PAID" && !depositReceived) {
       return {
         success: false,
-        error: "Reservasi berbayar harus lunas sebelum dikonfirmasi! Gunakan 'Tandai Lunas' terlebih dahulu.",
+        error: "Catat pembayaran atau verifikasi DP sebelum mengonfirmasi reservasi.",
       };
     }
 
-    // Update status
-    await prisma.booking.update({
-      where: { id: bookingId },
+    if (status === "CONFIRMED" && booking.status === "CONFIRMED") return { success: true, error: null };
+    if (status === "CONFIRMED" && booking.status !== "PENDING") {
+      return { success: false, error: "Hanya reservasi yang menunggu dapat dikonfirmasi." };
+    }
+    const updated = await prisma.booking.updateMany({
+      where: { id: bookingId, status: booking.status, ...(status === "CONFIRMED" && { paymentStatus: booking.paymentStatus }) },
       data: {
         status,
         cancelReason: status === "CANCELLED" ? (cancelReason || null) : null,
       },
     });
+    if (!updated.count) return { success: false, error: "Status reservasi telah berubah. Muat ulang daftar reservasi." };
 
     // Fire-and-forget WhatsApp notification
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
@@ -173,10 +197,11 @@ export async function updateBookingStatus(
       patientName: booking.patientName,
       patientPhone: booking.patientPhone,
       serviceName: booking.serviceType.name,
-      date: booking.date,
+      date: booking.startTime,
       startTime: format(booking.startTime, "HH:mm"),
       duration: booking.serviceType.duration,
       clinicName: booking.user.clinicName || undefined,
+      organizationId: booking.user.organizationId,
       manageUrl,
     };
 
@@ -205,8 +230,8 @@ export async function updateBookingStatus(
 
         // For virtual services, Meet link is REQUIRED — rollback confirmation
         if (booking.serviceType.isVirtual) {
-          await prisma.booking.update({
-            where: { id: bookingId },
+          await prisma.booking.updateMany({
+            where: { id: bookingId, status: "CONFIRMED" },
             data: { status: "PENDING" },
           });
           return {
@@ -233,35 +258,26 @@ export async function updateBookingStatus(
 // markAsPaid — Admin marks booking as paid (cash at counter)
 // ============================================================
 
-export async function markAsPaidAction(bookingId: string): Promise<{ success: boolean; error: string | null }> {
+export async function markAsPaidAction(bookingId: string, displayedBalance: number): Promise<UpdateStatusResult> {
+  return applyCashierAction(bookingId, { kind: "collect", amount: displayedBalance });
+}
+
+export async function reconcileLegacyPaymentAction(bookingId: string, decision: LegacyDecision, displayedReceived: number): Promise<UpdateStatusResult> {
+  return applyCashierAction(bookingId, { kind: "reconcile", decision, amount: displayedReceived });
+}
+
+async function applyCashierAction(bookingId: string, action: { kind: "collect"; amount: number } | { kind: "reconcile"; decision: LegacyDecision; amount: number }): Promise<UpdateStatusResult> {
   try {
     const scope = await getDataScope();
     if (!scope) return { success: false, error: "Unauthorized" };
 
-    const booking = await prisma.booking.findFirst({
-      where: { id: bookingId, ...scope.userFilter },
-      select: { id: true, paymentStatus: true, totalPrice: true },
-    });
-
-    if (!booking) return { success: false, error: "Reservasi tidak ditemukan." };
-
-    if (booking.paymentStatus === "PAID") {
-      return { success: false, error: "Reservasi sudah lunas." };
-    }
-
-    if (booking.totalPrice <= 0) {
-      return { success: false, error: "Reservasi ini gratis, tidak perlu ditandai lunas." };
-    }
-
-    await prisma.booking.update({
-      where: { id: bookingId },
-      data: { paymentStatus: "PAID" },
-    });
-
+    if (action.kind === "collect") await recordCashBalance(bookingId, scope.userFilter, action.amount);
+    else await reconcileLegacyPayment(bookingId, scope.userFilter, action.decision, action.amount);
     revalidatePath("/admin/bookings");
+    revalidatePath("/admin/dashboard");
     return { success: true, error: null };
-  } catch {
-    return { success: false, error: "Terjadi kesalahan sistem." };
+  } catch (error) {
+    return { success: false, error: error instanceof PaymentActionError ? error.message : "Terjadi kesalahan sistem." };
   }
 }
 
@@ -281,8 +297,6 @@ export async function getDashboardStats(): Promise<DashboardStats> {
   if (!scope) throw new Error("Unauthorized");
 
   const now = new Date();
-  const todayStart = startOfDay(now);
-  const todayEnd = endOfDay(now);
   const weekStart = startOfWeek(now, { weekStartsOn: 1 });
   const weekEnd = endOfWeek(now, { weekStartsOn: 1 });
 
@@ -296,7 +310,7 @@ export async function getDashboardStats(): Promise<DashboardStats> {
       prisma.booking.count({
         where: {
           ...scope.userFilter,
-          date: { gte: todayStart, lte: todayEnd },
+          startTime: bookingDayRange(now),
           status: { in: ["PENDING", "CONFIRMED"] },
         },
       }),
@@ -327,30 +341,9 @@ export async function getTodayBookings(): Promise<BookingWithService[]> {
 
   const now = new Date();
 
-  return prisma.booking.findMany({
-    where: {
-      ...scope.userFilter,
-      date: { gte: startOfDay(now), lte: endOfDay(now) },
-      status: { in: ["PENDING", "CONFIRMED"] },
-    },
-    select: {
-      id: true,
-      status: true,
-      date: true,
-      startTime: true,
-      endTime: true,
-      patientName: true,
-      patientPhone: true,
-      patientNotes: true,
-      cancelReason: true,
-      createdAt: true,
-      serviceType: {
-        select: { name: true, duration: true, color: true },
-      },
-      user: {
-        select: { name: true },
-      },
-    },
-    orderBy: { startTime: "asc" },
-  }) as Promise<BookingWithService[]>;
+  return findBookingRows({
+    ...scope.userFilter,
+    startTime: bookingDayRange(now),
+    status: { in: ["PENDING", "CONFIRMED"] },
+  }, "asc");
 }

@@ -1,6 +1,7 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
 import { auth } from "@/lib/auth";
 import { hash } from "bcryptjs";
 import { z } from "zod";
@@ -209,7 +210,30 @@ export async function deleteStaffAction(staffId: string): Promise<CreateStaffRes
     return { success: false, error: "Tidak dapat menghapus akun OWNER." };
   }
 
-  await prisma.user.delete({ where: { id: staffId } });
+  try {
+    const { count } = await prisma.user.deleteMany({
+      where: {
+        id: staffId,
+        organizationId: orgId,
+        role: "STAFF",
+        bookings: { none: { paymentStatus: "REVIEW" } },
+      },
+    });
+    if (count === 0) {
+      return {
+        success: false,
+        error: "Staf tidak dapat dihapus. Periksa status akun dan reservasi yang pembayarannya masih perlu ditinjau.",
+      };
+    }
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") {
+      return {
+        success: false,
+        error: "Staf tidak dapat dihapus karena akun ini memiliki riwayat reservasi atau pembayaran yang harus disimpan.",
+      };
+    }
+    throw error;
+  }
 
   revalidatePath("/admin/staff");
   return { success: true, error: null };

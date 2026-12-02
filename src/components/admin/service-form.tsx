@@ -1,10 +1,12 @@
 "use client";
 
-import { useActionState, useState, useTransition } from "react";
+import { OperationsDialog } from "./operations-dialog";
+
+import { useActionState, useEffect, useState, useTransition } from "react";
 import { createServiceAction, updateServiceAction, deleteServiceAction } from "@/actions/service-actions";
 
 const PRESET_COLORS = [
-  "#6366f1", "#3b82f6", "#06b6d4", "#10b981",
+  "#326b57", "#3b82f6", "#06b6d4", "#10b981",
   "#f59e0b", "#ef4444", "#ec4899", "#8b5cf6",
 ];
 
@@ -18,7 +20,7 @@ export function AddServiceButton() {
     <>
       <button
         onClick={() => setIsOpen(true)}
-        className="flex items-center gap-2 rounded-xl bg-linear-to-r from-blue-600 to-cyan-500 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-500/20 transition-all hover:shadow-xl hover:brightness-110 active:scale-[0.98]"
+        className="ops-primary"
       >
         <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
@@ -53,8 +55,8 @@ export function ServiceCardActions({ service }: { service: ServiceData }) {
   const [deleteOpen, setDeleteOpen] = useState(false);
 
   return (
-    <div className="relative">
-      <button
+    <div data-dialog-host className="relative" onKeyDown={event => { if (event.key === "Escape") { setMenuOpen(false); event.currentTarget.querySelector("button")?.focus(); } }}>
+      <button aria-label={"Aksi layanan " + service.name} aria-expanded={menuOpen}
         onClick={() => setMenuOpen(!menuOpen)}
         className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300"
       >
@@ -101,22 +103,25 @@ export function ServiceCardActions({ service }: { service: ServiceData }) {
 
 function DeleteServiceDialog({ service, onClose }: { service: ServiceData; onClose: () => void }) {
   const [isPending, startTransition] = useTransition();
+  const [error, setError] = useState<string | null>(null);
 
   function handleDelete() {
     startTransition(async () => {
-      await deleteServiceAction(service.id);
-      onClose();
+      const result = await deleteServiceAction(service.id);
+      if (result.success) onClose();
+      else setError(result.error || "Layanan belum dihapus. Coba lagi.");
     });
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
+    <OperationsDialog label="Hapus Layanan?" onClose={onClose}>
       <div className="mx-4 w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
         <h3 className="text-lg font-bold text-slate-900 dark:text-white">Hapus Layanan?</h3>
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
           Apakah Anda yakin ingin menghapus layanan <strong>{service.name}</strong>?
           {" "}Jika layanan ini memiliki booking, maka akan dinonaktifkan alih-alih dihapus permanen.
         </p>
+        {error && <p role="alert" className="ops-notice danger mt-3">{error}</p>}
         <div className="mt-5 flex gap-3">
           <button
             onClick={onClose}
@@ -133,7 +138,7 @@ function DeleteServiceDialog({ service, onClose }: { service: ServiceData; onClo
           </button>
         </div>
       </div>
-    </div>
+    </OperationsDialog>
   );
 }
 
@@ -156,22 +161,22 @@ function ServiceModal({ onClose, editData }: { onClose: () => void; editData?: S
   const [price, setPrice] = useState(editData?.price || 0);
   const [dpPercentage, setDpPercentage] = useState(editData?.dpPercentage || 0);
   const [description, setDescription] = useState(editData?.description || "");
-  const [color, setColor] = useState(editData?.color || "#6366f1");
+  const [color, setColor] = useState(editData?.color || "#326b57");
   const [isVirtual, setIsVirtual] = useState(editData?.isVirtual || false);
 
-  if (state.success) {
-    setTimeout(() => onClose(), 300);
-  }
+  useEffect(() => {
+    if (state.success) onClose();
+  }, [state.success, onClose]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
+    <OperationsDialog label={isEdit ? "Edit layanan" : "Tambah layanan"} onClose={onClose}>
       <div className="mx-4 w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
         {/* Header */}
         <div className="mb-5 flex items-center justify-between">
           <h2 className="text-lg font-bold text-slate-900 dark:text-white">
             {isEdit ? "Edit Layanan" : "Tambah Layanan Baru"}
           </h2>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+          <button type="button" aria-label="Tutup formulir layanan" onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
             <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" />
             </svg>
@@ -180,13 +185,13 @@ function ServiceModal({ onClose, editData }: { onClose: () => void; editData?: S
 
         {/* Feedback */}
         {state.error && (
-          <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-400">
-            ❌ {state.error}
+          <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-400">
+            {state.error}
           </div>
         )}
         {state.success && (
-          <div className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-800 dark:bg-green-950/30 dark:text-green-400">
-            ✅ {isEdit ? "Layanan berhasil diperbarui!" : "Layanan berhasil ditambahkan!"}
+          <div role="status" className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-800 dark:bg-green-950/30 dark:text-green-400">
+            {isEdit ? "Layanan berhasil diperbarui!" : "Layanan berhasil ditambahkan!"}
           </div>
         )}
 
@@ -201,8 +206,8 @@ function ServiceModal({ onClose, editData }: { onClose: () => void; editData?: S
         >
           {/* Name */}
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Nama Layanan *</label>
-            <input
+            <label htmlFor="edit-service-name" className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Nama Layanan *</label>
+            <input id="edit-service-name"
               type="text" value={name} onChange={(e) => setName(e.target.value)}
               placeholder="Konsultasi Umum" required
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
@@ -212,15 +217,15 @@ function ServiceModal({ onClose, editData }: { onClose: () => void; editData?: S
           {/* Duration + Buffer */}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Durasi (menit) *</label>
-              <input type="number" value={duration} onChange={(e) => setDuration(Number(e.target.value))}
+              <label htmlFor="edit-service-duration" className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Durasi (menit) *</label>
+              <input id="edit-service-duration" type="number" value={duration} onChange={(e) => setDuration(Number(e.target.value))}
                 min={5} max={480}
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
             </div>
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Jeda (menit)</label>
-              <input type="number" value={bufferTime} onChange={(e) => setBufferTime(Number(e.target.value))}
+              <label htmlFor="edit-service-buffer" className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Jeda (menit)</label>
+              <input id="edit-service-buffer" type="number" value={bufferTime} onChange={(e) => setBufferTime(Number(e.target.value))}
                 min={0} max={60}
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
@@ -230,15 +235,15 @@ function ServiceModal({ onClose, editData }: { onClose: () => void; editData?: S
           {/* Price + DP */}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Harga (Rp)</label>
-              <input type="number" value={price} onChange={(e) => setPrice(Number(e.target.value))}
+              <label htmlFor="edit-service-price" className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Harga (Rp)</label>
+              <input id="edit-service-price" type="number" value={price} onChange={(e) => setPrice(Number(e.target.value))}
                 min={0} step={1000}
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
             </div>
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">DP (%)</label>
-              <input type="number" value={dpPercentage} onChange={(e) => setDpPercentage(Number(e.target.value))}
+              <label htmlFor="edit-service-deposit" className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">DP (%)</label>
+              <input id="edit-service-deposit" type="number" value={dpPercentage} onChange={(e) => setDpPercentage(Number(e.target.value))}
                 min={0} max={100}
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
@@ -247,8 +252,8 @@ function ServiceModal({ onClose, editData }: { onClose: () => void; editData?: S
 
           {/* Description */}
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Deskripsi</label>
-            <textarea value={description} onChange={(e) => setDescription(e.target.value)}
+            <label htmlFor="edit-service-description" className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Deskripsi</label>
+            <textarea id="edit-service-description" value={description} onChange={(e) => setDescription(e.target.value)}
               rows={2} placeholder="Deskripsi singkat layanan..."
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
@@ -258,7 +263,7 @@ function ServiceModal({ onClose, editData }: { onClose: () => void; editData?: S
           <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-slate-800/50">
             <div>
               <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                🎥 Konsultasi Online
+                Konsultasi Online
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Otomatis buat link Google Meet saat booking dikonfirmasi
@@ -266,6 +271,7 @@ function ServiceModal({ onClose, editData }: { onClose: () => void; editData?: S
             </div>
             <button
               type="button"
+              role="switch" aria-checked={isVirtual} aria-label="Konsultasi online"
               onClick={() => setIsVirtual(!isVirtual)}
               className={`relative h-6 w-11 rounded-full transition-colors ${isVirtual ? "bg-blue-600" : "bg-slate-300 dark:bg-slate-600"}`}
             >
@@ -277,27 +283,27 @@ function ServiceModal({ onClose, editData }: { onClose: () => void; editData?: S
 
           {/* Color */}
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Warna</label>
-            <div className="flex items-center gap-2">
+            <label htmlFor="service-custom-color" className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Warna</label>
+            <div className="flex flex-wrap items-center gap-2">
               {PRESET_COLORS.map((c) => (
-                <button key={c} type="button" onClick={() => setColor(c)}
+                <button key={c} aria-label={"Warna " + c} aria-pressed={color === c} type="button" onClick={() => setColor(c)}
                   className={`h-7 w-7 rounded-full transition-transform ${color === c ? "scale-125 ring-2 ring-blue-500 ring-offset-2 dark:ring-offset-slate-900" : "hover:scale-110"}`}
                   style={{ backgroundColor: c }}
                 />
               ))}
-              <input type="color" value={color} onChange={(e) => setColor(e.target.value)}
+              <input id="service-custom-color" type="color" value={color} onChange={(e) => setColor(e.target.value)}
                 className="ml-2 h-7 w-7 cursor-pointer rounded border-0"
               />
             </div>
           </div>
 
           <button type="submit" disabled={isPending || !name}
-            className="w-full rounded-xl bg-linear-to-r from-blue-600 to-cyan-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-500/20 transition-all hover:shadow-xl hover:brightness-110 active:scale-[0.98] disabled:opacity-60"
+            className="ops-primary w-full"
           >
-            {isPending ? "Menyimpan..." : isEdit ? "💾 Perbarui Layanan" : "💾 Simpan Layanan"}
+            {isPending ? "Menyimpan..." : isEdit ? "Perbarui Layanan" : "Simpan Layanan"}
           </button>
         </form>
       </div>
-    </div>
+    </OperationsDialog>
   );
 }

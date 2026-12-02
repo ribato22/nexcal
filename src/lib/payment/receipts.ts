@@ -1,0 +1,124 @@
+import type { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import type { DataScope } from "@/lib/rbac";
+
+export class PaymentActionError extends Error {}
+
+type BookingScope = DataScope["userFilter"];
+
+// Read the receipts after taking the lock so cashier and webhook see each other's committed work.
+async function lockBooking(tx: Prisma.TransactionClient, id: string, scope?: BookingScope) {
+  await tx.$queryRaw`SELECT id FROM bookings WHERE id = ${id} FOR UPDATE`;
+  const booking = await tx.booking.findFirst({
+    where: { id, ...scope },
+    select: {
+      id: true, status: true, paymentStatus: true, totalPrice: true, dpAmount: true,
+      paymentGateway: true, legacyPaymentReview: true,
+      receipts: { select: { source: true, amount: true, receivedAt: true } },
+    },
+  });
+  if (!booking) throw new PaymentActionError("Reservasi tidak ditemukan.");
+  return booking;
+}
+
+export function totalReceived(receipts: { amount: number }[]) {
+  return receipts.reduce((total, receipt) => total + receipt.amount, 0);
+}
+
+function balanceStatus(received: number, price: number) {
+  if (received > price) return "REVIEW";
+  if (received === price) return "PAID";
+  return received > 0 ? "PARTIAL" : "UNPAID";
+}
+
+export function recordMidtransPayment(bookingId: string, amount: number, providerTime: Date | null) {
+  return prisma.$transaction(async tx => {
+    const booking = await lockBooking(tx, bookingId);
+    if (booking.paymentGateway !== "MIDTRANS" || !Number.isSafeInteger(amount) || amount <= 0 ||
+        amount !== (booking.dpAmount || booking.totalPrice) || (providerTime !== null && !Number.isFinite(+providerTime))) {
+      throw new Error("Pembayaran tidak sesuai dengan tagihan Midtrans.");
+    }
+    const online = booking.receipts.find(r => r.source === "MIDTRANS");
+    if (online) {
+      if (online.receivedAt === null && providerTime) {
+        await tx.paymentReceipt.update({
+          where: { bookingId_source: { bookingId, source: "MIDTRANS" } }, data: { receivedAt: providerTime },
+        });
+      }
+      return { confirmed: false };
+    }
+    const historic = booking.legacyPaymentReview || booking.receipts.some(r => r.source === "LEGACY");
+    const receivedAt = providerTime ?? (historic ? null : new Date());
+    await tx.paymentReceipt.create({ data: { bookingId, amount, receivedAt, source: "MIDTRANS" } });
+
+    const received = totalReceived(booking.receipts) + amount;
+    const legacyPaymentReview = booking.legacyPaymentReview && received < booking.totalPrice;
+    // Confirming an old DP establishes only the online portion of the historical balance.
+    const unresolved = booking.status === "CANCELLED" || booking.paymentStatus === "REFUNDED" ||
+      (booking.paymentStatus === "REVIEW" && !booking.legacyPaymentReview) || legacyPaymentReview;
+    const paymentStatus = unresolved ? "REVIEW" : balanceStatus(received, booking.totalPrice);
+    const confirmed = booking.status === "PENDING" && (paymentStatus === "PAID" || paymentStatus === "PARTIAL");
+    await tx.booking.update({
+      where: { id: bookingId },
+      data: { paymentStatus, legacyPaymentReview, ...(confirmed && { status: "CONFIRMED" }) },
+    });
+    return { confirmed };
+  });
+}
+
+export function applyMidtransStatus(bookingId: string, event: "PENDING" | "FAILED" | "REVIEW" | "DENIED_OR_CANCELLED") {
+  if (event === "PENDING") return Promise.resolve();
+  return prisma.$transaction(async tx => {
+    const booking = await lockBooking(tx, bookingId);
+    if (booking.paymentGateway !== "MIDTRANS" || booking.paymentStatus === "REFUNDED") return;
+    const hasOnlineReceipt = booking.receipts.some(r => r.source === "MIDTRANS");
+    if (event === "REVIEW" || (event === "DENIED_OR_CANCELLED" && hasOnlineReceipt)) {
+      await tx.booking.update({ where: { id: bookingId }, data: { paymentStatus: "REVIEW", legacyPaymentReview: false } });
+    } else if (!booking.receipts.length && booking.paymentStatus === "UNPAID") {
+      await tx.booking.update({ where: { id: bookingId }, data: { paymentStatus: "FAILED" } });
+    }
+  });
+}
+
+function checkDisplayedAmount(actual: number, displayed: number) {
+  if (displayed !== actual) throw new PaymentActionError("Saldo telah berubah. Periksa nominal terbaru sebelum mencatat pembayaran.");
+}
+
+export function recordCashBalance(bookingId: string, scope: BookingScope, displayedBalance: number) {
+  return prisma.$transaction(async tx => {
+    const booking = await lockBooking(tx, bookingId, scope);
+    if (booking.paymentStatus === "PAID" &&
+        booking.receipts.some(r => r.source === "MANUAL" && r.amount === displayedBalance)) return;
+    if (["REFUNDED", "REVIEW"].includes(booking.paymentStatus) || ["CANCELLED", "NO_SHOW"].includes(booking.status)) {
+      throw new PaymentActionError("Reservasi ini tidak dapat ditagih melalui kasir.");
+    }
+    const amount = booking.totalPrice - totalReceived(booking.receipts);
+    checkDisplayedAmount(amount, displayedBalance);
+    if (amount <= 0) throw new PaymentActionError("Tidak ada sisa pembayaran.");
+    await tx.paymentReceipt.create({ data: { bookingId, amount, source: "MANUAL", receivedAt: new Date() } });
+    await tx.booking.update({ where: { id: bookingId }, data: { paymentStatus: "PAID" } });
+  });
+}
+
+export type LegacyDecision = "RECORDED_ONLY" | "CASH_SETTLED";
+
+export function reconcileLegacyPayment(bookingId: string, scope: BookingScope, decision: LegacyDecision, displayedReceived: number) {
+  return prisma.$transaction(async tx => {
+    const booking = await lockBooking(tx, bookingId, scope);
+    if (booking.paymentStatus !== "REVIEW" || !booking.legacyPaymentReview) {
+      throw new PaymentActionError("Reservasi ini tidak menunggu verifikasi pembayaran lama.");
+    }
+    if (decision !== "RECORDED_ONLY" && decision !== "CASH_SETTLED") throw new PaymentActionError("Pilihan tidak valid.");
+    let received = totalReceived(booking.receipts);
+    checkDisplayedAmount(received, displayedReceived);
+    if (decision === "CASH_SETTLED" && received < booking.totalPrice) {
+      await tx.paymentReceipt.create({ data: {
+        bookingId, amount: booking.totalPrice - received, source: "LEGACY", receivedAt: null,
+      } });
+      received = booking.totalPrice;
+    }
+    await tx.booking.update({ where: { id: bookingId }, data: {
+      paymentStatus: balanceStatus(received, booking.totalPrice), legacyPaymentReview: false, paymentUrl: null,
+    } });
+  });
+}

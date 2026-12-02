@@ -9,9 +9,12 @@
  *   STAFF → hanya data milik sendiri
  */
 
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getDataScope } from "@/lib/rbac";
 import {
+  addDays,
+  addMonths,
   startOfMonth,
   endOfMonth,
   subMonths,
@@ -19,18 +22,23 @@ import {
   endOfDay,
   subDays,
   format,
+  isValid,
+  parseISO,
 } from "date-fns";
+import { id as localeId } from "date-fns/locale";
 
 // ============================================================
 // Types
 // ============================================================
 
 export interface RevenueStats {
-  currentMonth: number;   // Pendapatan bulan ini (PAID only)
-  previousMonth: number;  // Pendapatan bulan lalu
-  growthPercent: number;   // Pertumbuhan (%)
-  paidCount: number;       // Jumlah booking PAID bulan ini
-  unpaidCount: number;     // Jumlah booking UNPAID bulan ini
+  currentMonth: number;   // Kas bruto diterima bulan ini
+  previousMonth: number;  // Kas bruto diterima bulan lalu
+  midtrans: number;
+  cashier: number;
+  growthPercent: number | null; // Perubahan terhadap bulan lalu, jika ada kas masuk
+  paidCount: number;       // Reservasi berbayar terjadwal yang lunas
+  unpaidCount: number;     // Reservasi berbayar terjadwal yang belum lunas
 }
 
 export interface BookingSummaryStats {
@@ -82,250 +90,186 @@ export async function getAnalytics(): Promise<AnalyticsDashboard> {
 
   const now = new Date();
   const currentMonthStart = startOfMonth(now);
-  const currentMonthEnd = endOfMonth(now);
-  const prevMonthStart = startOfMonth(subMonths(now, 1));
-  const prevMonthEnd = endOfMonth(subMonths(now, 1));
-
-  // 30-day window for trend
   const trendStart = startOfDay(subDays(now, 29));
-  const trendEnd = endOfDay(now);
-
   const baseFilter = scope.userFilter;
+  const monthlyAppointments = {
+    ...baseFilter,
+    startTime: { gte: currentMonthStart, lte: endOfMonth(now) },
+    status: { notIn: ["CANCELLED", "NO_SHOW"] },
+  } satisfies Prisma.BookingWhereInput;
 
-  // Parallel queries for maximum performance
-  const [
-    currentMonthPaid,
-    prevMonthPaid,
-    unpaidThisMonth,
-    completedAll,
-    cancelledAll,
-    noShowAll,
-    topServicesRaw,
-    trendBookings,
-    providerBookings,
-  ] = await Promise.all([
-    // Revenue: bulan ini (PAID + non-cancelled/no-show)
-    prisma.booking.aggregate({
+  const [receipts, previousReceipts, appointmentGroups, paymentGroups, finishedGroups, trendBookings] = await Promise.all([
+    // A payment may arrive in a different month from the appointment, even after cancellation.
+    prisma.paymentReceipt.findMany({
       where: {
-        ...baseFilter,
-        paymentStatus: "PAID",
-        status: { in: ["PENDING", "CONFIRMED", "COMPLETED"] },
-        date: { gte: currentMonthStart, lte: currentMonthEnd },
+        booking: baseFilter,
+        receivedAt: { gte: new Date(Math.min(+trendStart, +currentMonthStart)), lte: now },
       },
-      _sum: { totalPrice: true },
-      _count: true,
+      select: { amount: true, source: true, receivedAt: true, booking: { select: { serviceTypeId: true, userId: true } } },
     }),
-
-    // Revenue: bulan lalu (PAID + non-cancelled/no-show)
-    prisma.booking.aggregate({
-      where: {
-        ...baseFilter,
-        paymentStatus: "PAID",
-        status: { in: ["PENDING", "CONFIRMED", "COMPLETED"] },
-        date: { gte: prevMonthStart, lte: prevMonthEnd },
-      },
-      _sum: { totalPrice: true },
+    prisma.paymentReceipt.aggregate({
+      where: { booking: baseFilter, receivedAt: { gte: startOfMonth(subMonths(now, 1)), lt: currentMonthStart } },
+      _sum: { amount: true },
     }),
-
-    // UNPAID this month
-    prisma.booking.count({
-      where: {
-        ...baseFilter,
-        paymentStatus: "UNPAID",
-        totalPrice: { gt: 0 },
-        date: { gte: currentMonthStart, lte: currentMonthEnd },
-      },
-    }),
-
-    // Completed all-time
-    prisma.booking.count({
-      where: { ...baseFilter, status: "COMPLETED" },
-    }),
-
-    // Cancelled all-time
-    prisma.booking.count({
-      where: { ...baseFilter, status: "CANCELLED" },
-    }),
-
-    // No-show all-time
-    prisma.booking.count({
-      where: { ...baseFilter, status: "NO_SHOW" },
-    }),
-
-    // Top services: booking count + revenue (bulan ini, exclude CANCELLED/NO_SHOW)
     prisma.booking.groupBy({
-      by: ["serviceTypeId"],
-      where: {
-        ...baseFilter,
-        date: { gte: currentMonthStart, lte: currentMonthEnd },
-        status: { in: ["PENDING", "CONFIRMED", "COMPLETED"] },
-      },
+      by: ["serviceTypeId", "userId", "status"],
+      where: monthlyAppointments,
       _count: true,
-      _sum: { totalPrice: true },
-      orderBy: { _count: { serviceTypeId: "desc" } },
-      take: 5,
     }),
-
-    // 30-day trend: all bookings
+    prisma.booking.groupBy({
+      by: ["paymentStatus"],
+      where: { ...monthlyAppointments, totalPrice: { gt: 0 } },
+      _count: true,
+    }),
+    prisma.booking.groupBy({
+      by: ["status"],
+      where: { ...baseFilter, status: { in: ["COMPLETED", "CANCELLED", "NO_SHOW"] } },
+      _count: true,
+    }),
     prisma.booking.findMany({
-      where: {
-        ...baseFilter,
-        date: { gte: trendStart, lte: trendEnd },
-        status: { notIn: ["CANCELLED"] },
-      },
-      select: {
-        date: true,
-        totalPrice: true,
-        paymentStatus: true,
-      },
-    }),
-
-    // Provider performance (Owner only, exclude CANCELLED/NO_SHOW)
-    prisma.booking.groupBy({
-      by: ["userId"],
-      where: {
-        ...baseFilter,
-        date: { gte: currentMonthStart, lte: currentMonthEnd },
-        status: { in: ["PENDING", "CONFIRMED", "COMPLETED"] },
-      },
-      _count: true,
-      _sum: { totalPrice: true },
+      where: { ...baseFilter, startTime: { gte: trendStart, lte: endOfDay(now) }, status: { not: "CANCELLED" } },
+      select: { startTime: true },
     }),
   ]);
 
-  // ---------- Process Revenue ----------
-  const currentRevenue = currentMonthPaid._sum.totalPrice || 0;
-  const previousRevenue = prevMonthPaid._sum.totalPrice || 0;
-  const growthPercent = previousRevenue > 0
-    ? Math.round(((currentRevenue - previousRevenue) / previousRevenue) * 100)
-    : currentRevenue > 0 ? 100 : 0;
-
-  // ---------- Process Top Services (enrich with names) ----------
-  const serviceIds = topServicesRaw.map((s: { serviceTypeId: string }) => s.serviceTypeId);
-  const serviceDetails = await prisma.serviceType.findMany({
-    where: { id: { in: serviceIds } },
-    select: { id: true, name: true, color: true },
-  });
-  const serviceMap = new Map(serviceDetails.map((s: { id: string; name: string; color: string | null }) => [s.id, s]));
-
-  const topServices: TopService[] = topServicesRaw.map((s: { serviceTypeId: string; _count: number; _sum: { totalPrice: number | null } }) => {
-    const detail = serviceMap.get(s.serviceTypeId) as { id: string; name: string; color: string | null } | undefined;
-    return {
-      serviceId: s.serviceTypeId,
-      serviceName: detail?.name || "Unknown",
-      serviceColor: detail?.color || null,
-      bookingCount: s._count,
-      revenue: s._sum.totalPrice || 0,
-    };
-  });
-
-  // ---------- Process Provider Performance ----------
-  const userIds = providerBookings.map((p: { userId: string }) => p.userId);
-  const userDetails = await prisma.user.findMany({
-    where: { id: { in: userIds } },
-    select: { id: true, name: true },
-  });
-  const userMap = new Map(userDetails.map((u: { id: string; name: string }) => [u.id, u]));
-
-  // Also need completed counts per provider
-  const completedByProvider = await prisma.booking.groupBy({
-    by: ["userId"],
-    where: {
-      ...baseFilter,
-      date: { gte: currentMonthStart, lte: currentMonthEnd },
-      status: "COMPLETED",
-    },
-    _count: true,
-  });
-  const completedMap = new Map(completedByProvider.map((c: { userId: string; _count: number }) => [c.userId, c._count]));
-
-  const providerPerformance: ProviderPerformance[] = providerBookings
-    .map((p: { userId: string; _count: number; _sum: { totalPrice: number | null } }) => {
-      const user = userMap.get(p.userId) as { id: string; name: string } | undefined;
-      return {
-        userId: p.userId,
-        userName: user?.name || "Unknown",
-        bookingCount: p._count,
-        completedCount: completedMap.get(p.userId) || 0,
-        revenue: p._sum.totalPrice || 0,
-      };
-    })
-    .sort((a: ProviderPerformance, b: ProviderPerformance) => b.revenue - a.revenue);
-
-  // ---------- Process Daily Trend ----------
-  // Use local date components (getFullYear/getMonth/getDate) to avoid
-  // UTC vs local timezone mismatch that causes key collisions.
-  function toLocalDateKey(d: Date): string {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
+  const services = new Map<string, { bookingCount: number; revenue: number }>();
+  const providers = new Map<string, { bookingCount: number; completedCount: number; revenue: number }>();
+  function serviceTotals(id: string) {
+    let entry = services.get(id);
+    if (!entry) {
+      entry = { bookingCount: 0, revenue: 0 };
+      services.set(id, entry);
+    }
+    return entry;
+  }
+  function providerTotals(id: string) {
+    let entry = providers.get(id);
+    if (!entry) {
+      entry = { bookingCount: 0, completedCount: 0, revenue: 0 };
+      providers.set(id, entry);
+    }
+    return entry;
   }
 
-  const trendMap = new Map<string, { bookings: number; revenue: number }>();
-  for (let i = 0; i < 30; i++) {
-    const d = subDays(now, 29 - i);
-    const key = toLocalDateKey(d);
-    trendMap.set(key, { bookings: 0, revenue: 0 });
+  for (const group of appointmentGroups) {
+    serviceTotals(group.serviceTypeId).bookingCount += group._count;
+    const provider = providerTotals(group.userId);
+    provider.bookingCount += group._count;
+    if (group.status === "COMPLETED") provider.completedCount += group._count;
   }
 
-  let matchedCount = 0;
-  for (const b of trendBookings) {
-    const bDate = new Date(b.date);
-    const key = toLocalDateKey(bDate);
-    const entry = trendMap.get(key);
-    if (entry) {
-      entry.bookings += 1;
-      matchedCount++;
-      if (b.paymentStatus === "PAID") {
-        entry.revenue += b.totalPrice;
-      }
+  const trend = new Map<string, DailyTrend>();
+  for (let i = 29; i >= 0; i--) {
+    const day = subDays(now, i);
+    const date = format(day, "yyyy-MM-dd");
+    trend.set(date, { date, label: format(day, "dd MMM", { locale: localeId }), bookings: 0, revenue: 0 });
+  }
+  for (const booking of trendBookings) {
+    const day = trend.get(format(booking.startTime, "yyyy-MM-dd"));
+    if (day) day.bookings++;
+  }
+
+  let currentRevenue = 0;
+  let midtrans = 0;
+  let cashier = 0;
+  for (const { amount, source, receivedAt, booking } of receipts) {
+    if (!receivedAt) continue;
+    const day = trend.get(format(receivedAt, "yyyy-MM-dd"));
+    if (day) day.revenue += amount;
+    if (receivedAt >= currentMonthStart) {
+      currentRevenue += amount;
+      if (source === "MIDTRANS") midtrans += amount;
+      if (source === "MANUAL") cashier += amount;
+      serviceTotals(booking.serviceTypeId).revenue += amount;
+      providerTotals(booking.userId).revenue += amount;
     }
   }
 
-  // Debug: log trend data to terminal
-  console.log(`[Analytics] Trend: ${trendBookings.length} bookings queried, ${matchedCount} matched to 30-day window`);
-  if (trendBookings.length > 0 && matchedCount === 0) {
-    const sample = trendBookings[0];
-    const sampleDate = new Date(sample.date);
-    console.log(`[Analytics] Sample booking date raw:`, sample.date);
-    console.log(`[Analytics] Sample as Date:`, sampleDate.toString());
-    console.log(`[Analytics] Sample local key:`, toLocalDateKey(sampleDate));
-    console.log(`[Analytics] TrendMap keys (first 5):`, [...trendMap.keys()].slice(0, 5));
-  }
-
-  const dailyTrend: DailyTrend[] = Array.from(trendMap.entries()).map(
-    ([dateStr, data]) => ({
-      date: dateStr,
-      label: format(new Date(dateStr + "T12:00:00"), "dd MMM"),
-      bookings: data.bookings,
-      revenue: data.revenue,
-    })
-  );
-
-  // ---------- Booking Summary ----------
-  const totalFinished = completedAll + cancelledAll + noShowAll;
-  const cancellationRate = totalFinished > 0
-    ? Math.round(((cancelledAll + noShowAll) / totalFinished) * 100)
-    : 0;
+  const rankedServices = Array.from(services).sort(([idA, a], [idB, b]) =>
+    b.bookingCount - a.bookingCount || b.revenue - a.revenue || idA.localeCompare(idB)
+  ).slice(0, 5);
+  const [serviceDetails, userDetails] = await Promise.all([
+    prisma.serviceType.findMany({
+      where: { id: { in: rankedServices.map(([id]) => id) } },
+      select: { id: true, name: true, color: true },
+    }),
+    prisma.user.findMany({
+      where: { id: { in: Array.from(providers.keys()) } },
+      select: { id: true, name: true },
+    }),
+  ]);
+  const serviceById = new Map(serviceDetails.map(service => [service.id, service]));
+  const previousRevenue = previousReceipts._sum.amount ?? 0;
+  const payments = new Map(paymentGroups.map(group => [group.paymentStatus, group._count]));
+  const finished = new Map(finishedGroups.map(group => [group.status, group._count]));
+  const totalCompleted = finished.get("COMPLETED") ?? 0;
+  const totalCancelled = finished.get("CANCELLED") ?? 0;
+  const totalNoShow = finished.get("NO_SHOW") ?? 0;
+  const totalFinished = totalCompleted + totalCancelled + totalNoShow;
 
   return {
     revenue: {
       currentMonth: currentRevenue,
+      midtrans,
+      cashier,
       previousMonth: previousRevenue,
-      growthPercent,
-      paidCount: currentMonthPaid._count,
-      unpaidCount: unpaidThisMonth,
+      growthPercent: previousRevenue > 0
+        ? Math.round(((currentRevenue - previousRevenue) / previousRevenue) * 100)
+        : null,
+      paidCount: payments.get("PAID") ?? 0,
+      unpaidCount: (payments.get("UNPAID") ?? 0) + (payments.get("PARTIAL") ?? 0) + (payments.get("FAILED") ?? 0),
     },
     bookingSummary: {
-      totalCompleted: completedAll,
-      totalCancelled: cancelledAll,
-      totalNoShow: noShowAll,
-      cancellationRate,
+      totalCompleted, totalCancelled, totalNoShow,
+      cancellationRate: totalFinished ? Math.round(((totalCancelled + totalNoShow) / totalFinished) * 100) : 0,
     },
-    topServices,
-    providerPerformance,
-    dailyTrend,
+    topServices: rankedServices.map(([serviceId, totals]) => ({
+      serviceId,
+      serviceName: serviceById.get(serviceId)?.name ?? "Layanan",
+      serviceColor: serviceById.get(serviceId)?.color ?? null,
+      ...totals,
+    })),
+    providerPerformance: userDetails.map(user => ({
+      userId: user.id, userName: user.name, ...providers.get(user.id)!,
+    })).sort((a, b) => b.revenue - a.revenue || b.bookingCount - a.bookingCount || a.userName.localeCompare(b.userName)),
+    dailyTrend: Array.from(trend.values()),
     isOwner: scope.role === "OWNER",
   };
+}
+
+// Use the dashboard's calendar and receipt timestamps for both date filters and totals.
+export async function getReceiptReport(periodInput = "", bookingId = "", pageInput = 1) {
+  const scope = await getDataScope();
+  if (!scope) throw new Error("Unauthorized");
+  const now = new Date();
+  const parsed = /^\d{4}-\d{2}(-\d{2})?$/.test(periodInput) ? parseISO(periodInput) : null;
+  const valid = parsed && isValid(parsed) && format(parsed, periodInput.length === 10 ? "yyyy-MM-dd" : "yyyy-MM") === periodInput;
+  const daily = Boolean(valid && periodInput.length === 10);
+  const start = valid ? parsed : startOfMonth(now);
+  const period = format(start, daily ? "yyyy-MM-dd" : "yyyy-MM");
+  const until = daily ? addDays(start, 1) : addMonths(start, 1);
+  const filter = {
+    booking: scope.userFilter,
+    ...(bookingId && { bookingId }),
+    receivedAt: { gte: start, lt: until, lte: now },
+  } satisfies Prisma.PaymentReceiptWhereInput;
+  const pageSize = 25;
+  // A concurrent receipt must appear in both the totals and the ledger or in neither.
+  return prisma.$transaction(async tx => {
+    const groups = await tx.paymentReceipt.groupBy({
+      by: ["source"], where: filter, _sum: { amount: true }, _count: true,
+    });
+    const count = groups.reduce((sum, group) => sum + group._count, 0);
+    const total = groups.reduce((sum, group) => sum + (group._sum.amount ?? 0), 0);
+    const pageCount = Math.max(1, Math.ceil(count / pageSize));
+    const page = Number.isSafeInteger(pageInput) ? Math.min(pageCount, Math.max(1, pageInput)) : 1;
+    const rows = await tx.paymentReceipt.findMany({
+      where: filter, orderBy: [{ receivedAt: "desc" }, { id: "desc" }],
+      skip: (page - 1) * pageSize, take: pageSize,
+      select: { id: true, amount: true, source: true, receivedAt: true, bookingId: true,
+        booking: { select: { patientName: true, serviceType: { select: { name: true } } } } },
+    });
+    const sources = groups.map(g => ({ source: g.source, amount: g._sum.amount ?? 0, count: g._count }));
+    return { period, daily, start, rows, count, total, sources, page, pageCount };
+  }, { isolationLevel: "RepeatableRead" });
 }

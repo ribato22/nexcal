@@ -9,6 +9,7 @@ import {
   eachDayOfInterval,
   getDay,
 } from "date-fns";
+import { toDatabaseDate } from "./booking-date";
 
 /**
  * Representasi satu slot waktu yang tersedia.
@@ -32,7 +33,7 @@ export interface ScheduleSession {
  * Data override tanggal (libur/cuti/custom hours).
  */
 export interface DateOverrideData {
-  date: Date;
+  date: Date; // PostgreSQL DATE, represented by Prisma as midnight UTC
   isBlocked: boolean;
   startTime: string | null; // null jika blocked
   endTime: string | null;
@@ -113,9 +114,8 @@ export function getAvailableSlots(
   const dayOfWeek = getDay(date); // 0=Sunday ... 6=Saturday
 
   // 1. Cek DateOverride
-  const override = overrides.find(
-    (o) => startOfDay(o.date).getTime() === targetDate.getTime()
-  );
+  const calendarDate = toDatabaseDate(targetDate);
+  const override = overrides.find((o) => o.date.getTime() === calendarDate.getTime());
 
   if (override) {
     if (override.isBlocked) {

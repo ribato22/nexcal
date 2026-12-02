@@ -6,6 +6,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { calendarFeedUrl } from "@/lib/calendar-feed-download";
 import { getCalendarBusyPeriods } from "@/lib/calendar-feed";
+import { midtransKeyError, midtransSignatureInputError, signatureModeError } from "@/lib/payment/midtrans-key";
 
 export async function saveCalendarFeed(
   _prevState: { error: string | null; success: boolean },
@@ -54,7 +55,7 @@ export async function getOrgSettings() {
   const orgId = session.user.organizationId;
   if (!orgId) return null;
 
-  return prisma.organization.findUnique({
+  const org = await prisma.organization.findUnique({
     where: { id: orgId },
     select: {
       id: true,
@@ -67,8 +68,12 @@ export async function getOrgSettings() {
       midtransServerKey: true,
       midtransClientKey: true,
       midtransIsProd: true,
+      midtransSignatureSecretKey: true,
     },
   });
+  if (!org) return null;
+  const { midtransSignatureSecretKey, ...settings } = org;
+  return { ...settings, hasMidtransSignatureSecretKey: Boolean(midtransSignatureSecretKey) };
 }
 
 // ============================================================
@@ -173,9 +178,11 @@ export async function saveGcalSettings(
 // ============================================================
 
 const midtransSchema = z.object({
-  midtransServerKey: z.string(),
-  midtransClientKey: z.string(),
-  midtransIsProd: z.boolean(),
+  midtransServerKey: z.string().trim(),
+  midtransClientKey: z.string().trim(),
+  midtransIsProd: z.enum(["true", "false"]).nullable().transform(value => value === "true"),
+  midtransSignatureSecretKey: z.string().trim(),
+  removeMidtransSignatureSecretKey: z.enum(["true", "false"]).nullable().transform(value => value === "true"),
 });
 
 export async function saveMidtransSettings(
@@ -192,24 +199,42 @@ export async function saveMidtransSettings(
     if (!orgId) return { error: "Organisasi tidak ditemukan.", success: false };
 
     const raw = {
-      midtransServerKey: (formData.get("midtransServerKey") as string) || "",
-      midtransClientKey: (formData.get("midtransClientKey") as string) || "",
-      midtransIsProd: formData.get("midtransIsProd") === "true",
+      midtransServerKey: formData.get("midtransServerKey") ?? "",
+      midtransClientKey: formData.get("midtransClientKey") ?? "",
+      midtransIsProd: formData.get("midtransIsProd"),
+      midtransSignatureSecretKey: formData.get("midtransSignatureSecretKey") ?? "",
+      removeMidtransSignatureSecretKey: formData.get("removeMidtransSignatureSecretKey"),
     };
 
     const parsed = midtransSchema.safeParse(raw);
     if (!parsed.success) {
-      return { error: parsed.error.issues[0]?.message || "Data tidak valid.", success: false };
+      return { error: "Data pengaturan Midtrans tidak valid.", success: false };
     }
 
-    await prisma.organization.update({
-      where: { id: orgId },
+    const { midtransServerKey, midtransClientKey, midtransIsProd, midtransSignatureSecretKey, removeMidtransSignatureSecretKey } = parsed.data;
+    const keyError = midtransKeyError(midtransServerKey, "server", midtransIsProd)
+      ?? midtransKeyError(midtransClientKey, "client", midtransIsProd)
+      ?? midtransSignatureInputError(midtransSignatureSecretKey, removeMidtransSignatureSecretKey);
+    if (keyError) return { error: keyError, success: false };
+
+    // Check the currently stored mode and key in the same write, including when two owners save concurrently.
+    const updated = await prisma.organization.updateMany({
+      where: {
+        id: orgId,
+        OR: removeMidtransSignatureSecretKey ? undefined : [
+          { midtransIsProd },
+          { midtransSignatureSecretKey: null },
+          ...(midtransSignatureSecretKey ? [{ midtransSignatureSecretKey: { not: midtransSignatureSecretKey } }] : []),
+        ],
+      },
       data: {
-        midtransServerKey: parsed.data.midtransServerKey || null,
-        midtransClientKey: parsed.data.midtransClientKey || null,
-        midtransIsProd: parsed.data.midtransIsProd,
+        midtransServerKey: midtransServerKey || null,
+        midtransClientKey: midtransClientKey || null,
+        midtransIsProd,
+        midtransSignatureSecretKey: removeMidtransSignatureSecretKey ? null : midtransSignatureSecretKey || undefined,
       },
     });
+    if (!updated.count) return { error: signatureModeError, success: false };
 
     revalidatePath("/admin/settings");
     return { error: null, success: true };

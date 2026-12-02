@@ -32,18 +32,24 @@ Unlike other open-source booking tools, NexCal ships with features you'd normall
 
 ### 💳 Built-in Payment Gateway (Midtrans)
 
-Accept payments directly through the booking flow — configured entirely from the Admin UI.
+Patients can pay a deposit or the full service price through Midtrans Snap.
 
 | Feature | Detail |
 |---------|--------|
 | **SaaS-Ready Config** | Server Key, Client Key, and Production mode configured via Admin → Settings (no `.env` needed!) |
-| **Gateway-Agnostic Architecture** | Plugin system supports Midtrans, Xendit, Stripe (extensible) |
-| **DP (Down Payment) Support** | Configure per-service: 50% DP, full payment, or free |
-| **Payment Guard** | Admin cannot confirm paid bookings before payment is received |
+| **Gateway** | Midtrans Snap checkout with server-side verification |
+| **DP (Down Payment) Support** | Set a deposit percentage per service. A verified deposit confirms the appointment and leaves the balance due. |
+| **Cashier** | Record the outstanding balance once, including after the appointment. The portal and admin show how much has been received. |
 | **Graceful Degradation** | No payment keys configured = payments disabled, booking works normally |
 | **Patient Portal Payment** | "💳 Bayar Sekarang" button in patient self-service portal |
 
-> 🔌 **Adding a new gateway?** Create one file (`lib/payment/xendit.ts`), implement the interface, add one `case` in the factory. Done.
+In **Admin → Settings**, select Sandbox or Production. From **Settings → Access Keys** in the same Midtrans environment, copy the **Server Key** and **Signature Secret Key** into their matching fields. The Server Key needs **Snap Checkout** write access to create a checkout and access to read transaction status. The Client Key can be left empty for redirect checkout. Older integrations can leave the signing secret unset if Midtrans still uses their original Server Key to sign notifications. [Midtrans access keys and permissions](https://docs.midtrans.com/docs/access-keys)
+
+Set the **Payment Notification URL** in Midtrans to `https://YOUR-DOMAIN/api/payment/callback`. NexCal checks the notification signature with the signing secret, then uses the Server Key to confirm the order, IDR amount and payment state with the Get Status API. Replacing the stored signing secret takes effect immediately, so retries signed with the previous key will fail verification. The browser return page directs the patient to their private booking link. [Midtrans access keys](https://docs.midtrans.com/docs/access-keys) · [Midtrans notification setup](https://docs.midtrans.com/docs/https-notification-webhooks) · [Get transaction status](https://docs.midtrans.com/reference/get-transaction-status)
+
+For a Rp200,000 service with a 50% deposit, a successful checkout records Rp100,000. The cashier can then record the remaining Rp100,000. The dashboard reports gross receipts in the period received, including receipts on subsequently cancelled appointments. A current checkout without a provider timestamp uses the first verified observation. A payment received after cancellation stays on the cancelled booking for review. Check it, refunds, chargebacks, reversals and excess payments against the merchant statement. Fees and refunds are excluded from the gross-receipts calculation.
+
+**Upgrading an existing installation.** Older releases stored a single paid flag without an auditable amount or payment time. During migration, previously paid bookings with a positive price are marked **Perlu rekonsiliasi**. They keep their appointment status and are excluded from collection while under review. For online payments, resend the notification from the Midtrans dashboard. If the verified payment covers only a deposit, use **Admin → Reservasi → Rekonsiliasi pembayaran lama** to confirm the remaining balance against the cash records. For offline payments, use the same action to confirm the amount supported by records. Historical amounts with unknown receipt dates count towards the booking balance and are excluded from period reports.
 
 ### 💻 Virtual Consultations (Google Meet)
 
@@ -63,7 +69,7 @@ Your admin dashboard is a **command center**, not just a schedule viewer.
 
 | Component | What It Shows |
 |-----------|---------------|
-| 💰 **Revenue Card** | Monthly revenue (formatted Rupiah) with ▲/▼ growth vs last month |
+| 💰 **Cash received** | Dated gross receipts in rupiah for this month, with growth versus last month |
 | 📈 **30-Day Trend** | Pure CSS bar chart — hover for daily breakdown, zero external libraries |
 | 🏆 **Top Services** | Ranked with visual progress bars + revenue per service |
 | 👥 **Staff Performance** | Bookings, completions, revenue per practitioner (Owner-only) |
@@ -98,7 +104,7 @@ Booking A ends 10:30 (30 min service)
 Patients get a unique management link (`/booking/manage/[token]`) to:
 
 - 📋 View booking details, status, and payment info
-- 💳 Pay outstanding invoices (redirect to Midtrans)
+- 💳 Pay the initial deposit or full online charge and check the balance due at the cashier
 - 💻 Access Google Meet link (for virtual services)
 - 📅 Reschedule appointments (up to 24 hours before)
 - ❌ Cancel appointments (up to 24 hours before)
@@ -120,7 +126,7 @@ All integrations configured from the UI — **no `.env` file editing required fo
 |-------------|---------------|
 | 💬 **WhatsApp** | MultiWA API URL, API Key, Session ID |
 | 📆 **Google Calendar** | OAuth Client ID & Secret |
-| 💳 **Midtrans** | Server Key, Client Key, Production/Sandbox toggle |
+| 💳 **Midtrans** | Server Key, Signature Secret Key, optional Client Key, Production/Sandbox toggle |
 
 ### 🔗 Integrations
 - 📢 **WhatsApp Notifications** — Auto-notify via [MultiWA](https://github.com/ribato22/MultiWA) on booking + payment confirmation
@@ -196,6 +202,8 @@ Use the seed command on an empty demo database. It resets the demo providers' sc
 
 The booking migration uses PostgreSQL's `btree_gist` extension. For an existing deployment, ensure the migration role can install it or ask the database administrator to install it first. Resolve overlapping active bookings for the same provider before upgrading.
 
+Keep the application server in the same scheduling time zone when upgrading or moving an existing installation. New bookings and reschedules store the selected calendar date explicitly. The portal, availability checks, and reports use the scheduled start time to handle older bookings whose stored date may be one day early. The upgrade adds an index and leaves historical rows intact. If an installation has used several server time zones, check appointments near midnight against their original confirmations before correcting historical records.
+
 > 💡 **After first login**, go to **Admin → Settings** to configure Midtrans, WhatsApp, and Google Calendar — all from the UI!
 
 ### Default Logins (Multi-Provider Demo)
@@ -228,6 +236,10 @@ npm run dev
 ```
 
 Run `sh tests/docker-smoke.sh` to verify startup, demo seeding, legacy booking migration, and slot reuse against a temporary PostgreSQL database.
+
+Run `npm run test:calendar` for calendar and timezone unit tests. To exercise booking creation, rescheduling, and the patient portal data with PostgreSQL, set `NEXCAL_TEST_DATABASE_URL` to a disposable database with the project migrations applied, then run `npm run test:booking-dates`. CI repeats the integration test in UTC, Jakarta, and Los Angeles.
+
+With the same disposable database, run `npm run test:payments` for checkout, webhook retries, deposit and cashier balances, historical reconciliation and dashboard totals. The tests substitute local fixtures for Midtrans and send no real transactions.
 
 ### External calendar availability (Outlook / ICS)
 
@@ -275,7 +287,7 @@ nexcal/
 
 ## 🔧 Environment Variables
 
-NexCal follows a **SaaS-first architecture**: integration credentials (Midtrans, Google Calendar, WhatsApp) are configured per-organization via the Admin UI, **not** via environment variables.
+Owners configure Midtrans, Google Calendar and WhatsApp for their organization in **Admin → Settings**. If an organization has no Midtrans Server Key, NexCal can use the application process's `MIDTRANS_SERVER_KEY`, `MIDTRANS_SIGNATURE_SECRET_KEY`, `MIDTRANS_CLIENT_KEY` and `MIDTRANS_IS_PRODUCTION` together. The supplied production Compose deployment uses the admin settings for Midtrans.
 
 ### Server-Level (Required in `.env`)
 
@@ -292,7 +304,7 @@ NexCal follows a **SaaS-first architecture**: integration credentials (Midtrans,
 
 | Integration | Fields |
 |-------------|--------|
-| 💳 Midtrans | Server Key, Client Key, Production/Sandbox mode |
+| 💳 Midtrans | Server Key, Signature Secret Key, optional Client Key, Production/Sandbox mode |
 | 📆 Google Calendar | OAuth Client ID, Client Secret |
 | 💬 WhatsApp | MultiWA URL, API Key, Session ID |
 

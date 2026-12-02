@@ -11,6 +11,9 @@
 
 import { prisma } from "@/lib/prisma";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
+import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
+import { totalReceived } from "@/lib/payment/receipts";
+import { activeSnapUrl } from "@/lib/payment/checkout-link";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
 import { getAvailableSlots, ScheduleSession, DateOverrideData, ExistingBooking } from "@/lib/slots";
 import { parse, startOfDay, addMinutes } from "date-fns";
@@ -32,6 +35,7 @@ export interface ManagedBooking {
   paymentStatus: string;
   totalPrice: number;
   dpAmount: number;
+  amountReceived: number;
   cancelReason: string | null;
   meetingUrl: string | null;
   paymentUrl: string | null;
@@ -63,7 +67,6 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
     select: {
       id: true,
       status: true,
-      date: true,
       startTime: true,
       endTime: true,
       patientName: true,
@@ -72,9 +75,11 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
       paymentStatus: true,
       totalPrice: true,
       dpAmount: true,
+      receipts: { select: { amount: true } },
       cancelReason: true,
       meetingUrl: true,
       paymentUrl: true,
+      paymentGateway: true,
       rescheduleCount: true,
       managementToken: true,
       createdAt: true,
@@ -87,7 +92,17 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
     },
   });
 
-  return booking as ManagedBooking | null;
+  // Older installations may have saved the preceding day in the DATE column.
+  if (!booking) return null;
+  const { receipts, paymentUrl, paymentGateway, ...details } = booking;
+  const amountReceived = totalReceived(receipts);
+  const checkoutUrl = activeSnapUrl({ ...details, paymentUrl, paymentGateway }, receipts.length > 0);
+  return {
+    ...details,
+    date: toDatabaseDate(booking.startTime),
+    amountReceived,
+    paymentUrl: checkoutUrl ? `/booking/manage/${encodeURIComponent(token)}/pay` : null,
+  };
 }
 
 // ============================================================
@@ -200,13 +215,13 @@ export async function rescheduleBookingByPatient(
       select: { dayOfWeek: true, startTime: true, endTime: true },
     }),
     prisma.dateOverride.findMany({
-      where: { userId: fullBooking.userId, date: refDate },
+      where: { userId: fullBooking.userId, date: toDatabaseDate(refDate) },
       select: { date: true, isBlocked: true, startTime: true, endTime: true },
     }),
     prisma.booking.findMany({
       where: {
         userId: fullBooking.userId,
-        date: refDate,
+        startTime: bookingDayRange(refDate),
         status: { in: ["PENDING", "CONFIRMED"] },
         id: { not: fullBooking.id }, // Exclude current booking from conflict check
       },
@@ -246,7 +261,7 @@ export async function rescheduleBookingByPatient(
     await prisma.booking.update({
       where: { id: fullBooking.id },
       data: {
-        date: refDate,
+        date: toDatabaseDate(refDate),
         startTime: slotStart,
         endTime: slotEnd,
         rescheduleCount: { increment: 1 },

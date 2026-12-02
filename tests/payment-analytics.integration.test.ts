@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import Module, { createRequire } from "node:module";
+import test from "node:test";
+import { addHours, addMonths, endOfMonth, format, startOfMonth, subMilliseconds, subMonths } from "date-fns";
+import type { BookingStatus, PaymentStatus } from "@prisma/client";
+import nextCache from "next/cache";
+
+test("dashboard counts appointments by schedule and gross cash by receipt date within the staff and owner scopes", async (t) => {
+  assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide NEXCAL_TEST_DATABASE_URL for a disposable, migrated database");
+  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  const { prisma } = await import("../src/lib/prisma");
+  const fixture = randomUUID();
+  const org = await prisma.organization.create({ data: { name: "Cash report fixture", slug: fixture } });
+  const providers: string[] = [];
+  t.after(async () => {
+    try {
+      await prisma.paymentReceipt.deleteMany({ where: { booking: { userId: { in: providers } } } });
+      await prisma.booking.deleteMany({ where: { userId: { in: providers } } });
+      await prisma.user.deleteMany({ where: { id: { in: providers } } });
+      await prisma.organization.delete({ where: { id: org.id } });
+    } finally {
+      await prisma.$disconnect();
+    }
+  });
+  async function makeProvider(label: string, organizationId: string | null) {
+    const provider = await prisma.user.create({
+      data: {
+        name: label, email: `${fixture}-${label}@example.invalid`, hashedPassword: "unused", organizationId,
+        serviceTypes: { create: { name: label, duration: 30 } },
+      },
+      include: { serviceTypes: true },
+    });
+    providers.push(provider.id);
+    return provider;
+  }
+  const staff = await makeProvider("staff", org.id);
+  const owner = await makeProvider("owner", org.id);
+  const other = await makeProvider("other", null);
+
+  // Only replace the login boundary; the dashboard uses its normal RBAC and Prisma queries.
+  const loader = createRequire(__filename);
+  const authPath = loader.resolve("../src/lib/auth");
+  const previous = loader.cache[authPath];
+  const authModule = new Module(authPath);
+  let signedIn = { id: staff.id, role: "STAFF", organizationId: org.id };
+  authModule.exports = { auth: async () => ({ user: signedIn }) };
+  loader.cache[authPath] = authModule;
+  t.after(() => {
+    if (previous) loader.cache[authPath] = previous;
+    else delete loader.cache[authPath];
+  });
+  const { getAnalytics, getReceiptReport } = await import("../src/actions/analytics");
+  const now = new Date(2026, 0, 1, 0, 5);
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const lastMonth = subMilliseconds(startOfMonth(now), 1);
+  const nextMonth = addHours(startOfMonth(addMonths(now, 1)), 9);
+  const oldDate = subMonths(now, 3);
+  const otherService = await prisma.serviceType.create({ data: { name: "Deposit only", duration: 30, userId: staff.id } });
+  async function makeBooking(userId: string, serviceTypeId: string, startTime: Date, status: BookingStatus, paymentStatus: PaymentStatus) {
+    return prisma.booking.create({ data: {
+      userId, serviceTypeId, date: startTime, startTime, endTime: addHours(startTime, 1),
+      patientName: "Fixture", patientPhone: "0000000000", totalPrice: 100000,
+      status, paymentStatus,
+    } });
+  }
+  const serviceId = staff.serviceTypes[0].id;
+  const scheduled = await makeBooking(staff.id, serviceId, now, "COMPLETED", "PAID");
+  const deposit = await makeBooking(staff.id, otherService.id, nextMonth, "PENDING", "PARTIAL");
+  const cancelled = await makeBooking(staff.id, serviceId, oldDate, "CANCELLED", "REVIEW");
+  const legacy = await makeBooking(staff.id, serviceId, oldDate, "COMPLETED", "PAID");
+  const ownerDeposit = await makeBooking(owner.id, owner.serviceTypes[0].id, nextMonth, "PENDING", "PARTIAL");
+  const outside = await makeBooking(other.id, other.serviceTypes[0].id, now, "COMPLETED", "PAID");
+  await prisma.paymentReceipt.createMany({ data: [
+    { bookingId: scheduled.id, amount: 100000, receivedAt: lastMonth, source: "MANUAL" },
+    { bookingId: deposit.id, amount: 25000, receivedAt: now, source: "MIDTRANS" },
+    { bookingId: cancelled.id, amount: 40000, receivedAt: now, source: "MANUAL" },
+    { bookingId: legacy.id, amount: 100000, receivedAt: null, source: "LEGACY" },
+    { bookingId: ownerDeposit.id, amount: 15000, receivedAt: now, source: "MIDTRANS" },
+    { bookingId: outside.id, amount: 100000, receivedAt: now, source: "MANUAL" },
+  ] });
+
+  const report = await getAnalytics();
+  assert.equal(report.revenue.currentMonth, 65000);
+  assert.equal(report.revenue.previousMonth, 100000);
+  assert.equal(report.revenue.paidCount, 1);
+  assert.equal(report.revenue.unpaidCount, 0);
+  assert.equal(report.isOwner, false);
+  const today = report.dailyTrend.find(day => day.date === format(now, "yyyy-MM-dd"));
+  assert.deepEqual([today?.bookings, today?.revenue], [1, 65000]);
+  const yesterday = report.dailyTrend.find(day => day.date === format(lastMonth, "yyyy-MM-dd"));
+  assert.deepEqual([yesterday?.bookings, yesterday?.revenue], [0, 100000]);
+  assert.deepEqual(report.topServices.map(row => [row.serviceId, row.bookingCount, row.revenue]), [
+    [serviceId, 1, 40000], [otherService.id, 0, 25000],
+  ]);
+  assert.deepEqual(report.providerPerformance.map(row => [row.userId, row.bookingCount, row.completedCount, row.revenue]), [
+    [staff.id, 1, 1, 65000],
+  ]);
+
+  signedIn = { id: owner.id, role: "OWNER", organizationId: org.id };
+  const orgReport = await getAnalytics();
+  assert.equal(orgReport.isOwner, true);
+  assert.equal(orgReport.revenue.currentMonth, 80000);
+  assert.deepEqual(orgReport.providerPerformance.map(row => [row.userId, row.bookingCount, row.revenue]), [
+    [staff.id, 1, 65000], [owner.id, 0, 15000],
+  ]);
+
+  // On the 31st, the first day of the month falls outside the 30-day trend.
+  t.mock.timers.setTime(endOfMonth(now).getTime());
+  const monthEnd = await getAnalytics();
+  assert.equal(monthEnd.revenue.currentMonth, 80000);
+  assert.equal(monthEnd.dailyTrend.reduce((sum, day) => sum + day.revenue, 0), 0);
+
+  await t.test("a deposit and cashier balance add exactly the same rupiah to the dashboard and dated receipt reports", async () => {
+    const received = new Date(2026, 0, 8, 12);
+    const paid = await prisma.booking.create({ data: {
+      userId: owner.id, serviceTypeId: owner.serviceTypes[0].id,
+      date: nextMonth, startTime: nextMonth, endTime: addHours(nextMonth, 1),
+      patientName: "Paid fixture", patientPhone: "000", totalPrice: 350000, dpAmount: 175000,
+      paymentStatus: "PAID", status: "COMPLETED",
+    } });
+    const before = await getReceiptReport("2026-01");
+    await prisma.paymentReceipt.createMany({ data: [
+      { bookingId: paid.id, source: "MIDTRANS", amount: 175000, receivedAt: received },
+      { bookingId: paid.id, source: "MANUAL", amount: 175000, receivedAt: addHours(received, 1) },
+    ] });
+    const dashboard = await getAnalytics();
+    const [month, day, focused] = await Promise.all([
+      getReceiptReport("2026-01"), getReceiptReport("2026-01-08"), getReceiptReport("2026-01", paid.id),
+    ]);
+    assert.equal(month.total - before.total, 350000);
+    assert.equal(month.count - before.count, 2);
+    assert.equal(dashboard.revenue.currentMonth, month.total);
+    assert.equal(dashboard.revenue.midtrans, month.sources.find(g => g.source === "MIDTRANS")?.amount);
+    assert.equal(dashboard.revenue.cashier, month.sources.find(g => g.source === "MANUAL")?.amount);
+    assert.deepEqual([day.total, day.count, focused.total, focused.count], [350000, 2, 350000, 2]);
+    assert.deepEqual(focused.rows.map(r => [r.source, r.amount]), [["MANUAL", 175000], ["MIDTRANS", 175000]]);
+    signedIn = { id: staff.id, role: "STAFF", organizationId: org.id };
+    try {
+      const hidden = await getReceiptReport("2026-01", paid.id);
+      assert.equal(hidden.total, 0);
+      assert.equal(hidden.rows.length, 0);
+    } finally {
+      signedIn = { id: owner.id, role: "OWNER", organizationId: org.id };
+    }
+  });
+
+  await t.test("receipt pages have a stable order, the local day boundary is exclusive and undated history stays outside the period", async () => {
+    const cashier = await makeProvider("paging", null);
+    signedIn = { id: cashier.id, role: "STAFF", organizationId: "" };
+    try {
+      const targetDay = new Date(2026, 0, 15);
+      const nextDay = new Date(2026, 0, 16);
+      const receiptTimes = [...Array<Date>(26).fill(targetDay), subMilliseconds(nextDay, 1), nextDay, null];
+      const bookingIds = receiptTimes.map(() => randomUUID());
+      await prisma.booking.createMany({ data: bookingIds.map(id => ({
+        id, userId: cashier.id, serviceTypeId: cashier.serviceTypes[0].id,
+        date: targetDay, startTime: targetDay, endTime: addHours(targetDay, 1),
+        status: "COMPLETED", paymentStatus: "PAID", patientName: "Ledger fixture", patientPhone: "000",
+        totalPrice: 100,
+      })) });
+      await prisma.paymentReceipt.createMany({ data: bookingIds.map((bookingId, i) => ({
+        bookingId, amount: 100, source: receiptTimes[i] ? "MANUAL" : "LEGACY", receivedAt: receiptTimes[i],
+      })) });
+      const first = await getReceiptReport("2026-01-15");
+      const last = await getReceiptReport("2026-01-15", "", 999);
+      assert.deepEqual([first.page, last.page, first.pageCount, first.count, first.total], [1, 2, 2, 27, 2700]);
+      assert.deepEqual([first.rows.length, last.rows.length], [25, 2]);
+      assert.equal(first.rows[0].bookingId, bookingIds[26]);
+      assert.equal(new Set([...first.rows, ...last.rows].map(row => row.bookingId)).size, 27);
+      const month = await getReceiptReport("2026-01");
+      assert.deepEqual([month.count, month.total], [28, 2800]);
+      assert.equal((await getReceiptReport("2026-01-16")).total, 100);
+      assert.equal((await getReceiptReport("2026-02-30")).period, "2026-01");
+    } finally {
+      signedIn = { id: owner.id, role: "OWNER", organizationId: org.id };
+    }
+  });
+
+  await t.test("payment history survives booking and staff deletion attempts", async () => {
+    t.mock.method(nextCache, "revalidatePath", () => {});
+    const { deleteStaffAction } = await import("../src/actions/staff");
+    const receiptFreeStaff = await makeProvider("receipt-free", org.id);
+    const unpaid = await makeBooking(receiptFreeStaff.id, receiptFreeStaff.serviceTypes[0].id, now, "COMPLETED", "UNPAID");
+    assert.equal((await deleteStaffAction(receiptFreeStaff.id)).success, true);
+    assert.equal(await prisma.booking.count({ where: { id: unpaid.id } }), 0);
+
+    const reviewStaff = await makeProvider("review", org.id);
+    const review = await makeBooking(reviewStaff.id, reviewStaff.serviceTypes[0].id, now, "COMPLETED", "REVIEW");
+    const blocked = await deleteStaffAction(reviewStaff.id);
+    assert.equal(blocked.success, false);
+    assert.match(blocked.error ?? "", /pembayaran/i);
+    assert.equal(await prisma.booking.count({ where: { id: review.id, paymentStatus: "REVIEW" } }), 1);
+
+    await assert.rejects(prisma.booking.delete({ where: { id: deposit.id } }), { code: "P2003" });
+    const result = await deleteStaffAction(staff.id);
+    assert.equal(result.success, false);
+    assert.match(result.error ?? "", /pembayaran/i);
+    assert.equal(await prisma.paymentReceipt.count({ where: { booking: { userId: staff.id } } }), 4);
+  });
+});

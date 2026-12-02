@@ -1,9 +1,10 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
+import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
 import { getAvailableSlots, type TimeSlot, type ScheduleSession, type DateOverrideData, type ExistingBooking } from "@/lib/slots";
-import { parse, startOfDay } from "date-fns";
+import { parse } from "date-fns";
 
 /**
  * Mengambil daftar provider (staf/praktisi) untuk halaman publik booking.
@@ -53,13 +54,13 @@ export async function getAvailableSlotsAction(
         select: { dayOfWeek: true, startTime: true, endTime: true },
       }),
       prisma.dateOverride.findMany({
-        where: { userId },
+        where: { userId, date: toDatabaseDate(targetDate) },
         select: { date: true, isBlocked: true, startTime: true, endTime: true },
       }),
       prisma.booking.findMany({
         where: {
           userId,
-          date: startOfDay(targetDate),
+          startTime: bookingDayRange(targetDate),
           status: { in: ["PENDING", "CONFIRMED"] },
         },
         select: { startTime: true, endTime: true, serviceType: { select: { bufferTime: true } } },
