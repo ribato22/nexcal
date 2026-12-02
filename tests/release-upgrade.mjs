@@ -5,6 +5,7 @@ import { mkdtempSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 
@@ -70,10 +71,25 @@ function snapshot() {
 async function callback() {
   const order = "NEXCAL-" + bookingId;
   const signature = createHash("sha512").update(order + "200175000.00" + "upgrade-signature-fixture").digest("hex");
+  // Each delivery opens a new connection, including the first notification after Docker restarts the app.
   const response = await fetch(origin + "/api/payment/callback", { method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", connection: "close" },
     body: JSON.stringify({ order_id: order, status_code: "200", gross_amount: "175000.00", signature_key: signature }) });
   assert.equal(response.status, 200, await response.text());
+}
+
+async function waitForPublicWebhook() {
+  // Docker's in-container health check can pass before the host port forwards requests again.
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      const response = await fetch(origin + "/api/payment/callback", {
+        headers: { connection: "close" }, signal: AbortSignal.timeout(2000),
+      });
+      if (response.ok && (await response.json()).status === "active") return;
+    } catch { /* The previous container's host port may still be closing. */ }
+    await delay(300);
+  }
+  throw Error("The host could not reach the restarted webhook");
 }
 
 async function reports(page, ledger) {
@@ -156,6 +172,7 @@ try {
   await Promise.all([callback(), callback()]);
   compose(["restart", "app"]);
   compose(["up", "-d", "--no-build", "--pull", "never", "--wait"]);
+  await waitForPublicWebhook();
   await callback();
   defaults();
   assert.deepEqual(snapshot(), baseline);
