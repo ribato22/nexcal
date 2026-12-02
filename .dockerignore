@@ -6,7 +6,8 @@ npm-debug.log*
 .next
 out
 
-# Environment (keep .env.example only)
+# Local configuration and temporary files from first-time setup
+.nexcal-env.*
 .env
 .env.local
 .env.production

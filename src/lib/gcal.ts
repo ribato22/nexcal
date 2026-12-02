@@ -131,6 +131,7 @@ interface BookingEventInfo {
 }
 
 async function insertEventToCalendar(accessToken: string, info: BookingEventInfo): Promise<string | null> {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const event: Record<string, any> = {
     summary: `📅 ${info.patientName} — ${info.serviceName}`,
@@ -144,8 +145,8 @@ async function insertEventToCalendar(accessToken: string, info: BookingEventInfo
     ]
       .filter(Boolean)
       .join("\n"),
-    start: { dateTime: info.startTime.toISOString(), timeZone: "Asia/Jakarta" },
-    end: { dateTime: info.endTime.toISOString(), timeZone: "Asia/Jakarta" },
+    start: { dateTime: info.startTime.toISOString(), timeZone },
+    end: { dateTime: info.endTime.toISOString(), timeZone },
     reminders: { useDefault: false, overrides: [{ method: "popup", minutes: 30 }] },
   };
 

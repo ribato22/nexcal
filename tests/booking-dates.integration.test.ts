@@ -4,6 +4,46 @@ import test from "node:test";
 import { addDays, addWeeks, format, nextMonday } from "date-fns";
 import nextCache from "next/cache";
 
+test("Google Calendar receives the booking instants in the clinic's scheduling zone", async (t) => {
+  assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide NEXCAL_TEST_DATABASE_URL for a disposable, migrated database");
+  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  const { pushBookingToCalendar } = await import("../src/lib/gcal");
+  const { prisma } = await import("../src/lib/prisma");
+  const fixture = randomUUID();
+  const clinic = await prisma.organization.create({
+    data: {
+      name: "Calendar fixture", slug: fixture, gcalClientId: "fixture", gcalClientSecret: "fixture",
+      members: { create: {
+        name: "Provider", email: `${fixture}@example.invalid`, hashedPassword: "unused",
+        googleAccessToken: "fixture", googleRefreshToken: "fixture", googleTokenExpiry: addDays(new Date(), 1),
+      } },
+    },
+    select: { id: true, members: { select: { id: true } } },
+  });
+  const userId = clinic.members[0].id;
+  t.after(async () => {
+    try {
+      await prisma.user.delete({ where: { id: userId } });
+      await prisma.organization.delete({ where: { id: clinic.id } });
+    } finally { await prisma.$disconnect(); }
+  });
+  const startTime = new Date(2035, 0, 9, 0, 15);
+  const endTime = new Date(2035, 0, 9, 0, 45);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const post = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://www.googleapis.com/calendar/v3/calendars/primary/events");
+    const event = JSON.parse(String(init.body));
+    assert.deepEqual(event.start, { dateTime: startTime.toISOString(), timeZone });
+    assert.deepEqual(event.end, { dateTime: endTime.toISOString(), timeZone });
+    return Response.json({});
+  });
+  await pushBookingToCalendar({
+    userId, organizationId: clinic.id, patientName: "Fixture", patientPhone: "0000000000",
+    serviceName: "Consultation", startTime, endTime,
+  });
+  assert.equal(post.mock.callCount(), 1);
+});
+
 test("booking and rescheduling preserve the selected calendar date in PostgreSQL", async (t) => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide NEXCAL_TEST_DATABASE_URL for a disposable, migrated database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;

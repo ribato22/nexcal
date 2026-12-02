@@ -1,9 +1,8 @@
 <h1 align="center">🗓️ NexCal</h1>
 
 <p align="center">
-  <strong>The Self-Hosted Booking Platform That Rivals Premium SaaS</strong><br/>
-  Multi-provider scheduling, built-in payments, Google Calendar sync, WhatsApp notifications — all in a single Docker container you own.<br/>
-  Zero subscription fees. Zero vendor lock-in. 100% yours.
+  <strong>Self-hosted booking and payment tracking for Indonesian clinics</strong><br/>
+  Patients book a practitioner. Staff collect deposits and settle the balance. Owners see the clinic’s receipts in rupiah.
 </p>
 
 <p align="center">
@@ -20,11 +19,11 @@
 
 ## ✨ What is NexCal?
 
-**NexCal** is a production-grade, self-hosted appointment scheduling platform built for **teams** — clinics with multiple doctors, salons with many stylists, consulting firms, studios, and any business with multiple practitioners.
+Run one NexCal installation per practice. Its public booking page brings the practice’s active practitioners together, and patients use a private link to manage their appointments. The interface is in Indonesian. Other service teams with the same workflow can use it too.
 
-Unlike other open-source booking tools, NexCal ships with features you'd normally pay $50+/month for: **built-in payment gateway, virtual consultations via Google Meet, business intelligence dashboard, smart scheduling engine, and WhatsApp notifications** — all running on your own server.
+Docker Compose runs the application and PostgreSQL on a server you choose. Booking and cashier payments work on their own. Connecting Midtrans, Google Calendar or WhatsApp shares the data needed for that integration with the configured provider.
 
-> **One `docker compose up` and you're live.** No sign-ups. No monthly fees. No data leaving your server.
+[Install NexCal and create the clinic’s first owner](#self-hosting-guide)
 
 ---
 
@@ -36,7 +35,7 @@ Patients can pay a deposit or the full service price through Midtrans Snap.
 
 | Feature | Detail |
 |---------|--------|
-| **SaaS-Ready Config** | Server Key, Client Key, and Production mode configured via Admin → Settings (no `.env` needed!) |
+| **Clinic settings** | The owner configures Midtrans keys and environment under **Admin → Settings**. |
 | **Gateway** | Midtrans Snap checkout with server-side verification |
 | **DP (Down Payment) Support** | Set a deposit percentage per service. A verified deposit confirms the appointment and leaves the balance due. |
 | **Cashier** | Record the outstanding balance once, including after the appointment. The portal and admin show how much has been received. |
@@ -120,9 +119,9 @@ Patients get a unique management link (`/booking/manage/[token]`) to:
 - 📅 **Date Overrides** — Block holidays, vacations, special dates
 - 🏷️ **Service Management** — Custom prices, durations, colors, buffer times, virtual toggle
 
-### ⚙️ Admin Settings (SaaS-Ready)
+### ⚙️ Integration settings
 
-All integrations configured from the UI — **no `.env` file editing required for tenants**.
+The clinic owner manages integration credentials from the admin interface.
 
 | Integration | Configuration |
 |-------------|---------------|
@@ -167,40 +166,36 @@ Cancelled and no-show bookings are automatically excluded, freeing up slots for 
 
 ---
 
-## 🚀 Self-Hosting Guide
+## Self-hosting guide
 
-### Prerequisites
-- [Docker](https://docs.docker.com/get-docker/) & [Docker Compose](https://docs.docker.com/compose/install/)
-- That's it! 🎉
+### Install a new clinic
 
-### Quick Start (Docker — Recommended)
+Use a Linux host with Git, Docker Compose v2 and OpenSSL. On Windows, run the same commands from your WSL home directory with Docker Desktop integration so the generated configuration uses Linux file permissions. [Docker Compose installation](https://docs.docker.com/compose/install/)
 
 ```bash
-# 1. Clone the repository
 git clone https://github.com/ribato22/nexcal.git
 cd nexcal
+sh scripts/init-env.sh
+```
 
-# 2. Create environment file
-cp .env.production.example .env
+The setup script creates a private `.env` with a new database password and session secret. For manual setup on another platform, copy `.env.production.example` to a new `.env` and set both required secrets to independently generated values as described in the template. For an existing installation, keep its original `.env`. Keep a protected copy with your recovery records.
 
-# 3. Edit .env — set your passwords and auth secret
-#    Generate auth secret: openssl rand -base64 32
-nano .env
+Before first startup, edit `NEXCAL_TIMEZONE` to match the practice. New configurations use `Asia/Jakarta` (WIB). Use `Asia/Makassar` for WITA or `Asia/Jayapura` for WIT. For patients accessing the site remotely, set `NEXT_PUBLIC_APP_URL` to the clinic’s public HTTPS address and configure a reverse proxy before sharing the booking page. For a local trial, the supplied URL works as written.
 
-# 4. Wait for migrations and the login page to be ready
+```bash
 docker compose -f docker-compose.prod.yml up -d --build --wait
-
-# 5. Create the first organization and owner on this installation
 docker compose -f docker-compose.prod.yml exec app node prisma/first-owner.mjs
 ```
 
 The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
 
-The setup command is for an empty installation. Running it again preserves the existing organization and login. For remote hosting, set `NEXT_PUBLIC_APP_URL` to the public URL and configure `APP_BIND_ADDRESS` for your reverse proxy. Before accepting real bookings, practice recovering the database on a separate instance. [Backup and restore guide](docs/backup-and-restore.md)
+For a first check, book a free test service from the public page in a private browser window. Open the patient’s management link and compare the appointment time with **Admin → Reservasi**. Before accepting real bookings, practice restoring the database on a separate instance. [Backup and restore guide](docs/backup-and-restore.md)
 
 The booking migration uses PostgreSQL's `btree_gist` extension. For an existing deployment, ensure the migration role can install it or ask the database administrator to install it first. Resolve overlapping active bookings for the same provider before upgrading.
 
-Keep the application server in the same scheduling time zone when upgrading or moving an existing installation. New bookings and reschedules store the selected calendar date explicitly. The portal, availability checks, and reports use the scheduled start time to handle older bookings whose stored date may be one day early. The upgrade adds an index and leaves historical rows intact. If an installation has used several server time zones, check appointments near midnight against their original confirmations before correcting historical records.
+**Upgrading an existing clinic.** Check the time zone in the running app before upgrading with `docker compose -f docker-compose.prod.yml exec app node -p "Intl.DateTimeFormat().resolvedOptions().timeZone"`. Preserve that zone in the new deployment. The original stock image used UTC, and Compose keeps UTC when `NEXCAL_TIMEZONE` is absent. Changing zones can move the displayed time of an existing appointment or the reporting day of a receipt.
+
+If an older installation still uses the credentials shipped in its example file, rotate them during maintenance. Change the existing PostgreSQL role’s password and the matching value in `.env` together. Changing `AUTH_SECRET` also signs current users out.
 
 > 💡 **After first login**, go to **Admin → Settings** to configure Midtrans, WhatsApp, and Google Calendar — all from the UI!
 
@@ -295,18 +290,18 @@ Owners configure Midtrans, Google Calendar and WhatsApp for their organization i
 
 NexCal checks the Server Key and optional Client Key against the selected environment before contacting Midtrans. If an existing organization has mismatched keys, correct them in **Admin → Settings** to resume online payments. Bookings and cashier payments remain available in the meantime.
 
-### Server-Level (Required in `.env`)
+### Production Compose settings
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `DATABASE_URL` | ✅ | PostgreSQL connection string |
-| `AUTH_SECRET` | ✅ | Secret for signing auth tokens (`openssl rand -base64 32`) |
-| `AUTH_TRUST_HOST` | ✅ | Set `true` behind a reverse proxy |
+| `POSTGRES_PASSWORD` | ✅ | Generated password for the bundled database. Compose builds the app’s connection string from the PostgreSQL settings. |
+| `AUTH_SECRET` | ✅ | Generated session secret. Preserve it across upgrades. |
+| `NEXCAL_TIMEZONE` | ❌ | Practice’s IANA time zone for scheduling and receipt reporting. |
 | `NEXT_PUBLIC_APP_URL` | ✅ | Public URL (e.g., `https://booking.yourdomain.com`) |
 | `NEXT_PUBLIC_APP_NAME` | ❌ | Display name (default: "NexCal") |
 | `SEED_PASSWORD` | ❌ | Custom password required when running the demo seed |
 
-### Tenant-Level (Configured via Admin → Settings UI)
+### Clinic settings under Admin → Settings
 
 | Integration | Fields |
 |-------------|--------|
@@ -318,15 +313,11 @@ NexCal checks the Server Key and optional Client Key against the selected enviro
 
 ---
 
-## 🌐 Deployment Recommendations
+## Operating a clinic installation
 
-| Strategy | Best For | Pros | Cons |
-|----------|----------|------|------|
-| **Docker on VPS** (DigitalOcean, Hetzner, AWS EC2) | Full control, single-tenant | Complete ownership, predictable cost ($5-10/mo), easy backup | Manual SSL/updates |
-| **Vercel + Neon/Supabase** | Serverless, zero-ops | Auto-scaling, free tier, built-in CDN | Cold starts, function timeouts, vendor lock-in |
-| **Docker on Coolify/CapRover** | Self-hosted PaaS | Git-push deploy, auto-SSL, still your server | Learning curve |
+The clinic can run the Docker installation itself or ask an IT partner to operate it. Give each independent clinic its own Compose project, database, domain and integration credentials. The public directory lists the practitioners in that installation.
 
-**Our recommendation:** For an Indonesian SaaS MVP, **Docker on a $6/mo Hetzner VPS** with Caddy (auto-SSL) gives you the best cost-to-performance ratio. Add Cloudflare as CDN for free.
+Agree who maintains HTTPS, installs updates, monitors backups and performs a recovery drill. The clinic owner manages practitioners, schedules and payment review in NexCal. Keep the domain and a recoverable copy of the database accessible to the clinic if its operator changes. [Backup and restore guide](docs/backup-and-restore.md)
 
 ---
 
@@ -360,7 +351,7 @@ Contributions, issues, and feature requests are welcome!
 - [x] 📊 Analytics dashboard with revenue tracking & BI (v2.4)
 - [x] 💻 Virtual consultations with auto Google Meet links (v2.5)
 - [x] 🏥 Patient self-service portal with reschedule/cancel (v2.5)
-- [x] ⚙️ SaaS-ready admin settings — Midtrans, GCal, WhatsApp via UI (v2.5)
+- [x] ⚙️ Clinic integration settings for Midtrans, Google Calendar and WhatsApp (v2.5)
 - [x] 🛡️ Payment guard, GCal error handling, past-time filter (v2.5)
 
 ### 🔮 Future (v3.0+)
