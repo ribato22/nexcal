@@ -45,6 +45,8 @@ Patients can pay a deposit or the full service price through Midtrans Snap.
 
 In **Admin → Settings**, select Sandbox or Production. From **Settings → Access Keys** in the same Midtrans environment, copy the **Server Key** and **Signature Secret Key** into their matching fields. The Server Key needs **Snap Checkout** write access to create a checkout and access to read transaction status. The Client Key can be left empty for redirect checkout. Older integrations can leave the signing secret unset if Midtrans still uses their original Server Key to sign notifications. [Midtrans access keys and permissions](https://docs.midtrans.com/docs/access-keys)
 
+The settings page shows whether a Midtrans Server Key or Signature Secret Key, MultiWA API Key, or Google Client Secret has been saved. Leave a secret field blank to keep its current value. Enter a replacement or select the option to remove the saved value. When changing a Google OAuth client or a MultiWA destination, supply the matching secret or explicitly remove the old one. Removing a saved key clears the organization's override. A separately configured set of environment credentials may still apply.
+
 Set the **Payment Notification URL** in Midtrans to `https://YOUR-DOMAIN/api/payment/callback`. NexCal checks the notification signature with the signing secret, then uses the Server Key to confirm the order, IDR amount and payment state with the Get Status API. Replacing the stored signing secret takes effect immediately, so retries signed with the previous key will fail verification. The browser return page directs the patient to their private booking link. [Midtrans access keys](https://docs.midtrans.com/docs/access-keys) · [Midtrans notification setup](https://docs.midtrans.com/docs/https-notification-webhooks) · [Get transaction status](https://docs.midtrans.com/reference/get-transaction-status)
 
 For a Rp200,000 service with a 50% deposit, a successful checkout records Rp100,000. The cashier can then record the remaining Rp100,000. The dashboard reports gross receipts in the period received, including receipts on subsequently cancelled appointments. A current checkout without a provider timestamp uses the first verified observation. A payment received after cancellation stays on the cancelled booking for review. Check it, refunds, chargebacks, reversals and excess payments against the merchant statement. Fees and refunds are excluded from the gross-receipts calculation.
@@ -130,7 +132,7 @@ All integrations configured from the UI — **no `.env` file editing required fo
 
 ### 🔗 Integrations
 - 📢 **WhatsApp Notifications** — Auto-notify via [MultiWA](https://github.com/ribato22/MultiWA) on booking + payment confirmation
-- 📆 **Google Calendar Sync** — Confirmed bookings → provider's Google Calendar with Meet link
+- 📆 **Google Calendar Sync** — New events use the private title **Janji terkonfirmasi** and the appointment times. Patient contact details, service names and booking notes stay out of the event. Virtual services can still generate a Google Meet link. Events created by older versions retain the details originally sent.
 - 💳 **Midtrans Payment** — Snap API with redirect-based payment flow
 - 🔒 **Secure Auth** — Cookie-based authentication with bcrypt hashing
 

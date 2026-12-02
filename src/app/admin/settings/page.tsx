@@ -47,20 +47,22 @@ export default async function SettingsPage({
             <p>Kredensial pembayaran, pesan, dan kalender digunakan bersama oleh tim.</p></div>
           <div className="ops-settings-cards">
             <MidtransSettingsForm data={{
-              midtransServerKey: orgSettings.midtransServerKey,
+              hasMidtransServerKey: orgSettings.hasMidtransServerKey,
               midtransClientKey: orgSettings.midtransClientKey,
+              needsMidtransClientKeyReview: orgSettings.needsMidtransClientKeyReview,
               midtransIsProd: orgSettings.midtransIsProd,
               hasMidtransSignatureSecretKey: orgSettings.hasMidtransSignatureSecretKey,
             }} />
             <div className="ops-settings-stack">
               <MultiwaSettingsForm data={{
                 multiwaUrl: orgSettings.multiwaUrl,
-                multiwaApiKey: orgSettings.multiwaApiKey,
+                needsMultiwaUrlReview: orgSettings.needsMultiwaUrlReview,
+                hasMultiwaApiKey: orgSettings.hasMultiwaApiKey,
                 multiwaSessionId: orgSettings.multiwaSessionId,
               }} />
               <GcalSettingsForm data={{
                 gcalClientId: orgSettings.gcalClientId,
-                gcalClientSecret: orgSettings.gcalClientSecret,
+                hasGcalClientSecret: orgSettings.hasGcalClientSecret,
               }} />
             </div>
           </div>

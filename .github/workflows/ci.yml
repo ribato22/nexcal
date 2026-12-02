@@ -39,6 +39,7 @@ jobs:
       - run: npx prisma generate
       - run: DATABASE_URL="$NEXCAL_TEST_DATABASE_URL" npx prisma migrate deploy
       - run: npm run test:payments
+      - run: node --import tsx --test tests/integration-settings-privacy.integration.test.ts
       - run: |
           for timezone in UTC Asia/Jakarta America/Los_Angeles; do
             TZ="$timezone" npm run test:booking-dates
