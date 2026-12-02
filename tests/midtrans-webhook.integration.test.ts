@@ -53,9 +53,9 @@ test("Midtrans checkout and callbacks isolate merchants, recover from outages, a
   const day = format(nextMonday(addWeeks(new Date(), 1)), "yyyy-MM-dd");
   for (const [index, amount] of amounts.entries()) {
     const slug = "midtrans-test-" + randomUUID();
-    const key = "fixture-key-" + index;
-    const signatureSecret = index === 0 ? "fixture-signature-secret" : null;
     const isProd = index === 1;
+    const key = isProd ? "Mid-server-fixture" : "SB-Mid-server-fixture";
+    const signatureSecret = index === 0 ? "fixture-signature-secret" : null;
     const org = await prisma.organization.create({
       data: {
         slug, name: "Webhook fixture", midtransServerKey: key,

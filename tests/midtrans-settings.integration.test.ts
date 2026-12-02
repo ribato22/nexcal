@@ -63,6 +63,40 @@ test("Midtrans settings validate the complete submission before updating the own
     });
     return row.midtransSignatureSecretKey;
   }
+  await t.test("legacy mixed settings block checkout and verification even with valid environment credentials", async (t) => {
+    const { MidtransProvider } = await import("../src/lib/payment/midtrans");
+    const { isPaymentEnabled } = await import("../src/lib/payment/core");
+    const fallback = {
+      MIDTRANS_SERVER_KEY: sandboxServer, MIDTRANS_CLIENT_KEY: sandboxClient,
+      MIDTRANS_SIGNATURE_SECRET_KEY: "", MIDTRANS_IS_PRODUCTION: "false",
+    };
+    for (const [name, value] of Object.entries(fallback)) {
+      const previous = process.env[name];
+      process.env[name] = value;
+      t.after(() => {
+        if (previous === undefined) delete process.env[name];
+        else process.env[name] = previous;
+      });
+    }
+    assert.equal(await isPaymentEnabled(), true);
+    const fetch = t.mock.method(globalThis, "fetch", async () => Response.error());
+    const provider = new MidtransProvider(organization.id);
+    for (const server of [sandboxServer, productionServer, "  "]) {
+      await prisma.organization.update({ where: { id: organization.id }, data: { midtransServerKey: server } });
+      assert.equal(await isPaymentEnabled(organization.id), false);
+      const checkout = await provider.createTransaction({
+        bookingId: "booking1", amount: 75000, customerName: "Fixture",
+        customerPhone: "0000000000", serviceName: "Session",
+      });
+      assert.equal(checkout.success, false);
+      const result = await provider.verifyNotification({
+        order_id: "NEXCAL-booking1", status_code: "200", gross_amount: "75000.00", signature_key: "0".repeat(128),
+      }, "booking1", 75000);
+      assert.equal(result.status, "UNAVAILABLE");
+    }
+    assert.equal(fetch.mock.callCount(), 0);
+    await prisma.organization.update({ where: { id: organization.id }, data: { midtransServerKey: sandboxServer } });
+  });
   for (const [description, server, client, production] of [
     ["mixed keys in sandbox", sandboxServer, productionClient, false],
     ["mixed keys in production", productionServer, sandboxClient, true],

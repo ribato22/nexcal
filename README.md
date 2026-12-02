@@ -289,6 +289,8 @@ nexcal/
 
 Owners configure Midtrans, Google Calendar and WhatsApp for their organization in **Admin → Settings**. If an organization has no Midtrans Server Key, NexCal can use the application process's `MIDTRANS_SERVER_KEY`, `MIDTRANS_SIGNATURE_SECRET_KEY`, `MIDTRANS_CLIENT_KEY` and `MIDTRANS_IS_PRODUCTION` together. The supplied production Compose deployment uses the admin settings for Midtrans.
 
+NexCal checks the Server Key and optional Client Key against the selected environment before contacting Midtrans. If an existing organization has mismatched keys, correct them in **Admin → Settings** to resume online payments. Bookings and cashier payments remain available in the meantime.
+
 ### Server-Level (Required in `.env`)
 
 | Variable | Required | Description |

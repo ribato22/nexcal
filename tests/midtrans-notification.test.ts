@@ -4,14 +4,18 @@ import { MidtransProvider, parseMidtransNotification } from "../src/lib/payment/
 import { isPaymentEnabled } from "../src/lib/payment/core";
 
 const originalKey = process.env.MIDTRANS_SERVER_KEY;
+const originalClient = process.env.MIDTRANS_CLIENT_KEY;
 const originalSigningKey = process.env.MIDTRANS_SIGNATURE_SECRET_KEY;
 const originalMode = process.env.MIDTRANS_IS_PRODUCTION;
 before(() => {
-  process.env.MIDTRANS_SERVER_KEY = "unit-test-key";
+  process.env.MIDTRANS_SERVER_KEY = "SB-Mid-server-unit-test";
+  delete process.env.MIDTRANS_CLIENT_KEY;
   delete process.env.MIDTRANS_SIGNATURE_SECRET_KEY;
   process.env.MIDTRANS_IS_PRODUCTION = "false";
 });
 after(() => {
+  if (originalClient === undefined) delete process.env.MIDTRANS_CLIENT_KEY;
+  else process.env.MIDTRANS_CLIENT_KEY = originalClient;
   if (originalKey === undefined) delete process.env.MIDTRANS_SERVER_KEY;
   else process.env.MIDTRANS_SERVER_KEY = originalKey;
   if (originalSigningKey === undefined) delete process.env.MIDTRANS_SIGNATURE_SECRET_KEY;
@@ -24,7 +28,7 @@ const notification = {
   order_id: "NEXCAL-booking1",
   status_code: "200",
   gross_amount: "75000.00",
-  signature_key: "8f22924c44ab1abcd65294b168123625077d97a17783ccdb29715261afb906aa941997cce3652abb1a2b901e82ae0a1217b60d2ece73687bdab4fdffcb37f683",
+  signature_key: "68a2cfa90820718329f4ff6332fd618b2edb8114c92c2cfbb7c39a81d74a7bef0897b1ad1377941000a69fad7d863bfea9f5e0ac4d4e7118b317e3741c50d8b0",
 };
 
 const settled = {
@@ -37,6 +41,36 @@ const settled = {
   settlement_time: "2026-10-04 00:15:00",
 };
 
+test("mixed environment keys disable all Midtrans requests", async (t) => {
+  const previousServer = process.env.MIDTRANS_SERVER_KEY;
+  t.after(() => {
+    process.env.MIDTRANS_SERVER_KEY = previousServer;
+    delete process.env.MIDTRANS_CLIENT_KEY;
+    process.env.MIDTRANS_IS_PRODUCTION = "false";
+  });
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.error());
+  const provider = new MidtransProvider();
+  for (const [server, client, mode] of [
+    ["Mid-server-fixture", "", undefined],
+    ["SB-Mid-server-fixture", "Mid-client-fixture", "false"],
+    ["Mid-server-fixture", "SB-Mid-client-fixture", "true"],
+    ["SB-Mid-server-fixture", "", "invalid"],
+  ]) {
+    process.env.MIDTRANS_SERVER_KEY = server;
+    process.env.MIDTRANS_CLIENT_KEY = client;
+    if (mode === undefined) delete process.env.MIDTRANS_IS_PRODUCTION;
+    else process.env.MIDTRANS_IS_PRODUCTION = mode;
+    assert.equal(await isPaymentEnabled(), false);
+    const checkout = await provider.createTransaction({
+      bookingId: "booking1", amount: 75000, customerName: "Fixture",
+      customerPhone: "0000000000", serviceName: "Session",
+    });
+    assert.equal(checkout.success, false);
+    assert.deepEqual(await provider.verifyNotification(notification, "booking1", 75000), { status: "UNAVAILABLE" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test("a gateway name alone cannot enable checkout", async () => {
   const defaultGateway = process.env.DEFAULT_PAYMENT_GATEWAY;
   try {
@@ -44,7 +78,7 @@ test("a gateway name alone cannot enable checkout", async () => {
     delete process.env.MIDTRANS_SERVER_KEY;
     assert.equal(await isPaymentEnabled(), false);
   } finally {
-    process.env.MIDTRANS_SERVER_KEY = "unit-test-key";
+    process.env.MIDTRANS_SERVER_KEY = "SB-Mid-server-unit-test";
     if (defaultGateway === undefined) delete process.env.DEFAULT_PAYMENT_GATEWAY;
     else process.env.DEFAULT_PAYMENT_GATEWAY = defaultGateway;
   }
@@ -71,7 +105,7 @@ test("legacy merchants can verify notifications with their Server Key", async (t
   const lookup = t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
     assert.equal(url, "https://api.sandbox.midtrans.com/v2/NEXCAL-booking1/status");
     assert.equal(new Headers(options.headers).get("Authorization"),
-      "Basic " + Buffer.from("unit-test-key:").toString("base64"));
+      "Basic " + Buffer.from("SB-Mid-server-unit-test:").toString("base64"));
     assert.equal(options.cache, "no-store");
     return Response.json(settled);
   });
@@ -87,7 +121,7 @@ test("a separate Signature Secret Key verifies the webhook and the Server Key au
   t.after(() => { delete process.env.MIDTRANS_SIGNATURE_SECRET_KEY; });
   const lookup = t.mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
     assert.equal(new Headers(options.headers).get("Authorization"),
-      "Basic " + Buffer.from("unit-test-key:").toString("base64"));
+      "Basic " + Buffer.from("SB-Mid-server-unit-test:").toString("base64"));
     return Response.json(settled);
   });
   const result = await new MidtransProvider().verifyNotification({
@@ -151,4 +185,44 @@ test("distinguishes confirmed receipts, transitions, and unavailable verificatio
   const captured = await verify();
   assert.equal(captured.status, "PAID");
   assert.equal(captured.receivedAt, null);
+});
+
+test("DANA status uses the notification transaction ID and verifies the returned booking and charge", async (t) => {
+  const transactionId = "ATEST20261202DANA001";
+  const event = parseMidtransNotification({ ...notification, payment_type: "dana", transaction_id: transactionId });
+  assert.ok(event);
+  const status = { ...settled, transaction_id: transactionId, payment_type: "dana" };
+  let response = status;
+  const lookup = t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    assert.equal(url, `https://api.sandbox.midtrans.com/v2/${transactionId}/status`);
+    assert.equal(new Headers(options.headers).get("transaction-source"), "SNAP_API");
+    return Response.json(response);
+  });
+  const provider = new MidtransProvider();
+  assert.equal((await provider.verifyNotification(event, "booking1", 75000)).status, "PAID");
+  for (const mismatch of [
+    { order_id: "NEXCAL-other" }, { transaction_id: "another-id" },
+    { gross_amount: "175000.00" }, { currency: "USD" }, { payment_type: "bank_transfer" },
+  ]) {
+    response = { ...status, ...mismatch };
+    assert.equal((await provider.verifyNotification(event, "booking1", 75000)).status, "UNAVAILABLE");
+  }
+  assert.equal(parseMidtransNotification({ ...notification, payment_type: "dana" }), null);
+  assert.equal(parseMidtransNotification({ ...notification, payment_type: "dana", transaction_id: ".." }), null);
+  assert.equal(lookup.mock.callCount(), 6);
+});
+
+test("standard Snap looks up the whole order when a single attempt's ID is supplied", async (t) => {
+  const transactionId = "00000000-0000-4000-8000-000000000001";
+  const event = parseMidtransNotification({ ...notification, transaction_id: transactionId, payment_type: "bank_transfer" });
+  assert.ok(event);
+  const lookup = t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    assert.equal(url, "https://api.sandbox.midtrans.com/v2/NEXCAL-booking1/status");
+    assert.equal(new Headers(options.headers).has("transaction-source"), false);
+    return Response.json({ ...settled, transaction_id: "current-attempt" });
+  });
+  const provider = new MidtransProvider();
+  assert.equal((await provider.verifyNotification(event, "booking1", 75000)).status, "PAID");
+  lookup.mock.mockImplementationOnce(async () => Response.json({ ...settled, payment_type: "dana", transaction_id: transactionId }));
+  assert.equal((await provider.verifyNotification(event, "booking1", 75000)).status, "UNAVAILABLE");
 });

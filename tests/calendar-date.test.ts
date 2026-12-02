@@ -3,6 +3,22 @@ import test from "node:test";
 import { bookingDayRange, formatBookingTime, fromDatabaseDate, toDatabaseDate } from "../src/lib/booking-date";
 import { getAvailableSlots } from "../src/lib/slots";
 
+test("weekly and custom hours keep elapsed slots unavailable on current and past dates", (t) => {
+  const now = new Date(2035, 0, 8, 11, 45);
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const hours = { startTime: "11:30", endTime: "12:30" };
+  for (const [dayNumber, expected] of [[8, ["12:00"]], [7, []], [9, ["11:30", "12:00"]]] as const) {
+    const day = new Date(2035, 0, dayNumber);
+    const weekly = [{ ...hours, dayOfWeek: day.getDay() }];
+    const custom = [{ ...hours, date: toDatabaseDate(day), isBlocked: false }];
+    const weeklySlots = getAvailableSlots(day, weekly, [], [], 30);
+    const customSlots = getAvailableSlots(day, [], custom, [], 30);
+    for (const slots of [weeklySlots, customSlots]) {
+      assert.deepEqual(slots.filter(slot => slot.available).map(slot => slot.startTime), expected);
+    }
+  }
+});
+
 test("appointment times stay in the scheduling zone when viewed from another zone", () => {
   const instant = "2026-12-03T14:00:00Z";
   assert.equal(formatBookingTime(instant, "UTC"), "14:00");

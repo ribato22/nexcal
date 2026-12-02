@@ -10,7 +10,7 @@
  * fallback ke environment variables.
  */
 
-import { prisma } from "@/lib/prisma";
+import { getMidtransConfig } from "./midtrans-config";
 
 // ============================================================
 // Interface
@@ -109,16 +109,7 @@ export function getPaymentProvider(
  * Berguna untuk menentukan apakah fitur pembayaran diaktifkan.
  */
 export async function isPaymentEnabled(organizationId?: string | null): Promise<boolean> {
-  // Check DB config first
-  if (organizationId) {
-    const org = await prisma.organization.findUnique({
-      where: { id: organizationId },
-      select: { midtransServerKey: true },
-    });
-    if (org?.midtransServerKey?.trim()) return true;
-  }
-  // Fallback to env
-  return Boolean(process.env.MIDTRANS_SERVER_KEY?.trim());
+  return Boolean(await getMidtransConfig(organizationId));
 }
 
 /**
