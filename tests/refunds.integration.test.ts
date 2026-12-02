@@ -7,7 +7,7 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a migrated, disposable PostgreSQL database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   const { prisma } = await import("../src/lib/prisma");
-  const { recordRefund } = await import("../src/lib/payment/refunds");
+  const { recordRefund, readRecordedRefund } = await import("../src/lib/payment/refunds");
   const { applyMidtransStatus, recordCashBalance, recordMidtransPayment } = await import("../src/lib/payment/receipts");
   const { receiptReportQuery } = await import("../src/lib/payment/receipt-report");
   const account = (name: string) => ({ name, email: randomUUID() + "@example.invalid", hashedPassword: "unused" });
@@ -53,6 +53,14 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   await assert.rejects(() => recordRefund(owner.id, { ...request, refundedAt: minute(addDays(new Date(), 2)) }), /masa depan/);
   await assert.rejects(() => recordRefund(owner.id, { ...request, refundedAt: minute(subDays(receivedAt, 1)) }), /lebih awal/);
   assert.deepEqual(await Promise.all([1, 2, 3].map(() => recordRefund(owner.id, request))), Array(3).fill(request.requestId));
+  const lookup = { bookingId: booking.id, requestId: request.requestId };
+  assert.deepEqual(await readRecordedRefund(owner.id, lookup), { state: "recorded", period: format(returnedAt, "yyyy-MM-dd") });
+  assert.deepEqual(await readRecordedRefund(owner.id, { ...lookup, requestId: randomUUID() }), { state: "missing" });
+  assert.deepEqual(await readRecordedRefund(owner.id, { ...lookup, bookingId: "missing-booking" }), { state: "unavailable" });
+  assert.deepEqual(await readRecordedRefund(owner.id, { ...lookup, requestId: "invalid" }), { state: "unavailable" });
+  assert.deepEqual(await readRecordedRefund(staff.id, lookup), { state: "missing" });
+  assert.deepEqual(await readRecordedRefund(coworker.id, lookup), { state: "unavailable" });
+  assert.deepEqual(await readRecordedRefund(outsider.id, lookup), { state: "unavailable" });
   await assert.rejects(() => recordRefund(owner.id, { ...request, amount: 1000 }), /sudah dipakai/);
   await assert.rejects(() => recordRefund(owner.id, { ...request, receiptId: cash.id }), /sudah dipakai/);
   await assert.rejects(() => recordRefund(owner.id, { ...request, requestId: randomUUID() }), /melebihi/);
@@ -91,6 +99,8 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   assert.match(String(race.find(row => row.status === "rejected")?.reason), /melebihi/);
   const second = await recordRefund(staff.id, { ...partial, amount: 75000, requestId: randomUUID() });
   assert.deepEqual((await prisma.paymentRefund.findUniqueOrThrow({ where: { id: second } })).refundedAt, receivedAt);
+  assert.deepEqual(await readRecordedRefund(staff.id, { ...lookup, requestId: second }), { state: "recorded", period: format(receivedAt, "yyyy-MM-dd") });
+  assert.deepEqual(await readRecordedRefund(owner.id, { ...lookup, requestId: second }), { state: "missing" });
   assert.equal((await prisma.paymentRefund.aggregate({ where: { receiptId: cash.id }, _sum: { amount: true } }))._sum.amount, 175000);
 
   const legacyBooking = await prisma.booking.create({ data: {
@@ -100,7 +110,9 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
     receipts: { create: { source: "LEGACY", amount: 50000, receivedAt: null } },
   }, include: { receipts: true } });
   const legacyRequest = { ...request, requestId: randomUUID(), receiptId: legacyBooking.receipts[0].id, amount: 25000 };
+  assert.deepEqual(await readRecordedRefund(owner.id, { ...lookup, bookingId: legacyBooking.id }), { state: "missing" });
   await prisma.user.update({ where: { id: owner.id }, data: { role: "STAFF" } });
+  assert.deepEqual(await readRecordedRefund(owner.id, lookup), { state: "unavailable" });
   await assert.rejects(() => recordRefund(owner.id, legacyRequest), /tidak ditemukan/);
   await recordRefund(staff.id, legacyRequest);
   assert.deepEqual((await prisma.paymentRefund.findUniqueOrThrow({ where: { id: legacyRequest.requestId } })).refundedAt, returnedAt);

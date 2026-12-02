@@ -1,4 +1,5 @@
 import { format, isValid, parseISO } from "date-fns";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { PaymentActionError } from "./receipts";
@@ -12,6 +13,34 @@ const refundInput = z.object({
 });
 
 export type RefundInput = z.infer<typeof refundInput>;
+
+function authorizedBookingUsers(actorId: string) {
+  return Prisma.sql`
+    JOIN users practitioner ON practitioner.id = b.user_id
+    JOIN users actor ON actor.id = ${actorId} AND (actor.id = practitioner.id
+      OR (actor.role = 'OWNER' AND actor.organization_id = practitioner.organization_id))`;
+}
+
+const lookupInput = refundInput.pick({ requestId: true }).extend({ bookingId: z.string().min(1).max(128) });
+export type RefundLookup = z.infer<typeof lookupInput>;
+export type RefundLookupResult = { state: "recorded"; period: string } | { state: "missing" | "unavailable" };
+
+export async function readRecordedRefund(actorId: string, input: RefundLookup): Promise<RefundLookupResult> {
+  const parsed = lookupInput.safeParse(input);
+  if (!parsed.success) return { state: "unavailable" };
+  const { bookingId, requestId } = parsed.data;
+  const [booking] = await prisma.$queryRaw<{ refundedAt: Date | null }[]>`
+    SELECT (
+      SELECT f.refunded_at FROM payment_refunds f
+      JOIN payment_receipts r ON r.id = f.receipt_id
+      WHERE f.id = ${requestId}::uuid AND f.recorded_by_id = actor.id AND r.booking_id = b.id
+    ) AS "refundedAt"
+    FROM bookings b ${authorizedBookingUsers(actorId)}
+    WHERE b.id = ${bookingId}`;
+  if (!booking) return { state: "unavailable" };
+  if (!booking.refundedAt) return { state: "missing" };
+  return { state: "recorded", period: format(booking.refundedAt, "yyyy-MM-dd") };
+}
 
 export async function recordRefund(actorId: string, input: RefundInput) {
   const parsed = refundInput.safeParse(input);
@@ -32,10 +61,8 @@ export async function recordRefund(actorId: string, input: RefundInput) {
       SELECT r.amount, r.received_at AT TIME ZONE 'UTC' AS "receivedAt", actor.name AS "actorName"
       FROM payment_receipts r
       JOIN bookings b ON b.id = r.booking_id
-      JOIN users practitioner ON practitioner.id = b.user_id
-      JOIN users actor ON actor.id = ${actorId}
-      WHERE r.id = ${receiptId} AND (actor.id = practitioner.id
-        OR (actor.role = 'OWNER' AND actor.organization_id = practitioner.organization_id))
+      ${authorizedBookingUsers(actorId)}
+      WHERE r.id = ${receiptId}
       FOR UPDATE OF r FOR SHARE OF actor, practitioner`;
     if (!receipt) throw new PaymentActionError("Penerimaan tidak ditemukan.");
 
