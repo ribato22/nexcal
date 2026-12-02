@@ -15,6 +15,14 @@ Reuse the existing database volume, Compose project, time zone and environment f
 
 Startup applies `20261202100000_booking_reminders` and `20261202100000_payment_refunds`. Reminders start disabled. Existing patients have no reminder consent from earlier releases. Staff can record refunds against existing receipts once funds have been returned.
 
+To rehearse the release on a separate machine, load the verified 2.8.0 and 2.9.0 images and pull `postgres:16-alpine`. From the 2.9.0 checkout, install the project dependencies with `npm ci`. With Docker Compose, Node 22 and Chrome available, run:
+
+```sh
+node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.8.0 ghcr.io/ribato22/nexcal:2.9.0
+```
+
+The script creates a temporary clinic on loopback. On 2.8.0 it records an unpaid Rp350,000 booking, processes a simulated Midtrans deposit and settles the balance through the cashier screen. It upgrades the app on the same PostgreSQL volume and compares the booking, both receipt IDs and the exported report before and after callback retries and an app restart. The temporary clinic is removed when the test finishes.
+
 These Bash commands assume a clean Git checkout in the existing Compose project directory. Preserve any original `-p` and `--env-file` options in the function below. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
 ```bash

@@ -96,6 +96,26 @@ jobs:
             --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}" .
       - name: Exercise the tagged image with Compose
         run: sh tests/docker-smoke.sh
+      - name: Set up Node for the 2.8.0 upgrade rehearsal
+        if: github.ref_name == 'v2.9.0'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Verify the 2.8.0 clinic against the release image
+        if: github.ref_name == 'v2.9.0'
+        run: |
+          npm ci --ignore-scripts
+          previous="$RUNNER_TEMP/nexcal-upgrade-from-2.8.0"
+          mkdir -p "$previous"
+          (
+            cd "$previous"
+            release="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v2.8.0"
+            curl --fail --location --retry 3 --remote-name "$release/nexcal-2.8.0-linux-amd64.tar.gz"
+            curl --fail --location --retry 3 --remote-name "$release/SHA256SUMS"
+            sha256sum --check SHA256SUMS
+            docker load --input nexcal-2.8.0-linux-amd64.tar.gz
+          )
+          node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.8.0 "$NEXCAL_SMOKE_IMAGE"
       - name: Publish the verified image
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
