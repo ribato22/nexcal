@@ -5,7 +5,7 @@ import { prisma } from "./prisma";
 const linkLifetimeMs = 10 * 60 * 1000;
 
 export function calendarActor(session: Session | null) {
-  if (!session?.user?.id || !session.loginId) return null;
+  if (!session?.user?.id || session.user.role === "RECEPTIONIST" || !session.loginId) return null;
   return { id: session.user.id, organizationId: session.user.organizationId, loginId: session.loginId };
 }
 
@@ -27,7 +27,7 @@ export async function startCalendarLink(actor: CalendarActor) {
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const result = await prisma.user.updateMany({
-    where: { id: actor.id, organizationId: actor.organizationId },
+    where: { id: actor.id, organizationId: actor.organizationId, role: { not: "RECEPTIONIST" } },
     data: {
       googleLinkHash: stateHash(actor, state), googleLinkVerifier: verifier,
       googleLinkExpiresAt: new Date(Date.now() + linkLifetimeMs),
@@ -39,7 +39,7 @@ export async function startCalendarLink(actor: CalendarActor) {
 
 export async function claimCalendarLink(actor: CalendarActor, state: string) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(state)) return null;
-  const where = { id: actor.id, organizationId: actor.organizationId, googleLinkHash: stateHash(actor, state) };
+  const where = { id: actor.id, organizationId: actor.organizationId, role: { not: "RECEPTIONIST" as const }, googleLinkHash: stateHash(actor, state) };
   const row = await prisma.user.findFirst({ where, select: { googleLinkVerifier: true } });
   if (!row?.googleLinkVerifier) return null;
 

@@ -14,7 +14,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ fee
   const hash = subscriptionHash((await params).feed);
   if (!hash) return new Response(null, { status: 404, headers: privateHeaders });
   const user = await prisma.user.findUnique({
-    where: { calendarSubscriptionHash: hash },
+    where: { calendarSubscriptionHash: hash, role: { not: "RECEPTIONIST" } },
     select: { bookings: {
       where: { status: "CONFIRMED" },
       select: { calendarUid: true, startTime: true, endTime: true, updatedAt: true, rescheduleCount: true },

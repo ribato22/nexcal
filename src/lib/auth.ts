@@ -1,3 +1,4 @@
+import { cache } from "react";
 import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { compare } from "bcryptjs";
@@ -9,7 +10,7 @@ import { authConfig } from "@/lib/auth.config";
  * Menggunakan authConfig sebagai base, ditambah Credentials provider.
  * Digunakan oleh Server Actions dan API routes.
  */
-export const { handlers, auth, signIn, signOut } = NextAuth({
+const { handlers, auth: readLogin, signIn, signOut } = NextAuth({
   ...authConfig,
   providers: [
     Credentials({
@@ -51,4 +52,18 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       },
     }),
   ],
+});
+
+export { handlers, signIn, signOut };
+
+// A login may outlive a role change or a transfer to another clinic.
+export const auth = cache(async () => {
+  const session = await readLogin();
+  if (!session?.user?.id) return null;
+  const member = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { role: true, organizationId: true, clinicName: true },
+  });
+  if (!member) return null;
+  return { ...session, user: { ...session.user, ...member, clinicName: member.clinicName ?? "" } };
 });

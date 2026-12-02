@@ -16,7 +16,7 @@ export async function getGCalStatus(): Promise<{
   configured: boolean;
 }> {
   const session = await auth();
-  if (!session?.user?.id) return { connected: false, configured: false };
+  if (!session?.user?.id || session.user.role === "RECEPTIONIST") return { connected: false, configured: false };
 
   const user = await prisma.user.findUnique({
     where: { id: session.user.id, organizationId: session.user.organizationId },
@@ -34,7 +34,7 @@ export async function getGCalStatus(): Promise<{
 /** Disconnect Google Calendar (remove tokens for current user) */
 export async function disconnectGCal(): Promise<{ success: boolean }> {
   const session = await auth();
-  if (!session?.user?.id) return { success: false };
+  if (!session?.user?.id || session.user.role === "RECEPTIONIST") return { success: false };
 
   const result = await prisma.user.updateMany({
     where: { id: session.user.id, organizationId: session.user.organizationId },

@@ -8,7 +8,9 @@ import { PaymentDetails, formatRupiah } from "@/components/booking/payment-detai
 import { format } from "date-fns";
 import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
 import { id as idLocale } from "date-fns/locale";
+import { ReceptionReschedule } from "./reception-reschedule";
 import { OperationsDialog } from "./operations-dialog";
+import type { CashierMethod } from "@prisma/client";
 
 // ============================================================
 // Status Badge
@@ -77,7 +79,7 @@ function WhatsAppReminder({ booking, timeZone }: { booking: BookingWithService; 
   return <strong>{booking.status === "PENDING" ? "Menunggu konfirmasi" : "Tidak terjadwal"}</strong>;
 }
 
-function BookingDetail({ booking, timeZone, onClose }: { booking: BookingWithService; timeZone: string; onClose: () => void }) {
+function BookingDetail({ booking, timeZone, onClose, onRescheduled }: { booking: BookingWithService; timeZone: string; onClose: () => void; onRescheduled?: () => void }) {
   const visitDay = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone });
   const reminder = booking.whatsappReminder;
   return <OperationsDialog label="Detail reservasi" onClose={onClose}>
@@ -93,6 +95,8 @@ function BookingDetail({ booking, timeZone, onClose }: { booking: BookingWithSer
         <p>{formatBookingTime(booking.startTime, timeZone)} – {formatBookingTime(booking.endTime, timeZone)} {timeZone}</p>
         <StatusBadge status={booking.status} />
       </section>
+      {onRescheduled && booking.canRescheduleAtDesk &&
+        <section><h3>Jadwalkan ulang</h3><ReceptionReschedule key={booking.startTime.toISOString()} id={booking.id} startTime={booking.startTime} timeZone={timeZone} onSaved={onRescheduled} /></section>}
       <section><h3>Pembayaran</h3><PaymentDetails booking={booking} /></section>
       <section><h3>Pengingat WhatsApp</h3><WhatsAppReminder booking={booking} timeZone={timeZone} />
         {reminder?.lastSentAt && reminder.lastSentFor && +reminder.lastSentFor !== +booking.startTime &&
@@ -144,6 +148,8 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
   const [decision, setDecision] = useState<"RECORDED_ONLY" | "CASH_SETTLED" | null>(null);
   const [open, setOpen] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
+  const [showSettlement, setShowSettlement] = useState(false);
+  const [method, setMethod] = useState<CashierMethod | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [isPending, startTransition] = useTransition();
   const [actionError, setActionError] = useState<string | null>(null);
@@ -167,15 +173,21 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
   };
 
   const handleMarkAsPaid = () => {
+    if (!method || isPending) return;
     setActionError(null);
     startTransition(async () => {
-      const result = await markAsPaidAction(bookingId, balance);
-      if (result && !result.success && result.error) {
-        setActionError(result.error);
+      try {
+        const result = await markAsPaidAction(bookingId, balance, method);
+        if (!result.success) {
+          setActionError(result.error || "Pelunasan belum tercatat.");
+          router.refresh();
+          return;
+        }
+        setShowSettlement(false);
         router.refresh();
-        return;
+      } catch {
+        setActionError("Hasil pencatatan belum terkonfirmasi. Periksa laporan sebelum menerima pembayaran lagi.");
       }
-      setOpen(false);
     });
   };
 
@@ -192,7 +204,12 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
   if (canSettle) {
     actions.push({
       label: `Catat pelunasan kasir ${formatRupiah(balance)}`, status: "MARK_PAID",
-      className: "text-emerald-700 hover:bg-emerald-50", handler: handleMarkAsPaid,
+      className: "text-emerald-700 hover:bg-emerald-50", handler: () => {
+        setOpen(false);
+        setActionError(null);
+        setMethod(null);
+        setShowSettlement(true);
+      },
     });
   }
   if (canReview) {
@@ -217,7 +234,25 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
   if (actions.length === 0 && amountReceived <= 0) return null;
 
   return (
-    <div className="relative" onKeyDown={event => { if (event.key === "Escape" && open) { setOpen(false); event.currentTarget.querySelector<HTMLButtonElement>("button[aria-expanded]")?.focus(); } }}>
+    <div className="relative" data-dialog-host onKeyDown={event => { if (event.key === "Escape" && open) { setOpen(false); event.currentTarget.querySelector<HTMLButtonElement>("button[aria-expanded]")?.focus(); } }}>
+      {showSettlement && <OperationsDialog label="Pelunasan kasir" onClose={() => setShowSettlement(false)}>
+        <div className="ops-visit text-left">
+          <header><div><h2>Pelunasan kasir</h2><p>{booking.patientName} · {booking.serviceType.name}</p></div></header>
+          <form className="py-4" onSubmit={event => { event.preventDefault(); handleMarkAsPaid(); }}>
+            <p className="mb-4">Sisa tagihan <strong>{formatRupiah(balance)}</strong></p>
+            <fieldset disabled={isPending}>
+              <legend className="mb-2 font-semibold">Metode pelunasan</legend>
+              <label className="flex items-center gap-2 py-2"><input type="radio" name="method" required checked={method === "CASH"} onChange={() => setMethod("CASH")} />Tunai</label>
+              <label className="flex items-center gap-2 py-2"><input type="radio" name="method" required checked={method === "BANK_TRANSFER"} onChange={() => setMethod("BANK_TRANSFER")} />Transfer bank</label>
+            </fieldset>
+            {actionError && <p role="alert" className="my-2 text-[var(--ops-danger)]">{actionError}</p>}
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" className="rounded-lg border px-3 py-2" disabled={isPending} onClick={() => setShowSettlement(false)}>Kembali</button>
+              <button type="submit" className="ops-primary" disabled={!method || isPending}>Simpan pelunasan</button>
+            </div>
+          </form>
+        </div>
+      </OperationsDialog>}
       {canReview && (
         <dialog ref={reviewDialog} aria-labelledby={reviewTitleId}
           className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-xl border border-slate-200 bg-white p-5 text-left text-sm text-slate-800 shadow-xl backdrop:bg-slate-900/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
@@ -428,8 +463,9 @@ export function BookingFilters({
 // Booking Table
 // ============================================================
 
-export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings: BookingWithService[]; isOwner?: boolean; timeZone: string }) {
+export function BookingTable({ bookings, reception, showProvider, timeZone }: { bookings: BookingWithService[]; reception: boolean; showProvider: boolean; timeZone: string }) {
   const router = useRouter();
+  const [notice, setNotice] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = bookings.find(b => b.id === selectedId);
   const waiting = bookings.some(b => b.lifecycleJobs.some(j => j.state === "pending"))
@@ -455,6 +491,7 @@ export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings
 
   return (
     <div className="ops-booking-list">
+      {notice && <p role="status" className="ops-sheet-head">{notice}</p>}
       <table className="ops-booking-table">
         <thead><tr>
           <th scope="col">Pasien &amp; layanan</th>
@@ -474,11 +511,13 @@ export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings
               <td>
                 <strong>{format(fromDatabaseDate(b.date), "EEE, d MMM yyyy", {locale: idLocale})}</strong>
                 <p>{formatBookingTime(b.startTime, timeZone)} – {formatBookingTime(b.endTime, timeZone)} {timeZone}</p>
-                {isOwner && b.user?.name && <p>{b.user.name}</p>}
+                {showProvider && b.user?.name && <p>{b.user.name}</p>}
               </td>
-              <td><BookingStatus booking={b} />{b.cancelReason && <p className="text-red-600">{b.cancelReason}</p>}</td>
+              <td>{reception ? <StatusBadge status={b.status} /> : <BookingStatus booking={b} />}{b.cancelReason && <p className="text-red-600">{b.cancelReason}</p>}</td>
               <td className="text-xs"><PaymentDetails booking={b} /></td>
-              <td><ActionMenu booking={b} /></td>
+              <td>{reception
+                  ? b.canRescheduleAtDesk && <button type="button" className="ops-detail-trigger" aria-label={`Jadwalkan ulang ${b.patientName}`} onClick={() => setSelectedId(b.id)}>Jadwalkan ulang</button>
+                  : <ActionMenu booking={b} />}</td>
             </tr>
           ))}
         </tbody>
@@ -496,8 +535,10 @@ export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{b.patientPhone}</p>
               </div>
               <div className="flex items-center gap-2">
-                <BookingStatus booking={b} />
-                <ActionMenu booking={b} />
+                {reception ? <StatusBadge status={b.status} /> : <BookingStatus booking={b} />}
+                {reception
+                  ? b.canRescheduleAtDesk && <button type="button" className="ops-detail-trigger" aria-label={`Jadwalkan ulang ${b.patientName}`} onClick={() => setSelectedId(b.id)}>Jadwalkan ulang</button>
+                  : <ActionMenu booking={b} />}
               </div>
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
@@ -509,7 +550,7 @@ export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings
                 {b.serviceType.name}
               </div>
               <span className="text-slate-300">•</span>
-              {isOwner && b.user?.name && (
+              {showProvider && b.user?.name && (
                 <>
                   <span className="text-blue-600 font-medium">{b.user.name}</span>
                   <span className="text-slate-300">•</span>
@@ -528,7 +569,9 @@ export function BookingTable({ bookings, isOwner = false, timeZone }: { bookings
           </div>
         ))}
       </div>
-      {selected && <BookingDetail booking={selected} timeZone={timeZone} onClose={() => setSelectedId(null)} />}
+      {selected && <BookingDetail booking={selected} timeZone={timeZone} onClose={() => setSelectedId(null)} onRescheduled={reception ? () => {
+        setNotice(`Jadwal kunjungan ${selected.patientName} telah diperbarui.`); setSelectedId(null); router.refresh();
+      } : undefined} />}
     </div>
   );
 }

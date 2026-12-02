@@ -260,8 +260,8 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
     const paidBooking = await prisma.booking.create({ data: {
       userId: practitioner.id, serviceTypeId: configured.id, date: databaseDate(today),
       startTime: start, endTime: addMinutes(start, 30), patientName: "Pasien Uji",
-      patientPhone: "0000000000", status: "CONFIRMED", totalPrice: 350000, dpAmount: 175000, paymentStatus: "PAID",
-      receipts: { create: ["MIDTRANS", "MANUAL"].map(source => ({ source, amount: 175000, receivedAt: today })) },
+      patientPhone: "0000000000", status: "CONFIRMED", totalPrice: 350000, dpAmount: 175000, paymentStatus: "PARTIAL",
+      receipts: { create: { source: "MIDTRANS", amount: 175000, receivedAt: today } },
     } });
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: "id-ID", colorScheme: "light" });
     try {
@@ -284,6 +284,17 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
       await passwordField.fill(password);
       await signIn.press("Enter");
       await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+      await page.goto(url + "/admin/bookings?search=Pasien+Uji");
+      await page.getByRole("button", { name: "Aksi reservasi Pasien Uji" }).click();
+      await page.getByRole("button", { name: /Catat pelunasan kasir/ }).click();
+      const settlement = page.getByRole("dialog", { name: "Pelunasan kasir", exact: true });
+      const save = settlement.getByRole("button", { name: "Simpan pelunasan" });
+      assert.ok(await save.isDisabled());
+      await settlement.getByLabel("Transfer bank").check();
+      await capture(page, screenshotDir, "cashier-method-desktop.png", false);
+      await save.press("Enter");
+      await settlement.waitFor({ state: "hidden" });
+      await page.goto(url + "/admin/dashboard");
       const cash = page.locator("section").filter({ has: page.getByRole("heading", { name: "Penerimaan bruto", exact: true }) });
       const text = (await cash.innerText()).replace(/\s/g, "");
       for (const total of ["Rp350.000", "MidtransRp175.000", "KasirRp175.000"])
@@ -324,6 +335,10 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
 
       const period = format(today, "yyyy-MM-dd");
       await page.goto(url + "/admin/reports?period=" + period);
+      const breakdown = page.locator('dl[aria-label="Rincian penerimaan bruto kasir"]');
+      await breakdown.waitFor({ state: "visible" });
+      assert.deepEqual(await displayedAmounts(breakdown), ["Rp0", "Rp175.000"]);
+      await capture(page, screenshotDir, "cashier-transfer-report-phone.png");
       const [download] = await Promise.all([
         page.waitForEvent("download"),
         page.getByRole("link", { name: "Unduh CSV harian" }).press("Enter"),
@@ -336,8 +351,8 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
       assert.equal(rows.length, 2);
       assert.equal(new Set(rows.map(row => row.split(",", 1)[0])).size, 2);
       assert.ok(rows.every(row => row.includes(`,"${paidBooking.id}",`)));
-      assert.ok(rows.some(row => row.endsWith(',"Midtrans",175000')));
-      assert.ok(rows.some(row => row.endsWith(',"Kasir",175000')));
+      assert.ok(rows.some(row => row.endsWith(',"Midtrans",175000,""')));
+      assert.ok(rows.some(row => row.endsWith(',"Kasir",175000,"Transfer bank"')));
       if (screenshotDir) await download.saveAs(join(screenshotDir, download.suggestedFilename()));
 
       // Yesterday's cashier payment is refundable from today's booking lookup.
@@ -365,7 +380,7 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
       await page.setViewportSize({ width: 1440, height: 960 });
       await capture(page, screenshotDir, "refund-close-desktop.png");
       await page.goto(url + "/admin/reports?" + new URLSearchParams({ booking: paidBooking.id, period: format(yesterday, "yyyy-MM-dd") }), { waitUntil: "networkidle" });
-      const original = page.getByLabel("Ringkasan penerimaan");
+      const original = page.getByLabel("Saldo periode");
       assert.deepEqual(await displayedAmounts(original), ["Rp0", "Rp350.000"]);
       await capture(page, screenshotDir, "refund-payment-day-desktop.png");
       await page.setViewportSize({ width: 390, height: 844 });

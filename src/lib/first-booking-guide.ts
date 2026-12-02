@@ -17,7 +17,7 @@ export async function readFirstBookingGuide(scope: DataScope): Promise<FirstBook
 
   const window = nearestSlotWindow();
   const practitioners = await prisma.user.findMany({
-    where: { id: scope.userFilter.userId, serviceTypes: { some: { isActive: true } } },
+    where: { id: scope.userFilter.userId, role: { not: "RECEPTIONIST" }, serviceTypes: { some: { isActive: true } } },
     select: {
       id: true, name: true, calendarFeedUrl: true,
       serviceTypes: {

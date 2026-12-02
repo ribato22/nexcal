@@ -2,6 +2,8 @@
 
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
+import { lockProviderSchedule } from "@/lib/provider-slots";
+import { clearCalendarLink } from "@/lib/gcal-link";
 import { auth } from "@/lib/auth";
 import { hash } from "bcryptjs";
 import { z } from "zod";
@@ -36,6 +38,7 @@ export async function getStaffMembers() {
 // ============================================================
 
 const createStaffSchema = z.object({
+  role: z.enum(["STAFF", "RECEPTIONIST"]),
   name: z.string().min(2, "Nama minimal 2 karakter.").max(100),
   email: z.string().email("Format email tidak valid."),
   password: z.string().min(6, "Password minimal 6 karakter."),
@@ -61,6 +64,7 @@ export async function createStaffAction(
   }
 
   const raw = {
+    role: formData.get("role") ?? "STAFF",
     name: formData.get("name") as string,
     email: formData.get("email") as string,
     password: formData.get("password") as string,
@@ -95,7 +99,7 @@ export async function createStaffAction(
       name,
       email,
       hashedPassword,
-      role: "STAFF",
+      role: parsed.data.role,
       organizationId: orgId,
       clinicName: org?.name || null,
     },
@@ -112,7 +116,7 @@ export async function createStaffAction(
 const updateStaffSchema = z.object({
   name: z.string().min(2, "Nama minimal 2 karakter.").max(100),
   email: z.string().email("Format email tidak valid."),
-  role: z.enum(["OWNER", "STAFF"], { message: "Role harus OWNER atau STAFF." }),
+  role: z.enum(["OWNER", "STAFF", "RECEPTIONIST"], { message: "Pilih peran yang tersedia." }),
   password: z.string().min(6, "Password minimal 6 karakter.").optional().or(z.literal("")),
 });
 
@@ -158,7 +162,7 @@ export async function updateStaffAction(
   }
 
   // Prevent demoting yourself
-  if (staffId === session.user.id && parsed.data.role === "STAFF") {
+  if (staffId === session.user.id && parsed.data.role !== "OWNER") {
     return { success: false, error: "Anda tidak dapat menurunkan role Anda sendiri." };
   }
 
@@ -174,10 +178,21 @@ export async function updateStaffAction(
     updateData.hashedPassword = await hash(parsed.data.password, 10);
   }
 
-  await prisma.user.update({
-    where: { id: staffId },
-    data: updateData,
-  });
+  if (parsed.data.role === "RECEPTIONIST") {
+    const changed = await prisma.$transaction(async tx => {
+      // Booking creation holds this same practitioner lock before checking eligibility.
+      await lockProviderSchedule(tx, staffId);
+      return tx.user.updateMany({
+        where: { id: staffId, organizationId: orgId, bookings: { none: {
+          status: { in: ["PENDING", "CONFIRMED"] }, endTime: { gt: new Date() },
+        } } },
+        data: { ...updateData, ...clearCalendarLink, calendarSubscriptionHash: null },
+      });
+    });
+    if (!changed.count) return { success: false, error: "Selesaikan kunjungan aktif praktisi sebelum mengubah perannya menjadi resepsionis." };
+  } else {
+    await prisma.user.update({ where: { id: staffId, organizationId: orgId }, data: updateData });
+  }
 
   revalidatePath("/admin/staff");
   return { success: true, error: null };
@@ -215,7 +230,7 @@ export async function deleteStaffAction(staffId: string): Promise<CreateStaffRes
       where: {
         id: staffId,
         organizationId: orgId,
-        role: "STAFF",
+        role: { in: ["STAFF", "RECEPTIONIST"] },
         bookings: { none: { paymentStatus: "REVIEW" } },
       },
     });

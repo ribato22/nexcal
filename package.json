@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test:calendar": "node --import tsx --test tests/calendar-feed.test.ts tests/calendar-date.test.ts",
-    "test:lifecycle": "node --import tsx --test tests/google-calendar-event.test.ts tests/booking-lifecycle-queue.integration.test.ts tests/booking-lifecycle-actions.integration.test.ts tests/booking-reminders.integration.test.ts tests/lifecycle-whatsapp.test.ts tests/deposit-hold.integration.test.ts",
+    "test:lifecycle": "node --import tsx --test tests/google-calendar-event.test.ts tests/booking-lifecycle-queue.integration.test.ts tests/booking-lifecycle-actions.integration.test.ts tests/receptionist.integration.test.ts tests/booking-reminders.integration.test.ts tests/lifecycle-whatsapp.test.ts tests/deposit-hold.integration.test.ts",
     "test:booking-browser": "node --import tsx --test tests/booking-browser.test.ts",
     "test:integrations": "node --import tsx --test tests/ical-export.test.ts tests/calendar-subscription.integration.test.ts tests/outbound-webhook.test.ts tests/outbound-webhook.integration.test.ts tests/patient-calendar.integration.test.ts tests/patient-nearest-slots.integration.test.ts tests/first-booking-guide.integration.test.ts",
     "test:booking-dates": "node --import tsx --test tests/booking-dates.integration.test.ts",

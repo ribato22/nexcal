@@ -6,16 +6,19 @@
  * Determines data scope based on the user's role:
  *   OWNER → sees all data in their organization
  *   STAFF → sees only their own data
+ *   RECEPTIONIST → clinic bookings for scheduling; use getReceptionBookingFilter
  * ============================================================
  */
 
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import type { Prisma, Role } from "@prisma/client";
 import { cache } from "react";
+import { redirect } from "next/navigation";
 
 export interface RBACContext {
   userId: string;
-  role: "OWNER" | "STAFF";
+  role: Role;
   organizationId: string | null;
 }
 
@@ -53,7 +56,7 @@ export async function getDataScope(): Promise<DataScope | null> {
     where: { id: session.user.id },
     select: { id: true, role: true, organizationId: true },
   });
-  if (!user) return null;
+  if (!user || user.role === "RECEPTIONIST") return null;
   const { id: userId, role, organizationId } = user;
 
   // STAFF: only sees their own data
@@ -82,8 +85,25 @@ export async function getDataScope(): Promise<DataScope | null> {
   };
 }
 
-// Dashboard sections render independently but share one access check within the same server render.
+export async function redirectReceptionist() {
+  if ((await auth())?.user?.role === "RECEPTIONIST") redirect("/admin/bookings");
+}
+
+// Dashboard sections share one access check within the same server render.
 export const getDashboardScope = cache(getDataScope);
+
+// Keep the desk scope out of financial and practitioner queries. Evaluate clinic membership
+// in the booking query itself, including the final write after an operator chooses a time.
+export async function getReceptionBookingFilter(): Promise<Prisma.BookingWhereInput | null> {
+  const id = (await auth())?.user?.id;
+  if (!id) return null;
+  const desk = await prisma.user.findFirst({
+    where: { id, role: "RECEPTIONIST", organizationId: { not: null } },
+    select: { organizationId: true },
+  });
+  if (!desk?.organizationId) return null;
+  return { user: { organizationId: desk.organizationId, organization: { members: { some: { id, role: "RECEPTIONIST" } } } } };
+}
 
 /**
  * Get all staff members in the current user's organization.

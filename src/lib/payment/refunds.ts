@@ -17,7 +17,7 @@ export type RefundInput = z.infer<typeof refundInput>;
 function authorizedBookingUsers(actorId: string) {
   return Prisma.sql`
     JOIN users practitioner ON practitioner.id = b.user_id
-    JOIN users actor ON actor.id = ${actorId} AND (actor.id = practitioner.id
+    JOIN users actor ON actor.id = ${actorId} AND actor.role <> 'RECEPTIONIST' AND (actor.id = practitioner.id
       OR (actor.role = 'OWNER' AND actor.organization_id = practitioner.organization_id))`;
 }
 

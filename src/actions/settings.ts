@@ -15,7 +15,7 @@ export async function saveCalendarFeed(
   formData: FormData,
 ): Promise<{ error: string | null; success: boolean }> {
   const session = await auth();
-  if (!session?.user?.id) return { error: "Silakan masuk kembali.", success: false };
+  if (!session?.user?.id || session.user.role === "RECEPTIONIST") return { error: "Silakan masuk kembali.", success: false };
 
   const value = formData.get("calendarFeedUrl");
   const remove = formData.get("remove") === "true";

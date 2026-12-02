@@ -10,7 +10,7 @@ export async function changeCalendarSubscription(
   currentHash: string | null, operation: "issue" | "revoke",
 ): Promise<{ error: string } | { path: string | null; hash: string | null }> {
   const session = await auth();
-  if (!session?.user?.id) return { error: "Silakan masuk kembali." };
+  if (!session?.user?.id || session.user.role === "RECEPTIONIST") return { error: "Silakan masuk kembali." };
   if ((currentHash !== null && !/^[a-f0-9]{64}$/.test(currentHash)) ||
       (operation !== "issue" && operation !== "revoke")) return { error: "Permintaan tidak valid." };
   const filename = operation === "issue" ? randomBytes(32).toString("base64url") + ".ics" : null;
@@ -19,7 +19,7 @@ export async function changeCalendarSubscription(
   const publicUrl = process.env.NEXT_PUBLIC_APP_URL;
   const link = path && publicUrl ? new URL(path, publicUrl).href : path;
   const changed = await prisma.user.updateMany({
-    where: { id: session.user.id, organizationId: session.user.organizationId, calendarSubscriptionHash: currentHash },
+    where: { id: session.user.id, organizationId: session.user.organizationId, role: { not: "RECEPTIONIST" }, calendarSubscriptionHash: currentHash },
     data: { calendarSubscriptionHash: hash },
   });
   revalidatePath("/admin/settings");

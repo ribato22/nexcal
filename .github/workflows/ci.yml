@@ -47,6 +47,7 @@ jobs:
       - run: npm run test:lifecycle
       - run: node --import tsx --test tests/first-booking-browser.test.ts
       - run: npm run test:booking-browser
+      - run: node --import tsx --test tests/receptionist-browser.test.ts
       - run: node --import tsx --test tests/booking-reminder-browser.test.ts
       - run: node --import tsx --test tests/backup-restore.integration.test.ts
       - run: npm run test:payments

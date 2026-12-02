@@ -16,7 +16,7 @@ import { earliestPatientChange, patientBookingPermissions } from "@/lib/patient-
 import { lockProviderSchedule, readProviderSlots } from "@/lib/provider-slots";
 import { totalReceived } from "@/lib/payment/receipts";
 import { activeSnapUrl } from "@/lib/payment/checkout-link";
-import { expireDepositHolds } from "@/lib/payment/deposit-hold";
+import { expireDepositHolds, withinDepositWindow } from "@/lib/payment/deposit-hold";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
 import type { ExistingBooking } from "@/lib/slots";
 import type { Prisma } from "@prisma/client";
@@ -92,7 +92,7 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
       googleEventId: true,
       paymentUrl: true,
       paymentGateway: true,
-      rescheduleCount: true,
+      rescheduleCount: true, deskRescheduleCount: true,
       managementToken: true,
       createdAt: true,
       serviceType: {
@@ -106,7 +106,7 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
 
   // Older installations may have saved the preceding day in the DATE column.
   if (!booking) return null;
-  const { receipts, paymentUrl, paymentGateway, googleEventId, ...details } = booking;
+  const { receipts, paymentUrl, paymentGateway, googleEventId, deskRescheduleCount, ...details } = booking;
   // New confirmations bind the visit mode at booking time. The service catalogue can change later.
   const bound = googleEventId && (details.confirmationRequested || details.status === "CONFIRMED");
   const isVirtual = bound ? details.confirmationRequested || Boolean(details.meetingUrl) : details.serviceType.isVirtual;
@@ -114,6 +114,7 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
   const checkoutUrl = activeSnapUrl({ ...details, paymentUrl, paymentGateway }, receipts.length > 0);
   return {
     ...details,
+    rescheduleCount: details.rescheduleCount - deskRescheduleCount,
     serviceType: { ...details.serviceType, isVirtual },
     meetingUrl: details.status === "CONFIRMED" && isVirtual ? details.meetingUrl : null,
     date: toDatabaseDate(booking.startTime),
@@ -155,12 +156,26 @@ export async function cancelBookingByPatient(token: string): Promise<{ success: 
   return { success: true };
 }
 
-async function findReschedulableBooking(token: string) {
-  if (typeof token !== "string" || token.length < 10) return null;
-  return prisma.booking.findUnique({
-    where: { managementToken: token },
+type RescheduleTarget = { where: Prisma.BookingWhereInput; desk: boolean };
+
+function patientTarget(token: string): RescheduleTarget | null {
+  return typeof token === "string" && token.length >= 10 ? { where: { managementToken: token }, desk: false } : null;
+}
+
+async function deskTarget(id: string, displayedStart: string): Promise<RescheduleTarget | null> {
+  if (typeof id !== "string" || !id || typeof displayedStart !== "string") return null;
+  const startTime = new Date(displayedStart);
+  if (!Number.isFinite(+startTime)) return null;
+  const { getReceptionBookingFilter } = await import("@/lib/rbac");
+  const filter = await getReceptionBookingFilter();
+  return filter ? { where: { ...filter, id, startTime }, desk: true } : null;
+}
+
+async function findReschedulableBooking(target: RescheduleTarget) {
+  return prisma.booking.findFirst({
+    where: { ...target.where, ...withinDepositWindow() },
     select: {
-      id: true, status: true, startTime: true, rescheduleCount: true, userId: true,
+      id: true, status: true, startTime: true, rescheduleCount: true, deskRescheduleCount: true, userId: true,
       user: { select: { calendarFeedUrl: true } }, serviceType: { select: { duration: true, bufferTime: true } },
     },
   });
@@ -173,17 +188,21 @@ function parsePortalDate(value: string) {
 }
 
 type RescheduleBooking = NonNullable<Awaited<ReturnType<typeof findReschedulableBooking>>>;
-function rescheduleError(booking: RescheduleBooking | null) {
+function rescheduleError(booking: RescheduleBooking | null, desk: boolean) {
   if (!booking) return "Reservasi tidak ditemukan.";
-  const { canReschedule, reason } = patientBookingPermissions(booking);
+  if (desk) return ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now()
+    ? null : "Hanya kunjungan aktif yang belum dimulai dapat dijadwalkan ulang.";
+  const { canReschedule, reason } = patientBookingPermissions({
+    ...booking, rescheduleCount: booking.rescheduleCount - booking.deskRescheduleCount,
+  });
   if (!canReschedule) return reason ?? "Batas perubahan jadwal telah habis. Silakan hubungi pengelola.";
   return null;
 }
 
-async function availableTimes(booking: RescheduleBooking, day: Date, calendarBusy: ExistingBooking[], db: Prisma.TransactionClient) {
+async function availableTimes(booking: RescheduleBooking, day: Date, calendarBusy: ExistingBooking[], db: Prisma.TransactionClient, desk: boolean) {
   const service = { userId: booking.userId, ...booking.serviceType };
   const slots = await readProviderSlots(day, service, calendarBusy, db, booking.id);
-  const earliest = earliestPatientChange();
+  const earliest = desk ? new Date() : earliestPatientChange();
   const times = slots.filter(slot => {
     if (!slot.available) return false;
     const start = parse(slot.startTime, "HH:mm", day);
@@ -193,14 +212,23 @@ async function availableTimes(booking: RescheduleBooking, day: Date, calendarBus
 }
 
 export async function getRescheduleTimes(token: string, newDate: string): Promise<{ times: string[]; error: string | null }> {
+  return getTimes(patientTarget(token), newDate);
+}
+
+export async function getReceptionTimes(id: string, displayedStart: string, newDate: string) {
+  return getTimes(await deskTarget(id, displayedStart), newDate);
+}
+
+async function getTimes(target: RescheduleTarget | null, newDate: string): Promise<{ times: string[]; error: string | null }> {
+  if (!target) return { times: [], error: "Reservasi tidak ditemukan atau telah berubah." };
   const day = parsePortalDate(newDate);
   if (!day) return { times: [], error: "Tanggal tidak valid." };
   try {
-    const booking = await findReschedulableBooking(token);
-    const error = rescheduleError(booking);
+    const booking = await findReschedulableBooking(target);
+    const error = rescheduleError(booking, target.desk);
     if (!booking || error) return { times: [], error };
     const busy = await getCalendarBusyPeriods(booking.user.calendarFeedUrl, day, booking.serviceType.bufferTime);
-    return { times: await availableTimes(booking, day, busy, prisma), error: null };
+    return { times: await availableTimes(booking, day, busy, prisma, target.desk), error: null };
   } catch (error) {
     return { times: [], error: error instanceof CalendarFeedError ? error.message : "Jadwal belum dapat dimuat. Silakan coba lagi." };
   }
@@ -209,38 +237,50 @@ export async function getRescheduleTimes(token: string, newDate: string): Promis
 export async function rescheduleBookingByPatient(
   token: string, newDate: string, newTime: string,
 ): Promise<{ success: boolean; error?: string }> {
+  const result = await moveBooking(patientTarget(token), newDate, newTime);
+  if (result.success) revalidatePath(`/booking/manage/${token}`);
+  return result;
+}
+
+export async function rescheduleBookingAtDesk(id: string, displayedStart: string, newDate: string, newTime: string) {
+  return moveBooking(await deskTarget(id, displayedStart), newDate, newTime);
+}
+
+async function moveBooking(target: RescheduleTarget | null, newDate: string, newTime: string): Promise<{ success: boolean; error?: string }> {
+  if (!target) return { success: false, error: "Reservasi tidak ditemukan atau telah berubah." };
   const day = parsePortalDate(newDate);
   if (!day || typeof newTime !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(newTime)) {
     return { success: false, error: "Tanggal atau waktu tidak valid." };
   }
   const start = parse(newTime, "HH:mm", day);
   try {
-    const booking = await findReschedulableBooking(token);
+    const booking = await findReschedulableBooking(target);
     if (!booking) return { success: false, error: "Reservasi tidak ditemukan." };
-    const error = rescheduleError(booking);
+    const error = rescheduleError(booking, target.desk);
     if (error) return { success: false, error };
-    if (start < earliestPatientChange()) return { success: false, error: "Jadwal baru harus minimal 24 jam dari sekarang." };
+    if (!target.desk && start < earliestPatientChange()) return { success: false, error: "Jadwal baru harus minimal 24 jam dari sekarang." };
 
     const busy = await getCalendarBusyPeriods(booking.user.calendarFeedUrl, day, booking.serviceType.bufferTime, true);
     const result = await prisma.$transaction(async tx => {
       await lockProviderSchedule(tx, booking.userId);
-      const times = await availableTimes(booking, day, busy, tx);
+      const times = await availableTimes(booking, day, busy, tx, target.desk);
       if (!times.includes(newTime)) return { success: false, error: "Waktu tersebut sudah tidak tersedia. Silakan pilih waktu lain." };
       const updated = await tx.booking.updateMany({
         where: {
-          id: booking.id, status: { in: ["PENDING", "CONFIRMED"] }, rescheduleCount: { lt: 1 },
-          startTime: { equals: booking.startTime, gte: earliestPatientChange() },
+          ...target.where, ...withinDepositWindow(), id: booking.id, status: { in: ["PENDING", "CONFIRMED"] }, rescheduleCount: booking.rescheduleCount,
+          startTime: { equals: booking.startTime, gte: target.desk ? new Date() : earliestPatientChange() },
         },
         data: {
           date: toDatabaseDate(day), startTime: start, endTime: addMinutes(start, booking.serviceType.duration),
           rescheduleCount: { increment: 1 },
+          ...(target.desk && { deskRescheduleCount: { increment: 1 } }),
         },
       });
       return updated.count ? { success: true } : { success: false, error: "Reservasi telah berubah. Muat ulang halaman untuk melihat jadwal terbaru." };
     });
     if (result.success) {
-      revalidatePath(`/booking/manage/${token}`);
       revalidatePath("/admin/bookings");
+      revalidatePath("/admin/dashboard");
     }
     return result;
   } catch (error) {

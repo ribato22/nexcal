@@ -34,7 +34,9 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
     userId: staff.id, serviceTypeId: staff.serviceTypes[0].id, status: "COMPLETED", paymentStatus: "PAID",
     patientName: "Pasien simulasi", patientPhone: "0000000000", totalPrice: 350000, dpAmount: 175000,
     paymentGateway: "MIDTRANS", date: receivedAt, startTime: receivedAt, endTime: new Date(+receivedAt + 1800000),
-    receipts: { create: ["MIDTRANS", "MANUAL"].map(source => ({ source, amount: 175000, receivedAt })) },
+    receipts: { create: [
+      { source: "MIDTRANS", amount: 175000, receivedAt }, { source: "MANUAL", cashierMethod: "CASH", amount: 175000, receivedAt },
+    ] },
   }, include: { receipts: true } });
   const online = booking.receipts.find(r => r.source === "MIDTRANS")!;
   const cash = booking.receipts.find(r => r.source === "MANUAL")!;
@@ -66,8 +68,8 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   await assert.rejects(() => recordRefund(owner.id, { ...request, requestId: randomUUID() }), /melebihi/);
 
   await Promise.all([1, 2].map(() => recordMidtransPayment(booking.id, 175000, receivedAt)));
-  await recordCashBalance(booking.id, scope, 175000);
-  await assert.rejects(() => recordCashBalance(booking.id, scope, 10000), /berubah/);
+  await recordCashBalance(booking.id, scope, 175000, "CASH");
+  await assert.rejects(() => recordCashBalance(booking.id, scope, 10000, "CASH"), /berubah/);
   assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: booking.id } })).paymentStatus, "PAID");
   const dayAmounts = async (day: Date) => {
     const query = receiptReportQuery(format(day, "yyyy-MM-dd"), booking.id, {

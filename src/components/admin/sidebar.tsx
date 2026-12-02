@@ -37,6 +37,8 @@ const groups = [
 type SidebarUser = { name?: string | null; email?: string | null; clinicName?: string; role?: string };
 export function AdminSidebar({ user }: { user: SidebarUser }) {
   const pathname = usePathname();
+  const desk = user.role === "RECEPTIONIST";
+  const home = desk ? "/admin/bookings" : "/admin/dashboard";
   const drawer = useRef<HTMLDialogElement>(null);
   const rail = useRef<HTMLElement>(null);
   const focusContent = useRef(false);
@@ -82,14 +84,14 @@ export function AdminSidebar({ user }: { user: SidebarUser }) {
   function navigation(mobile: boolean) {
     return <>
       <div className="nc-rail-head">
-        <Link href="/admin/dashboard" className="nc-brand" onNavigate={mobile ? () => followLink("/admin/dashboard") : undefined}><BrandMark size={36} /><span>{product}</span></Link>
+        <Link href={home} className="nc-brand" onNavigate={mobile ? () => followLink(home) : undefined}><BrandMark size={36} /><span>{product}</span></Link>
         {mobile && <button type="button" className="nc-icon-btn" aria-label="Tutup navigasi" onClick={() => drawer.current?.close()}><Icon name="close" /></button>}
       </div>
       <p className="nc-org">{user.clinicName || "Ruang praktik"}</p>
       <nav className="nc-nav" aria-label="Navigasi admin">
-        {groups.map(group => <div key={group.title} className="nc-nav-group">
+        {groups.filter(group => !desk || group.title === "Ruang kerja").map(group => <div key={group.title} className="nc-nav-group">
           <p>{group.title}</p>
-          {group.items.filter(([slug]) => slug !== "staff" || user.role === "OWNER").map(([slug,label]) => (
+          {group.items.filter(([slug]) => desk ? slug === "bookings" : slug !== "staff" || user.role === "OWNER").map(([slug,label]) => (
             <Link key={slug} href={"/admin/" + slug} aria-current={section?.slug === slug ? "page" : undefined} onNavigate={mobile ? () => followLink("/admin/" + slug) : undefined}>
               <Icon name={slug} /><span>{label}</span>
             </Link>

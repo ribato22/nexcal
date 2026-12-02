@@ -1,3 +1,4 @@
+import { redirectReceptionist } from "@/lib/rbac";
 import "@/components/admin/operations.css";
 import { getSchedules } from "@/actions/schedule";
 import { getDateOverrides } from "@/actions/date-override";
@@ -5,6 +6,7 @@ import { ScheduleEditor } from "@/components/admin/schedule-editor";
 import { DateOverrideManager } from "@/components/admin/date-override-manager";
 
 export default async function SchedulePage() {
+  await redirectReceptionist();
   const [schedules, overrides] = await Promise.all([
     getSchedules(),
     getDateOverrides(),

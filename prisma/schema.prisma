@@ -94,6 +94,7 @@ model User {
 enum Role {
   OWNER
   STAFF
+  RECEPTIONIST
 }
 
 // ============================================================
@@ -198,6 +199,7 @@ model Booking {
   lifecycleJobs BookingLifecycleJob[]
   meetingUrl      String?       @map("meeting_url")
   rescheduleCount Int           @default(0) @map("reschedule_count")
+  deskRescheduleCount Int       @default(0) @map("desk_reschedule_count")
   createdAt       DateTime      @default(now()) @map("created_at")
   updatedAt       DateTime      @updatedAt @map("updated_at")
 
@@ -258,14 +260,20 @@ enum PaymentStatus {
   REVIEW
 }
 
+enum CashierMethod {
+  CASH
+  BANK_TRANSFER
+}
+
 model PaymentReceipt {
-  id         String    @id @default(cuid())
-  bookingId  String    @map("booking_id")
-  booking    Booking   @relation(fields: [bookingId], references: [id], onDelete: Restrict)
-  amount     Int
-  source     String
-  receivedAt DateTime? @map("received_at")
-  refunds    PaymentRefund[]
+  id            String         @id @default(cuid())
+  bookingId     String         @map("booking_id")
+  booking       Booking        @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  amount        Int
+  source        String
+  cashierMethod CashierMethod? @map("cashier_method")
+  receivedAt    DateTime?      @map("received_at")
+  refunds       PaymentRefund[]
 
   @@unique([bookingId, source])
   @@index([receivedAt])
