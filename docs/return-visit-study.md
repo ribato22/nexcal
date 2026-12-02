@@ -4,7 +4,7 @@ Tujuan sesi ini adalah mengetahui apakah staf dapat menjadwalkan pasien untuk la
 
 ## Persiapan fasilitator
 
-Gunakan pilot lokal dengan tampilan **Detail reservasi** dari PR #10, satu praktisi bernama **Dr. Intan (simulasi)**, dan satu layanan **Konsultasi simulasi**. Siapkan reservasi awal untuk **Ayu Simulasi**. Pada hari mendatang setelah kunjungan tersebut, isi slot 10.30–11.00 dengan reservasi simulasi lain dan sisakan slot 11.00–11.30. Pastikan tarif dan praktisinya sama pada kedua percobaan.
+Gunakan pilot lokal dengan tampilan **Detail reservasi** dari NexCal 2.9.0, satu praktisi bernama **Dr. Intan (simulasi)**, dan satu layanan **Konsultasi simulasi**. Siapkan reservasi awal untuk **Ayu Simulasi**. Pada hari mendatang setelah kunjungan tersebut, isi slot 10.30–11.00 dengan reservasi simulasi lain dan sisakan slot 11.00–11.30. Pastikan tarif dan praktisinya sama pada kedua percobaan.
 
 Di checkout dengan dependensi pengembangan NexCal dan Chrome terpasang, jalankan satu perintah untuk setiap sesi. Jika port pilot berbeda, ganti alamat loopback. Masuk memakai akun staf simulasi dan buka detail Ayu sebelum menyerahkan layar kepada peserta. Tutup jendela setelah setiap percobaan. Launcher memakai sesi browser baru, membatasi koneksi ke pilot lokal, dan mencegah pengiriman formulir akhir.
 

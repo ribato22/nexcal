@@ -73,7 +73,7 @@ For a Rp200,000 service with a 50% deposit, a successful checkout records Rp100,
 
 Open **Dashboard → Tinjau pembayaran** to find bookings with a payment that needs review, including older or cancelled appointments. Search by patient or filter by appointment status to narrow the list. Staff see their own bookings and organization owners see their team's bookings.
 
-**Refunds in the development version.** After the clinic has returned money to a patient, select the booking in **Laporan penerimaan** and choose **Catat pengembalian dana**. Select the original receipt, enter the amount, the time the money was returned in the clinic’s time zone, and the reason. NexCal records the staff member and keeps the original receipt. A repeated Midtrans notification does not create a refund entry. For daily closing, compare the gross receipts and refund totals for that day. For example, two receipts of Rp175,000 on Monday produce Monday gross receipts of Rp350,000. Returning Rp175,000 on Tuesday appears in Tuesday’s refund column and leaves Rp175,000 across the booking before fees.
+**Recording refunds.** After the clinic has returned money to a patient, select the booking in **Laporan penerimaan** and choose **Catat pengembalian dana**. Select the original receipt, enter the amount, the time the money was returned in the clinic’s time zone, and the reason. NexCal records the staff member and keeps the original receipt. A repeated Midtrans notification does not create a refund entry. For daily closing, compare the gross receipts and refund totals for that day. For example, two receipts of Rp175,000 on Monday produce Monday gross receipts of Rp350,000. Returning Rp175,000 on Tuesday appears in Tuesday’s refund column and leaves Rp175,000 across the booking before fees.
 
 ### 💻 Virtual Consultations (Google Meet)
 
@@ -205,7 +205,7 @@ Cancelled and no-show bookings are automatically excluded, freeing up slots for 
 Siapkan server Linux dengan Git, Docker Compose v2, dan OpenSSL. Di Windows, jalankan perintah di direktori home WSL dengan integrasi Docker Desktop. Langkah berikut memasang rilis stabil, membuat basis data kosong untuk klinik, lalu membuat akun pemilik. Setelah masuk, buka **Layanan** untuk menambah layanan pertama dan **Jadwal** untuk mengatur jam praktik. [Panduan instalasi Docker Compose](https://docs.docker.com/compose/install/)
 
 ```bash
-git clone --branch v2.8.0 --depth 1 https://github.com/ribato22/nexcal.git
+git clone --branch v2.9.0 --depth 1 https://github.com/ribato22/nexcal.git
 cd nexcal
 sh scripts/init-env.sh
 ```
@@ -218,10 +218,10 @@ On an x86-64 Linux host with Docker Compose 2.24.4 or later, start the versioned
 
 ```bash
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
-release=https://github.com/ribato22/nexcal/releases/download/v2.8.0
-curl -fLO "$release/nexcal-2.8.0-linux-amd64.tar.gz"
+release=https://github.com/ribato22/nexcal/releases/download/v2.9.0
+curl -fLO "$release/nexcal-2.9.0-linux-amd64.tar.gz"
 curl -fLO "$release/SHA256SUMS"
-sha256sum -c SHA256SUMS && docker load -i nexcal-2.8.0-linux-amd64.tar.gz
+sha256sum -c SHA256SUMS && docker load -i nexcal-2.9.0-linux-amd64.tar.gz
 docker pull postgres:16-alpine
 nexcal up -d --no-build --pull never --wait
 nexcal exec app node prisma/first-owner.mjs
@@ -229,7 +229,7 @@ nexcal exec app node prisma/first-owner.mjs
 
 To build locally, including on ARM64 hosts, run `docker compose -f docker-compose.prod.yml up -d --build --wait` in the tagged checkout. On a new installation, run `docker compose -f docker-compose.prod.yml exec app node prisma/first-owner.mjs` once the application is healthy. [Release notes](CHANGELOG.md) · [Upgrades and rollback](docs/upgrades.md)
 
-Hosts with registry access can use `nexcal pull app` to fetch the same image from GHCR. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.8.0)
+Hosts with registry access can use `nexcal pull app` to fetch the same image from GHCR. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.9.0)
 
 The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
 
@@ -250,7 +250,7 @@ If an older installation still uses the credentials shipped in its example file,
 Untuk mencoba sebagai pasien atau staf, gunakan direktori baru pada komputer dengan Linux x86-64 atau WSL, Git, OpenSSL, dan Docker Compose 2.24.4+. Demo ini memakai volume Docker sendiri dan port 3010.
 
 ```bash
-git clone --branch v2.8.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo
+git clone --branch v2.9.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo
 cd nexcal-demo
 sh scripts/init-env.sh
 ```
@@ -417,7 +417,7 @@ Contributions, issues, and feature requests are welcome!
 
 ## 💡 Roadmap
 
-### Completed through v2.8.0
+### Completed through v2.9.0
 - [x] Multi-provider support (organizations with OWNER/STAFF roles)
 - [x] Staff management UI & provider-aware booking wizard
 - [x] WhatsApp booking status notifications via MultiWA
@@ -432,6 +432,8 @@ Contributions, issues, and feature requests are welcome!
 - [x] External calendar availability through Outlook and other ICS feeds (v2.6)
 - [x] Buku Janji interface, per-booking receipt ledger and first-owner setup (v2.7)
 - [x] Private calendar exports, signed booking webhooks and versioned Docker images (v2.7)
+- [x] Service price previews and daily receipt CSVs (v2.8)
+- [x] First-booking guide, opt-in WhatsApp reminders, refund reporting and a one-command restore drill (v2.9)
 
 The [roadmap](ROADMAP.md) lists workflows under consideration and the questions clinics can help answer.
 
