@@ -8,6 +8,8 @@ const server = createServer();
 server.listen(0, hostname);
 await once(server, "listening");
 const port = server.address().port;
+process.env.AUTH_URL = `http://${hostname}:${port}`;
+process.env.NEXT_PUBLIC_APP_URL = process.env.AUTH_URL;
 const app = next({ dev: true, hostname, port, httpServer: server });
 process.on("disconnect", () => process.exit());
 await app.prepare();

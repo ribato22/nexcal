@@ -2,22 +2,47 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { addDays, addMinutes, format, setHours, startOfDay } from "date-fns";
-import { chromium } from "playwright-core";
+import { hash } from "bcryptjs";
+import { chromium, type Locator, type Page } from "playwright-core";
 
-test("patients can choose a real opening and see the exact deposit before confirming", { timeout: 180_000 }, async t => {
+async function expectFocus(control: Locator) {
+  const element = await control.elementHandle();
+  assert.ok(element);
+  await control.page().waitForFunction(el => document.activeElement === el, element);
+}
+
+async function capture(page: Page, directory: string | undefined, filename: string, fullPage = true) {
+  if (!directory) return;
+  await page.screenshot({ path: join(directory, filename), fullPage,
+    animations: "disabled", style: "nextjs-portal { display: none }" });
+}
+
+// Transitions and animations are both allowed a sub-frame duration for reduced motion.
+async function expectReducedMotion(surface: Locator) {
+  const durations = await surface.evaluate(element => {
+    const styles = getComputedStyle(element);
+    return [styles.animationDuration, styles.transitionDuration].flatMap(value => value.split(",").map(part =>
+      parseFloat(part) * (part.trim().endsWith("ms") ? 1 : 1000)));
+  });
+  assert.ok(durations.every(ms => ms <= 1), `Visible motion with reduce enabled: ${durations.join(", ")}ms`);
+}
+
+test("patients and clinic staff can use the booking and ledger views at desktop and phone sizes", { timeout: 180_000 }, async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a migrated, disposable PostgreSQL database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   const { prisma } = await import("../src/lib/prisma");
   const firstDay = addDays(startOfDay(new Date()), 1);
   const secondDay = addDays(firstDay, 1);
   const databaseDate = (day: Date) => new Date(format(day, "yyyy-MM-dd"));
+  const password = randomUUID();
   const org = await prisma.organization.create({ data: {
     name: "Praktik Melati", slug: randomUUID(), midtransServerKey: "SB-Mid-server-fixture-only",
     members: { create: {
-      name: "Rani Pratama", email: randomUUID() + "@example.invalid", clinicName: "Praktik Melati", hashedPassword: "unused",
+      name: "Rani Pratama", email: "rani+" + randomUUID().slice(0, 8) + "@example.invalid",
+      clinicName: "Praktik Melati", role: "OWNER", hashedPassword: await hash(password, 4),
       serviceTypes: { create: { name: "Konsultasi awal", duration: 30, bufferTime: 10, price: 350000, dpPercentage: 50 } },
       dateOverrides: { create: [
         { date: databaseDate(firstDay), isBlocked: false, startTime: "09:00", endTime: "11:00" },
@@ -28,6 +53,7 @@ test("patients can choose a real opening and see the exact deposit before confir
   const practitioner = org.members[0];
   t.after(async () => {
     try {
+      await prisma.paymentReceipt.deleteMany({ where: { booking: { userId: practitioner.id } } });
       await prisma.user.delete({ where: { id: practitioner.id } });
       await prisma.organization.delete({ where: { id: org.id } });
     } finally { await prisma.$disconnect(); }
@@ -59,22 +85,55 @@ test("patients can choose a real opening and see the exact deposit before confir
   for (const viewport of [{ name: "desktop", width: 1440, height: 960 }, { name: "phone", width: 390, height: 844 }]) {
     await t.test(viewport.name, async () => {
       const mobile = viewport.name === "phone";
-      const page = await browser.newPage({ viewport, isMobile: mobile, hasTouch: mobile, locale: "id-ID" });
+      const page = await browser.newPage({ viewport, isMobile: mobile, hasTouch: mobile, locale: "id-ID",
+        colorScheme: "light", reducedMotion: mobile ? "reduce" : "no-preference" });
+      const recording = !mobile && process.env.NEXCAL_BROWSER_RECORDING;
       try {
         await page.goto(url);
         const provider = page.getByRole("button", { name: /Rani Pratama/ });
         if (await provider.count()) await provider.click();
-        await page.getByRole("button", { name: /Konsultasi awal/ }).click();
-        await page.getByRole("button", { name: "Pilih jadwal" }).click();
+        const service = page.getByRole("button", { name: /Konsultasi awal/ });
+        await service.waitFor();
+        if (!mobile) await capture(page, screenshotDir, "booking-start-desktop.png");
+        if (recording) {
+          await mkdir(dirname(recording), { recursive: true });
+          await page.addStyleTag({ content: "nextjs-portal { display: none }" });
+          await page.screencast.start({ path: recording, size: { width: 1200, height: 800 } });
+          await page.waitForTimeout(700); // Hold this frame for the preview.
+        }
+        await service.press("Space");
+        assert.equal(await service.getAttribute("aria-pressed"), "true");
+        if (recording) await page.waitForTimeout(600);
+        await page.getByRole("button", { name: "Pilih jadwal" }).press("Enter");
+        await expectFocus(page.getByRole("heading", { name: "Pilih jadwal", exact: true }));
+        const progress = page.getByRole("list", { name: "Langkah reservasi" });
+        assert.match(await progress.locator('[aria-current="step"]').innerText(), /Jadwal/);
+        const stage = page.locator(".pt-stage");
+        if (mobile) await expectReducedMotion(stage);
+        else assert.notEqual(await stage.evaluate(el => getComputedStyle(el).animationName), "none");
         const suggestions = page.getByRole("region", { name: "Jadwal terdekat" }).getByRole("button");
         await suggestions.nth(2).waitFor();
         assert.deepEqual(await suggestions.locator("strong").allTextContents(), ["10:00", "10:30", "08:00"]);
-        if (mobile && screenshotDir) {
-          await page.screenshot({ path: join(screenshotDir, "booking-slots-phone.png"),
-            style: "nextjs-portal { display: none }", fullPage: true });
+        if (mobile) {
+          await capture(page, screenshotDir, "booking-slots-phone.png");
+          await page.getByText("Pilih lewat kalender", { exact: true }).press("Enter");
+          const dates = page.getByRole("group", { name: /Pilih tanggal/ });
+          await dates.waitFor();
+          const cursor = dates.locator('button[tabindex="0"]');
+          assert.equal(await cursor.count(), 1);
+          const today = await cursor.getAttribute("aria-label");
+          await cursor.press("ArrowRight");
+          await expectFocus(cursor);
+          assert.notEqual(await cursor.getAttribute("aria-label"), today);
+          await cursor.press("Enter");
+          assert.equal(await cursor.getAttribute("aria-pressed"), "true");
         }
-        await suggestions.nth(2).click();
-        await page.getByRole("button", { name: "Lanjut isi data diri" }).click();
+        if (recording) await page.waitForTimeout(650);
+        await suggestions.nth(2).press("Enter");
+        const continueButton = page.getByRole("button", { name: "Lanjut isi data diri" });
+        if (recording) await page.waitForTimeout(650);
+        await continueButton.click();
+        await expectFocus(page.getByRole("heading", { name: "Data diri Anda" }));
         await page.getByLabel("Nama lengkap").fill("Pasien Uji");
         await page.getByLabel("Nomor WhatsApp").fill("080000000000");
         assert.equal(await page.locator('input[name="startTime"]').inputValue(), "08:00");
@@ -95,14 +154,90 @@ test("patients can choose a real opening and see the exact deposit before confir
           assert.ok(slotBox && slotBox.y + slotBox.height <= amountBox.y);
         }
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-        if (screenshotDir) {
-          await page.getByLabel("Nomor WhatsApp").blur();
-          await page.screenshot({ path: join(screenshotDir, `booking-costs-${viewport.name}.png`),
-            style: "nextjs-portal { display: none }", fullPage: true });
+        await page.getByLabel("Nomor WhatsApp").blur();
+        await capture(page, screenshotDir, `booking-costs-${viewport.name}.png`);
+        if (recording) {
+          await page.waitForTimeout(1200);
+          await page.screencast.stop();
         }
+        await progress.getByRole("button", { name: /Jadwal/ }).press("Enter");
+        await expectFocus(page.getByRole("heading", { name: "Pilih jadwal", exact: true }));
+        assert.equal(await suggestions.nth(2).getAttribute("aria-pressed"), "true");
+        await continueButton.click();
+        assert.equal(await page.getByLabel("Nama lengkap").inputValue(), "Pasien Uji");
       } finally { await page.close(); }
     });
   }
   // The test ends at the final confirmation and never requests a Snap transaction.
   assert.equal(await prisma.booking.count({ where: { userId: practitioner.id } }), 1);
+
+  await t.test("the ledger and mobile navigation work with keyboard and reduced motion", async () => {
+    const today = new Date();
+    const start = setHours(startOfDay(today), 14);
+    await prisma.booking.create({ data: {
+      userId: practitioner.id, serviceTypeId: practitioner.serviceTypes[0].id, date: databaseDate(today),
+      startTime: start, endTime: addMinutes(start, 30), patientName: "Pasien Uji",
+      patientPhone: "0000000000", status: "CONFIRMED", totalPrice: 350000, dpAmount: 175000, paymentStatus: "PAID",
+      receipts: { create: ["MIDTRANS", "MANUAL"].map(source => ({ source, amount: 175000, receivedAt: today })) },
+    } });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: "id-ID", colorScheme: "light" });
+    try {
+      await page.goto(url + "/login");
+      const emailField = page.getByLabel("Email", { exact: true });
+      const passwordField = page.getByLabel("Kata sandi", { exact: true });
+      const signIn = page.getByRole("button", { name: "Masuk", exact: true });
+      await emailField.fill(practitioner.email);
+      await passwordField.fill("incorrect-test-password");
+      await page.getByRole("button", { name: "Tampilkan kata sandi" }).press("Space");
+      assert.equal(await passwordField.getAttribute("type"), "text");
+      await page.getByRole("button", { name: "Sembunyikan kata sandi" }).press("Space");
+      assert.equal(await passwordField.getAttribute("type"), "password");
+      await signIn.press("Enter");
+      const alert = page.getByRole("alert").filter({ hasText: /salah/i });
+      await alert.waitFor();
+      assert.equal(await emailField.inputValue(), practitioner.email);
+      assert.equal(await passwordField.getAttribute("aria-describedby"), await alert.getAttribute("id"));
+      await expectFocus(passwordField);
+      await passwordField.fill(password);
+      await signIn.press("Enter");
+      await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+      const cash = page.locator("section").filter({ has: page.getByRole("heading", { name: "Penerimaan bruto", exact: true }) });
+      const text = (await cash.innerText()).replace(/\s/g, "");
+      for (const total of ["Rp350.000", "MidtransRp175.000", "KasirRp175.000"])
+        assert.ok(text.includes(total), total);
+      await capture(page, screenshotDir, "dashboard-desktop.png", false);
+      const metrics = page.getByRole("group", { name: "Ukuran grafik" });
+      const bookings = metrics.getByRole("button", { name: "Reservasi" });
+      await bookings.press("Space");
+      assert.equal(await bookings.getAttribute("aria-pressed"), "true");
+      await metrics.getByRole("button", { name: "Penerimaan" }).press("Enter");
+      assert.equal(await bookings.getAttribute("aria-pressed"), "false");
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const open = page.getByRole("button", { name: "Buka navigasi" });
+      const menu = page.getByRole("dialog", { name: "Menu admin" });
+      await open.press("Enter");
+      await expectFocus(menu.getByRole("link", { name: "Dashboard" }));
+      assert.equal(await open.getAttribute("aria-expanded"), "true");
+      await expectReducedMotion(menu);
+      await capture(page, screenshotDir, "admin-navigation-phone.png", false);
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      await expectFocus(open);
+      await open.press("Enter");
+      await page.setViewportSize({ width: 1024, height: 800 });
+      await menu.waitFor({ state: "hidden" });
+      const rail = page.getByRole("navigation", { name: "Navigasi admin" });
+      await expectFocus(rail.getByRole("link", { name: "Dashboard" }));
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await open.press("Enter");
+      await menu.getByRole("link", { name: "Reservasi", exact: true }).press("Enter");
+      await page.getByRole("heading", { name: "Reservasi", exact: true }).waitFor();
+      await menu.waitFor({ state: "hidden" });
+      await expectFocus(page.getByRole("main"));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    } finally { await page.close(); }
+  });
 });
