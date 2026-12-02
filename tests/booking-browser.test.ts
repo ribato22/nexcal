@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { addDays, addMinutes, format, setHours, startOfDay } from "date-fns";
@@ -20,6 +20,10 @@ async function documentTop(control: Locator) {
 
 async function expectBookingTitle(page: Page) {
   assert.deepEqual(await page.getByRole("heading", { level: 1 }).allTextContents(), ["Buat janji temu."]);
+}
+
+async function displayedAmounts(breakdown: Locator) {
+  return (await breakdown.locator("dd").allTextContents()).map(text => text.replace(/\s/g, ""));
 }
 
 async function capture(page: Page, directory: string | undefined, filename: string, fullPage = true) {
@@ -47,17 +51,16 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
   const databaseDate = (day: Date) => new Date(format(day, "yyyy-MM-dd"));
   const password = randomUUID();
   const org = await prisma.organization.create({ data: {
-    name: "Praktik Melati", slug: randomUUID(), midtransServerKey: "SB-Mid-server-fixture-only",
+    name: "Praktik Melati", slug: randomUUID(),
     members: { create: {
       name: "Rani Pratama", email: "rani+" + randomUUID().slice(0, 8) + "@example.invalid",
       clinicName: "Praktik Melati", role: "OWNER", hashedPassword: await hash(password, 4),
-      serviceTypes: { create: { name: "Konsultasi awal", duration: 30, bufferTime: 10, price: 350000, dpPercentage: 50 } },
       dateOverrides: { create: [
         { date: databaseDate(firstDay), isBlocked: false, startTime: "09:00", endTime: "11:00" },
         { date: databaseDate(secondDay), isBlocked: false, startTime: "08:00", endTime: "09:00" },
       ] },
     } },
-  }, include: { members: { include: { serviceTypes: true } } } });
+  }, include: { members: true } });
   const practitioner = org.members[0];
   t.after(async () => {
     try {
@@ -66,15 +69,11 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
       await prisma.organization.delete({ where: { id: org.id } });
     } finally { await prisma.$disconnect(); }
   });
-  const booked = setHours(firstDay, 9);
-  await prisma.booking.create({ data: {
-    userId: practitioner.id, serviceTypeId: practitioner.serviceTypes[0].id, date: databaseDate(firstDay),
-    startTime: booked, endTime: addMinutes(booked, 30), patientName: "Fixture", patientPhone: "0000000000",
-  } });
   const server = fork(join(__dirname, "fixtures", "booking-browser-server.mjs"), [], {
     execArgv: [], env: {
       ...process.env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1", AUTH_SECRET: randomUUID(),
       NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true", NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true",
+      MIDTRANS_SERVER_KEY: "", MIDTRANS_CLIENT_KEY: "", MIDTRANS_SIGNATURE_SECRET_KEY: "",
     },
   });
   t.after(() => { if (server.connected) server.disconnect(); });
@@ -90,6 +89,68 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
   t.after(() => browser.close());
   const screenshotDir = process.env.NEXCAL_BROWSER_SCREENSHOT_DIR;
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
+  const serviceName = "Konsultasi awal";
+  let staffAmounts: string[] = [];
+  await t.test("the owner creates and edits the service, with a live preview of the patient's costs", async () => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "id-ID", colorScheme: "light", reducedMotion: "reduce" });
+    try {
+      await page.goto(url + "/login");
+      await page.getByLabel("Email", { exact: true }).fill(practitioner.email);
+      await page.getByLabel("Kata sandi", { exact: true }).fill(password);
+      await page.getByRole("button", { name: "Masuk", exact: true }).press("Enter");
+      await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+      await page.goto(url + "/admin/services");
+      const add = page.getByRole("button", { name: /^Tambah layanan$/i });
+      await add.press("Enter");
+      const create = page.getByRole("dialog", { name: "Tambah layanan" });
+      const name = create.getByRole("textbox", { name: /nama layanan/i });
+      await name.fill(serviceName);
+      const preview = create.getByRole("region", { name: "Pratinjau biaya pasien" });
+      assert.deepEqual(await preview.locator("dt").allTextContents(), ["Total", "Bayar sekarang", "Sisa di kasir"]);
+      assert.deepEqual(await displayedAmounts(preview), ["Gratis", "Rp0", "Rp0"]);
+      const price = create.locator("#edit-service-price"), deposit = create.locator("#edit-service-deposit");
+      await price.fill("10001");
+      await deposit.fill("50");
+      assert.deepEqual(await displayedAmounts(preview), ["Rp10.001", "Rp0", "Rp10.001"]);
+      await create.getByRole("button", { name: /simpan layanan/i }).press("Enter");
+      await create.waitFor({ state: "hidden" });
+      await prisma.organization.update({ where: { id: org.id }, data: { midtransServerKey: "SB-Mid-server-fixture-only" } });
+      await page.reload();
+      await page.getByRole("button", { name: "Aksi layanan " + serviceName }).press("Enter");
+      await page.getByRole("button", { name: "Edit", exact: true }).press("Enter");
+      const edit = page.getByRole("dialog", { name: "Edit layanan" });
+      assert.equal(await edit.locator("#edit-service-price").inputValue(), "10001");
+      const finalPreview = edit.getByRole("region", { name: "Pratinjau biaya pasien" });
+      const editDeposit = edit.locator("#edit-service-deposit");
+      assert.deepEqual(await displayedAmounts(finalPreview), ["Rp10.001", "Rp5.001", "Rp5.000"]);
+      await editDeposit.fill("0");
+      assert.deepEqual(await displayedAmounts(finalPreview), ["Rp10.001", "Rp10.001", "Rp0"]);
+      await editDeposit.fill("50");
+      await edit.locator("#edit-service-duration").fill("30");
+      await edit.locator("#edit-service-buffer").fill("10");
+      await edit.locator("#edit-service-price").fill("350000");
+      staffAmounts = await displayedAmounts(finalPreview);
+      assert.deepEqual(staffAmounts, ["Rp350.000", "Rp175.000", "Rp175.000"]);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await finalPreview.scrollIntoViewIfNeeded();
+      await capture(page, screenshotDir, "service-preview-phone.png", false);
+      if (screenshotDir) {
+        await page.setViewportSize({ width: 1440, height: 960 });
+        await finalPreview.scrollIntoViewIfNeeded();
+        await capture(page, screenshotDir, "service-preview-desktop.png", false);
+        await page.setViewportSize({ width: 390, height: 844 });
+      }
+      await edit.getByRole("button", { name: /perbarui layanan/i }).press("Enter");
+      await edit.waitFor({ state: "hidden" });
+      await page.getByRole("heading", { name: serviceName, exact: true }).waitFor();
+    } finally { await page.close(); }
+  });
+  const configured = await prisma.serviceType.findFirstOrThrow({ where: { userId: practitioner.id, name: serviceName } });
+  const booked = setHours(firstDay, 9);
+  await prisma.booking.create({ data: {
+    userId: practitioner.id, serviceTypeId: configured.id, date: databaseDate(firstDay),
+    startTime: booked, endTime: addMinutes(booked, 30), patientName: "Fixture", patientPhone: "0000000000",
+  } });
   for (const viewport of [{ name: "desktop", width: 1440, height: 960 }, { name: "phone", width: 390, height: 844 }]) {
     await t.test(viewport.name, async () => {
       const mobile = viewport.name === "phone";
@@ -160,8 +221,7 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
         assert.equal(await page.locator('input[name="date"]').inputValue(), format(secondDay, "yyyy-MM-dd"));
         const costs = page.locator('dl[aria-label="Rincian biaya sebelum konfirmasi"]');
         assert.deepEqual(await costs.locator("dt").allTextContents(), ["Total", "Bayar sekarang", "Sisa di kasir"]);
-        assert.deepEqual((await costs.locator("dd").allTextContents()).map(text => text.replace(/\s/g, "")),
-          ["Rp350.000", "Rp175.000", "Rp175.000"]);
+        assert.deepEqual(await displayedAmounts(costs), staffAmounts);
         const submit = page.getByRole("button", { name: "Konfirmasi reservasi" });
         assert.ok(await submit.isEnabled());
         const amountBox = await costs.boundingBox(), buttonBox = await submit.boundingBox();
@@ -196,8 +256,8 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
   await t.test("the ledger and mobile navigation work with keyboard and reduced motion", async () => {
     const today = new Date();
     const start = setHours(startOfDay(today), 14);
-    await prisma.booking.create({ data: {
-      userId: practitioner.id, serviceTypeId: practitioner.serviceTypes[0].id, date: databaseDate(today),
+    const paidBooking = await prisma.booking.create({ data: {
+      userId: practitioner.id, serviceTypeId: configured.id, date: databaseDate(today),
       startTime: start, endTime: addMinutes(start, 30), patientName: "Pasien Uji",
       patientPhone: "0000000000", status: "CONFIRMED", totalPrice: 350000, dpAmount: 175000, paymentStatus: "PAID",
       receipts: { create: ["MIDTRANS", "MANUAL"].map(source => ({ source, amount: 175000, receivedAt: today })) },
@@ -260,6 +320,24 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
       await menu.waitFor({ state: "hidden" });
       await expectFocus(page.getByRole("main"));
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+      const period = format(today, "yyyy-MM-dd");
+      await page.goto(url + "/admin/reports?period=" + period);
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        page.getByRole("link", { name: "Unduh CSV harian" }).press("Enter"),
+      ]);
+      assert.equal(download.suggestedFilename(), `nexcal-penerimaan-${period}.csv`);
+      const downloadPath = await download.path();
+      assert.ok(downloadPath);
+      const csv = await readFile(downloadPath, "utf8");
+      const [, ...rows] = csv.trim().split(/\r?\n/);
+      assert.equal(rows.length, 2);
+      assert.equal(new Set(rows.map(row => row.split(",", 1)[0])).size, 2);
+      assert.ok(rows.every(row => row.includes(`,"${paidBooking.id}",`)));
+      assert.ok(rows.some(row => row.endsWith(',"Midtrans",175000')));
+      assert.ok(rows.some(row => row.endsWith(',"Kasir",175000')));
+      if (screenshotDir) await download.saveAs(join(screenshotDir, download.suggestedFilename()));
     } finally { await page.close(); }
   });
 });

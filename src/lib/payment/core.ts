@@ -11,6 +11,7 @@
  */
 
 import { getMidtransConfig } from "./midtrans-config";
+export { calculatePaymentAmount } from "./amount";
 
 // ============================================================
 // Interface
@@ -111,20 +112,4 @@ export function getPaymentProvider(
  */
 export async function isPaymentEnabled(organizationId?: string | null): Promise<boolean> {
   return Boolean(await getMidtransConfig(organizationId));
-}
-
-/**
- * Menghitung jumlah yang harus dibayar berdasarkan harga dan persentase DP.
- *
- * @param price - Harga layanan (Rupiah)
- * @param dpPercentage - Persentase DP (0-100). 0 = bayar penuh.
- * @returns Jumlah yang harus dibayar
- */
-export function calculatePaymentAmount(
-  price: number,
-  dpPercentage: number
-): number {
-  if (price <= 0) return 0;
-  if (dpPercentage <= 0 || dpPercentage >= 100) return price;
-  return Math.ceil((price * dpPercentage) / 100);
 }

@@ -96,6 +96,8 @@
 .sourceTotal strong { display: block; font-weight: 600; font-size: clamp(1.4rem,2.3vw,2rem); letter-spacing: -.045em; margin-block: .5rem .18rem; }
 .sourceTotal p, .receiptTable small { font-size: .78rem; color: var(--nc-muted); }
 .ledger { overflow: hidden; }
+.exportLink { display: inline-flex; align-items: center; min-height: 44px; padding: .45rem .85rem; border: 1px solid var(--nc-control-line); border-radius: .48rem; color: var(--nc-accent); font-size: .85rem; font-weight: 610; }
+.exportLink:hover { background: var(--nc-soft); }
 .ledger > .emptyText { padding-inline: 1.4rem; }
 .receiptTable thead { background: var(--nc-canvas); border-top: 1px solid var(--nc-line); }
 .receiptTable td, .receiptTable th { padding: .85rem clamp(.65rem,2vw,1.5rem); }

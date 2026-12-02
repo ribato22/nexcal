@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
 import { getDataScope } from "@/lib/rbac";
+import { MAX_SERVICE_PRICE } from "@/lib/payment/amount";
 
 // ============================================================
 // Schemas
@@ -11,10 +12,10 @@ import { getDataScope } from "@/lib/rbac";
 
 const createServiceSchema = z.object({
   name: z.string().min(2, "Nama layanan minimal 2 karakter."),
-  duration: z.number().min(5, "Durasi minimal 5 menit.").max(480, "Durasi maksimal 480 menit."),
-  bufferTime: z.number().min(0).max(60).default(0),
-  price: z.number().min(0).default(0),
-  dpPercentage: z.number().min(0).max(100).default(0),
+  duration: z.number().int("Durasi harus berupa menit bulat.").min(5, "Durasi minimal 5 menit.").max(480, "Durasi maksimal 480 menit."),
+  bufferTime: z.number().int("Jeda harus berupa menit bulat.").min(0).max(60).default(0),
+  price: z.number().int("Harga harus berupa rupiah bulat.").min(0).max(MAX_SERVICE_PRICE, "Harga melebihi batas yang dapat disimpan.").default(0),
+  dpPercentage: z.number().int("DP harus berupa persentase bulat.").min(0).max(100).default(0),
   description: z.string().optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Warna harus format hex (#RRGGBB).").optional(),
   isVirtual: z.boolean().default(false),

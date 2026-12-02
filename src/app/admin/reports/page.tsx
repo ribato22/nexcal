@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { format } from "date-fns";
 import { getReceiptReport } from "@/actions/analytics";
+import { receiptSourceLabel } from "@/lib/payment/receipt-report";
 import styles from "@/components/admin/finance.module.css";
 
 export const metadata: Metadata = { title: "Laporan penerimaan" };
@@ -19,13 +20,6 @@ function reportUrl(period: string, booking = "", page = 1) {
   return `/admin/reports?${query}`;
 }
 
-function sourceLabel(source: string) {
-  if (source === "MIDTRANS") return "Midtrans";
-  if (source === "MANUAL") return "Kasir";
-  if (source === "LEGACY") return "Historis";
-  return source;
-}
-
 type Search = { period?: string; booking?: string; page?: string };
 
 export default async function ReceiptReportPage({ searchParams }: { searchParams: Promise<Search> }) {
@@ -38,6 +32,8 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
   const day = report.daily ? report.period : today.startsWith(activeMonth) ? today : `${activeMonth}-01`;
   const bySource = new Map(report.sources.map(s => [s.source, s]));
   const sourceKeys = ["MIDTRANS", "MANUAL", ...report.sources.map(s => s.source).filter(s => s !== "MIDTRANS" && s !== "MANUAL")];
+  const exportParams = new URLSearchParams({ period: report.period });
+  if (booking) exportParams.set("booking", booking);
 
   return (
     <div className={`nc-page ${styles.finance}`}>
@@ -71,7 +67,7 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
           {sourceKeys.map(key => {
             const source = bySource.get(key);
             return <div key={key} className={styles.sourceTotal}>
-              <div><span className={styles.sourceMark} data-source={key} aria-hidden="true" />{sourceLabel(key)}</div>
+              <div><span className={styles.sourceMark} data-source={key} aria-hidden="true" />{receiptSourceLabel(key)}</div>
               <strong>{currency.format(source?.amount ?? 0)}</strong>
               <p>{source?.count ?? 0} penerimaan</p>
             </div>;
@@ -79,7 +75,12 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
         </div>
       </section>
       <section className={styles.ledger}>
-        <div className={styles.ledgerHead}><div><h2>Rincian penerimaan</h2><p>{periodLabel} · Zona waktu {timezone}</p></div></div>
+        <div className={styles.ledgerHead}>
+          <div><h2>Rincian penerimaan</h2><p>{periodLabel} · Zona waktu {timezone}</p></div>
+          {report.daily && <a className={styles.exportLink} href={`/api/reports/receipts?${exportParams}`} download>
+            {booking ? "Unduh CSV reservasi" : "Unduh CSV harian"}
+          </a>}
+        </div>
         {report.rows.length === 0 ? <div className={styles.emptyText}>Belum ada penerimaan bertanggal pada periode ini.</div> :
           <table role="table" className={styles.receiptTable}>
             <caption className="sr-only">Penerimaan {periodLabel}, zona waktu {timezone}</caption>
@@ -88,7 +89,7 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
               <td role="cell">{r.receivedAt && <time dateTime={r.receivedAt.toISOString()}>{date.format(r.receivedAt)} <small>{clock.format(r.receivedAt)}</small></time>}</td>
               <td role="cell"><strong>{r.booking.patientName}</strong><small>{r.booking.serviceType.name}</small>
                 <Link href={reportUrl(report.period, r.bookingId)} title={`Lihat penerimaan reservasi ${r.bookingId}`} aria-label={`Lihat penerimaan reservasi ${r.bookingId}`}>#{r.bookingId.slice(-9)} <span aria-hidden="true">↗</span></Link></td>
-              <td role="cell"><span className={styles.sourceName}><span className={styles.sourceMark} data-source={r.source} aria-hidden="true" />{sourceLabel(r.source)}</span></td>
+              <td role="cell"><span className={styles.sourceName}><span className={styles.sourceMark} data-source={r.source} aria-hidden="true" />{receiptSourceLabel(r.source)}</span></td>
               <td role="cell">{currency.format(r.amount)}</td>
             </tr>)}</tbody>
           </table>}

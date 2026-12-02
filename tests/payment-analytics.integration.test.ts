@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import Module, { createRequire } from "node:module";
 import test from "node:test";
-import { addHours, addMonths, endOfMonth, format, startOfMonth, subMilliseconds, subMonths } from "date-fns";
-import type { BookingStatus, PaymentStatus } from "@prisma/client";
+import { addHours, addMonths, endOfMonth, format, formatISO, startOfMonth, subMilliseconds, subMonths } from "date-fns";
+import type { BookingStatus, PaymentStatus, Role } from "@prisma/client";
 import nextCache from "next/cache";
 
 test("dashboard counts appointments by schedule and gross cash by receipt date within the staff and owner scopes", async (t) => {
@@ -23,10 +23,10 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
       await prisma.$disconnect();
     }
   });
-  async function makeProvider(label: string, organizationId: string | null) {
+  async function makeProvider(label: string, organizationId: string | null, role: Role = "STAFF") {
     const provider = await prisma.user.create({
       data: {
-        name: label, email: `${fixture}-${label}@example.invalid`, hashedPassword: "unused", organizationId,
+        name: label, email: `${fixture}-${label}@example.invalid`, hashedPassword: "unused", organizationId, role,
         serviceTypes: { create: { name: label, duration: 30 } },
       },
       include: { serviceTypes: true },
@@ -35,7 +35,7 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     return provider;
   }
   const staff = await makeProvider("staff", org.id);
-  const owner = await makeProvider("owner", org.id);
+  const owner = await makeProvider("owner", org.id, "OWNER");
   const other = await makeProvider("other", null);
 
   // Only replace the login boundary; the dashboard uses its normal RBAC and Prisma queries.
@@ -43,14 +43,19 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
   const authPath = loader.resolve("../src/lib/auth");
   const previous = loader.cache[authPath];
   const authModule = new Module(authPath);
-  let signedIn = { id: staff.id, role: "STAFF", organizationId: org.id };
-  authModule.exports = { auth: async () => ({ user: signedIn }) };
+  let signedIn: { id: string; role: string; organizationId: string } | null = { id: staff.id, role: "STAFF", organizationId: org.id };
+  authModule.exports = { auth: async () => signedIn && { user: signedIn } };
   loader.cache[authPath] = authModule;
   t.after(() => {
     if (previous) loader.cache[authPath] = previous;
     else delete loader.cache[authPath];
   });
   const { getAnalytics, getReceiptReport } = await import("../src/actions/analytics");
+  const { GET: downloadReceipts } = await import("../src/app/api/reports/receipts/route");
+  function download(period: string, booking = "") {
+    const query = new URLSearchParams({ period, booking });
+    return downloadReceipts(new Request(`http://localhost/api/reports/receipts?${query}`));
+  }
   const now = new Date(2026, 0, 1, 0, 5);
   t.mock.timers.enable({ apis: ["Date"], now });
   const lastMonth = subMilliseconds(startOfMonth(now), 1);
@@ -135,11 +140,25 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     assert.equal(dashboard.revenue.cashier, month.sources.find(g => g.source === "MANUAL")?.amount);
     assert.deepEqual([day.total, day.count, focused.total, focused.count], [350000, 2, 350000, 2]);
     assert.deepEqual(focused.rows.map(r => [r.source, r.amount]), [["MANUAL", 175000], ["MIDTRANS", 175000]]);
+    const response = await download("2026-01-08", paid.id);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Content-Type"), "text/csv; charset=utf-8");
+    assert.match(response.headers.get("Content-Disposition") ?? "", /attachment; filename="nexcal-penerimaan-2026-01-08-reservasi\.csv"/);
+    assert.match(response.headers.get("Cache-Control") ?? "", /no-store/);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    assert.deepEqual(Array.from(bytes.slice(0, 3)), [0xef, 0xbb, 0xbf]);
+    const [header, ...records] = new TextDecoder().decode(bytes).trimEnd().split("\r\n");
+    assert.equal(header, "ID penerimaan,ID reservasi,Waktu diterima,Layanan,Sumber,Nominal bruto (IDR)");
+    assert.deepEqual(records, focused.rows.map(r =>
+      `"${r.id}","${paid.id}","${formatISO(r.receivedAt!)}","owner","${r.source === "MANUAL" ? "Kasir" : "Midtrans"}",175000`));
+    assert.equal(records.reduce((sum, line) => sum + Number(line.split(",").at(-1)), 0), day.total);
     signedIn = { id: staff.id, role: "STAFF", organizationId: org.id };
     try {
       const hidden = await getReceiptReport("2026-01", paid.id);
       assert.equal(hidden.total, 0);
       assert.equal(hidden.rows.length, 0);
+      const scoped = await download("2026-01-08", paid.id);
+      assert.equal(await scoped.text(), header + "\r\n");
     } finally {
       signedIn = { id: owner.id, role: "OWNER", organizationId: org.id };
     }
@@ -168,12 +187,49 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
       assert.deepEqual([first.rows.length, last.rows.length], [25, 2]);
       assert.equal(first.rows[0].bookingId, bookingIds[26]);
       assert.equal(new Set([...first.rows, ...last.rows].map(row => row.bookingId)).size, 27);
+      const sheet = await download("2026-01-15");
+      const lines = (await sheet.text()).trimEnd().split("\r\n").slice(1);
+      assert.deepEqual(lines.map(line => line.split(",")[0]), [...first.rows, ...last.rows].map(r => `"${r.id}"`));
+      assert.equal(lines.reduce((sum, line) => sum + Number(line.split(",").at(-1)), 0), first.total);
       const month = await getReceiptReport("2026-01");
       assert.deepEqual([month.count, month.total], [28, 2800]);
       assert.equal((await getReceiptReport("2026-01-16")).total, 100);
       assert.equal((await getReceiptReport("2026-02-30")).period, "2026-01");
     } finally {
       signedIn = { id: owner.id, role: "OWNER", organizationId: org.id };
+    }
+  });
+
+  await t.test("the daily CSV requires a session and a valid day and quotes spreadsheet text", async () => {
+    try {
+      signedIn = null;
+      assert.equal((await download("2026-01-01")).status, 401);
+      signedIn = { id: other.id, role: "STAFF", organizationId: "" };
+      for (const period of ["", "2026-01", "2026-02-30"]) {
+        assert.equal((await download(period)).status, 400);
+      }
+      await prisma.serviceType.update({ where: { id: other.serviceTypes[0].id }, data: { name: ' =1+1, "Terapi"\nlanjutan' } });
+      const csv = await (await download("2026-01-01")).text();
+      assert.ok(csv.includes(`"' =1+1, ""Terapi""\nlanjutan","Kasir",100000\r\n`));
+      assert.ok(csv.includes(outside.id));
+      assert.equal(csv.includes(ownerDeposit.id), false);
+      signedIn = { id: owner.id, role: "OWNER", organizationId: org.id };
+      assert.equal((await (await download("2026-01-01", outside.id)).text()).includes(outside.id), false);
+    } finally {
+      signedIn = { id: owner.id, role: "OWNER", organizationId: org.id };
+    }
+  });
+
+  await t.test("an existing session follows the owner's current staff scope after a role change", async () => {
+    await prisma.user.update({ where: { id: owner.id }, data: { role: "STAFF" } });
+    try {
+      const csv = await (await download("2026-01-01")).text();
+      assert.ok(csv.includes(ownerDeposit.id));
+      assert.equal(csv.includes(deposit.id), false);
+      const day = await getReceiptReport("2026-01-01");
+      assert.deepEqual(day.rows.map(r => r.bookingId), [ownerDeposit.id]);
+    } finally {
+      await prisma.user.update({ where: { id: owner.id }, data: { role: "OWNER" } });
     }
   });
 
