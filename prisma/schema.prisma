@@ -85,6 +85,7 @@ model User {
   dateOverrides DateOverride[]
   bookings      Booking[]
   serviceTypes  ServiceType[]
+  recordedRefunds PaymentRefund[]
 
   @@map("users")
 }
@@ -232,10 +233,29 @@ model PaymentReceipt {
   amount     Int
   source     String
   receivedAt DateTime? @map("received_at")
+  refunds    PaymentRefund[]
 
   @@unique([bookingId, source])
   @@index([receivedAt])
   @@map("payment_receipts")
+}
+
+model PaymentRefund {
+  // The cashier assigns one UUID per submission so retries keep the same ledger entry.
+  id             String         @id @db.Uuid
+  receiptId      String         @map("receipt_id")
+  receipt        PaymentReceipt @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+  amount         Int
+  reason         String         @db.VarChar(500)
+  refundedAt     DateTime       @map("refunded_at") @db.Timestamptz(3)
+  recordedAt     DateTime       @default(now()) @map("recorded_at") @db.Timestamptz(3)
+  recordedById   String?        @map("recorded_by_id")
+  recordedBy     User?          @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+  recordedByName String         @map("recorded_by_name")
+
+  @@index([receiptId])
+  @@index([refundedAt])
+  @@map("payment_refunds")
 }
 
 model BookingLifecycleJob {
