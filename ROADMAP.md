@@ -20,6 +20,8 @@ See the [changelog](CHANGELOG.md) for the release history and the [installation 
 
 ## Candidates for a future release
 
+The [return-visit study](docs/return-visit-study.md) compares the existing booking flow and a local prototype with two receptionists, including what happens when the preferred time is full.
+
 | Candidate | Question to validate with clinics |
 |---|---|
 | Appointment reminders | Which lead time and consent preferences would staff use for patient reminders? |
