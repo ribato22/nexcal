@@ -11,6 +11,7 @@
 
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { cache } from "react";
 
 export interface RBACContext {
   userId: string;
@@ -80,6 +81,9 @@ export async function getDataScope(): Promise<DataScope | null> {
     organizationId,
   };
 }
+
+// Dashboard sections render independently but share one access check within the same server render.
+export const getDashboardScope = cache(getDataScope);
 
 /**
  * Get all staff members in the current user's organization.

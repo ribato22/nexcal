@@ -55,19 +55,33 @@ export async function readProviderSlots(
   return getAvailableSlots(date, sessions, overrides, [...busy, ...calendarBusy], service.duration, service.bufferTime);
 }
 
-export async function readNearestProviderSlots(service: ServiceSchedule, feedUrl: string | null) {
+export function nearestSlotWindow() {
   const today = startOfDay(new Date());
-  const lastDay = addDays(today, 29);
-  const { sessions, overrides, busy } = await readScheduleRange(today, lastDay, service, prisma);
+  return { today, lastDay: addDays(today, 29) };
+}
+
+export async function readNearestProviderSlots(service: ServiceSchedule, feedUrl: string | null) {
+  const window = nearestSlotWindow();
+  const schedule = await readScheduleRange(window.today, window.lastDay, service, prisma);
+  return findNearestSlots(service, feedUrl, window, schedule, 3);
+}
+
+export async function findNearestSlots(
+  service: Pick<ServiceSchedule, "duration" | "bufferTime">,
+  feedUrl: string | null,
+  { today, lastDay }: ReturnType<typeof nearestSlotWindow>,
+  { sessions, overrides, busy }: Awaited<ReturnType<typeof readScheduleRange>>,
+  limit: number,
+) {
   const suggestions: { date: string; startTime: string }[] = [];
-  for (let day = today; day <= lastDay && suggestions.length < 3; day = addDays(day, 1)) {
+  for (let day = today; day <= lastDay && suggestions.length < limit; day = addDays(day, 1)) {
     const override = overrides.find(row => +row.date === +toDatabaseDate(day));
     if (override?.isBlocked || (!override?.startTime && !sessions.some(s => s.dayOfWeek === day.getDay()))) continue;
     const calendar = await getCalendarBusyPeriods(feedUrl, day, service.bufferTime);
     const slots = getAvailableSlots(day, sessions, overrides, [...busy, ...calendar], service.duration, service.bufferTime);
     const times = [...new Set(slots.filter(slot => slot.available).map(slot => slot.startTime))].sort();
     const date = format(day, "yyyy-MM-dd");
-    suggestions.push(...times.slice(0, 3 - suggestions.length).map(startTime => ({ date, startTime })));
+    suggestions.push(...times.slice(0, limit - suggestions.length).map(startTime => ({ date, startTime })));
   }
   return suggestions;
 }

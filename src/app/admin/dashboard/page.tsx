@@ -1,7 +1,11 @@
 import Link from "next/link";
+import { Suspense } from "react";
 import { getDashboardStats, getTodayBookings } from "@/actions/admin-bookings";
 import { getAnalytics } from "@/actions/analytics";
 import { FinanceTrend } from "@/components/admin/finance-trend";
+import { FirstBookingPanel } from "@/components/admin/first-booking-panel";
+import { readFirstBookingGuide } from "@/lib/first-booking-guide";
+import { getDashboardScope } from "@/lib/rbac";
 import styles from "@/components/admin/finance.module.css";
 
 const currency = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 });
@@ -9,6 +13,13 @@ const rupiah = (n: number) => currency.format(n);
 const date = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 const month = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" });
 const clock = new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit", hour12: false });
+
+async function FirstBookingSection() {
+  const scope = await getDashboardScope();
+  if (!scope) return null;
+  const guide = await readFirstBookingGuide(scope);
+  return guide && <FirstBookingPanel guide={guide} />;
+}
 
 export default async function DashboardPage() {
   const [stats, appointments, analytics] = await Promise.all([getDashboardStats(), getTodayBookings(), getAnalytics()]);
@@ -26,20 +37,7 @@ export default async function DashboardPage() {
         </div>
       </header>
 
-      {analytics.isOwner && stats.activeServices === 0 && (
-        <section className={styles.panel} aria-labelledby="setup-heading">
-          <div className={styles.sectionHead}>
-            <div>
-              <h2 id="setup-heading">Siapkan reservasi online</h2>
-              <p>Belum ada layanan aktif. Tambahkan layanan dan tentukan jam praktik agar pasien dapat memilih jadwal.</p>
-            </div>
-          </div>
-          <div className={styles.headerActions}>
-            <Link href="/admin/services" className="nc-btn">Kelola layanan</Link>
-            <Link href="/admin/schedule" className={styles.textLink}>Atur jam praktik <span aria-hidden="true">→</span></Link>
-          </div>
-        </section>
-      )}
+      {analytics.isOwner && <Suspense fallback={null}><FirstBookingSection /></Suspense>}
 
       <div className={styles.overview}>
         <section className={styles.cashCard}>

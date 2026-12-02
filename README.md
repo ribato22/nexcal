@@ -1,8 +1,14 @@
 <h1 align="center">🗓️ NexCal</h1>
 
 <p align="center">
-  <strong>Self-hosted booking and payment tracking for Indonesian clinics</strong><br/>
-  Patients book a practitioner. Staff collect deposits and settle the balance. Owners see the clinic’s receipts in rupiah.
+  <strong>Reservasi dan pencatatan pembayaran untuk klinik, di server sendiri.</strong><br/>
+  Pasien memilih jadwal, kasir mencatat pelunasan, dan pemilik klinik melihat penerimaan dalam rupiah.
+</p>
+
+<p align="center">
+  <a href="#demo-reservasi-dan-pembayaran">Lihat demo</a> ·
+  <a href="#coba-dengan-data-contoh">Coba dengan data contoh</a> ·
+  <a href="#pasang-untuk-klinik">Pasang untuk klinik</a>
 </p>
 
 <p align="center">
@@ -23,20 +29,20 @@ Run one NexCal installation per practice. Its public booking page brings the pra
 
 Docker Compose runs the application and PostgreSQL on a server you choose. Booking and cashier payments work on their own. Connecting Midtrans, Google Calendar or WhatsApp shares the data needed for that integration with the configured provider.
 
-[Install NexCal and create the clinic’s first owner](#self-hosting-guide)
+### Demo reservasi dan pembayaran
 
-### Follow one booking from the patient to the cashier
+Ikuti satu reservasi contoh senilai **Rp350.000**. [Lihat rekaman pemilihan jadwal](docs/screenshots/buku-janji/booking-motion.webm) · [Lihat rincian biaya di HP](docs/screenshots/buku-janji/booking-costs-phone.png)
 
-| In NexCal | What happens to the example booking |
+| Tahap | Yang terlihat di NexCal |
 |---|---|
-| Public booking page | A patient chooses a Rp350,000 service with a 50% deposit and selects an available time. |
-| Midtrans Snap | Midtrans confirms Rp175,000. NexCal records the deposit and leaves Rp175,000 due. |
-| **Admin → Reservasi** | The cashier opens the same booking and selects **Catat pelunasan kasir** after receiving the remaining Rp175,000. The balance becomes zero. |
-| **Laporan penerimaan** | The booking filter shows two receipts, one from Midtrans and one from the cashier, with a gross total of Rp350,000. |
+| Pasien memilih jadwal | Halaman reservasi menampilkan harga layanan, DP 50%, dan sisa yang dibayar di klinik. |
+| DP melalui Midtrans Sandbox | Setelah Midtrans mengonfirmasi pembayaran, NexCal mencatat Rp175.000. Sisa tagihan Rp175.000. |
+| Pelunasan di kasir | Staf membuka reservasi yang sama di **Reservasi** dan memilih **Catat pelunasan kasir**. Sisa tagihan menjadi Rp0. |
+| Laporan penerimaan | Filter reservasi menampilkan dua penerimaan masing-masing Rp175.000 dengan total **Rp350.000**. |
 
-![Phone views of the clinic dashboard and the selected Sandbox booking’s receipt report, with two Rp175,000 payments](docs/screenshots/buku-janji/mobile.png)
+![Dashboard dan laporan di HP. Laporan reservasi Sandbox berisi dua penerimaan Rp175.000.](docs/screenshots/buku-janji/mobile.png)
 
-The dashboard in this Sandbox example includes other bookings and shows Rp450,000 for the month. The selected booking contributes Rp350,000. [View the desktop dashboard and report](docs/screenshots/buku-janji/desktop.png)
+Dashboard contoh menampilkan Rp450.000 untuk seluruh reservasi bulan itu. Di laporan, reservasi yang dipilih menyumbang Rp350.000. [Lihat dashboard dan laporan di desktop](docs/screenshots/buku-janji/desktop.png) · [Unduh contoh CSV penutupan kas dengan dua penerimaan](docs/examples/daily-receipts-synthetic.csv)
 
 ---
 
@@ -190,9 +196,11 @@ Cancelled and no-show bookings are automatically excluded, freeing up slots for 
 
 ## Self-hosting guide
 
-### Install a new clinic
+<a id="install-a-new-clinic"></a>
 
-Use a Linux host with Git, Docker Compose v2 and OpenSSL. On Windows, run the same commands from your WSL home directory with Docker Desktop integration so the generated configuration uses Linux file permissions. [Docker Compose installation](https://docs.docker.com/compose/install/)
+### Pasang untuk klinik
+
+Siapkan server Linux dengan Git, Docker Compose v2, dan OpenSSL. Di Windows, jalankan perintah di direktori home WSL dengan integrasi Docker Desktop. Langkah berikut memasang rilis stabil, membuat basis data kosong untuk klinik, lalu membuat akun pemilik. Setelah masuk, buka **Layanan** untuk menambah layanan pertama dan **Jadwal** untuk mengatur jam praktik. [Panduan instalasi Docker Compose](https://docs.docker.com/compose/install/)
 
 ```bash
 git clone --branch v2.8.0 --depth 1 https://github.com/ribato22/nexcal.git
@@ -233,21 +241,29 @@ If an older installation still uses the credentials shipped in its example file,
 
 > 💡 **After first login**, go to **Admin → Settings** to configure Midtrans, WhatsApp, and Google Calendar — all from the UI!
 
-### Optional multi-provider demo
+<a id="optional-multi-provider-demo"></a>
 
-For a separate, empty demo installation, set a custom `SEED_PASSWORD` in `.env` before starting Compose. Skip first-owner setup on that instance and run the following command to load example staff, services, schedules and bookings. Running the seed again resets the demo providers' schedules.
+### Coba dengan data contoh
+
+Untuk mencoba sebagai pasien atau staf, gunakan direktori baru pada komputer dengan Linux x86-64 atau WSL, Git, OpenSSL, dan Docker Compose 2.24.4+. Demo ini memakai volume Docker sendiri dan port 3010.
 
 ```bash
-docker compose -f docker-compose.prod.yml exec app ./node_modules/.bin/prisma db seed
+git clone --branch v2.8.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo
+cd nexcal-demo
+sh scripts/init-env.sh
 ```
 
-| Role | Email |
-|------|-------|
-| 👑 OWNER | `admin@kliniku.com` |
-| 👤 STAFF | `dr.budi@kliniku.com` |
-| 👤 STAFF | `bidan.sari@kliniku.com` |
+Di `.env`, isi `SEED_PASSWORD` dengan kata sandi pilihanmu, ubah `APP_PORT` menjadi `3010`, dan atur `NEXT_PUBLIC_APP_URL=http://localhost:3010`. Akun contoh dibuat saat data berikut dimuat.
 
-Use the `SEED_PASSWORD` you set for these demo accounts.
+```bash
+demo() { docker compose -p nexcal-demo -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
+demo up -d --wait
+demo exec -T app ./node_modules/.bin/prisma db seed
+```
+
+Jika akses ke registry terbatas, unduh dan muat arsip image dari [panduan instalasi](#pasang-untuk-klinik), lalu ulangi `demo up -d --wait`. Jalankan seed sekali pada instalasi demo kosong karena pengulangan mengatur ulang jadwal praktisi contoh.
+
+Buka [halaman pasien](http://localhost:3010) untuk memilih praktisi, layanan, dan jam. Di [halaman masuk staf](http://localhost:3010/login), gunakan `admin@kliniku.com` untuk melihat seluruh klinik, atau masuk sebagai `dr.budi@kliniku.com` atau `bidan.sari@kliniku.com` untuk melihat reservasi satu praktisi. Ketiga akun memakai kata sandi demo yang kamu tentukan. Untuk menghentikan demo, jalankan `demo stop` di terminal yang sama.
 
 ### Local Development
 
