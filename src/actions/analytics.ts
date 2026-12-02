@@ -12,9 +12,8 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getDataScope } from "@/lib/rbac";
+import { receiptReportQuery } from "@/lib/payment/receipt-report";
 import {
-  addDays,
-  addMonths,
   startOfMonth,
   endOfMonth,
   subMonths,
@@ -22,8 +21,6 @@ import {
   endOfDay,
   subDays,
   format,
-  isValid,
-  parseISO,
 } from "date-fns";
 import { id as localeId } from "date-fns/locale";
 
@@ -241,30 +238,19 @@ export async function getAnalytics(): Promise<AnalyticsDashboard> {
 export async function getReceiptReport(periodInput = "", bookingId = "", pageInput = 1) {
   const scope = await getDataScope();
   if (!scope) throw new Error("Unauthorized");
-  const now = new Date();
-  const parsed = /^\d{4}-\d{2}(-\d{2})?$/.test(periodInput) ? parseISO(periodInput) : null;
-  const valid = parsed && isValid(parsed) && format(parsed, periodInput.length === 10 ? "yyyy-MM-dd" : "yyyy-MM") === periodInput;
-  const daily = Boolean(valid && periodInput.length === 10);
-  const start = valid ? parsed : startOfMonth(now);
-  const period = format(start, daily ? "yyyy-MM-dd" : "yyyy-MM");
-  const until = daily ? addDays(start, 1) : addMonths(start, 1);
-  const filter = {
-    booking: scope.userFilter,
-    ...(bookingId && { bookingId }),
-    receivedAt: { gte: start, lt: until, lte: now },
-  } satisfies Prisma.PaymentReceiptWhereInput;
+  const { where, orderBy, period, daily, start } = receiptReportQuery(periodInput, bookingId, scope);
   const pageSize = 25;
   // A concurrent receipt must appear in both the totals and the ledger or in neither.
   return prisma.$transaction(async tx => {
     const groups = await tx.paymentReceipt.groupBy({
-      by: ["source"], where: filter, _sum: { amount: true }, _count: true,
+      by: ["source"], where, _sum: { amount: true }, _count: true,
     });
     const count = groups.reduce((sum, group) => sum + group._count, 0);
     const total = groups.reduce((sum, group) => sum + (group._sum.amount ?? 0), 0);
     const pageCount = Math.max(1, Math.ceil(count / pageSize));
     const page = Number.isSafeInteger(pageInput) ? Math.min(pageCount, Math.max(1, pageInput)) : 1;
     const rows = await tx.paymentReceipt.findMany({
-      where: filter, orderBy: [{ receivedAt: "desc" }, { id: "desc" }],
+      where, orderBy,
       skip: (page - 1) * pageSize, take: pageSize,
       select: { id: true, amount: true, source: true, receivedAt: true, bookingId: true,
         booking: { select: { patientName: true, serviceType: { select: { name: true } } } } },

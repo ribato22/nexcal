@@ -13,13 +13,17 @@ One installation serves one independent practice. The patient chooses a practiti
 
 See the [changelog](CHANGELOG.md) for the release history and the [installation guide](README.md#self-hosting-guide) for supported deployment paths.
 
+## In development
+
+- Staff can preview the online charge and cashier balance while editing a service. The preview uses the same whole-rupiah calculation and payment configuration as the patient booking flow.
+- For daily cash closing, open **Laporan penerimaan**, choose **Harian** and the receipt date, then select **Unduh CSV harian**. The download includes one row per dated receipt in the current view, across all pages. When a booking filter is active, **Unduh CSV reservasi** exports that booking's receipts for the selected day. The gross amount column contains whole rupiah and each timestamp includes its local UTC offset.
+
 ## Candidates for a future release
 
 | Candidate | Question to validate with clinics |
 |---|---|
 | Appointment reminders | Which lead time and consent preferences would staff use for patient reminders? |
 | Recurring bookings | How should a practice resolve a conflict or cancel part of a weekly treatment series? |
-| Report exports | Which receipt fields and date ranges does the cashier need for closing the books? |
 | Alternative notifications | Which practices need an email fallback when WhatsApp delivery is unavailable? |
 | Additional languages and mobile access | Which patient and staff tasks need translation, offline access or installation on a phone? |
 

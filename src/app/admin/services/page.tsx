@@ -1,7 +1,10 @@
 import "@/components/admin/operations.css";
+import "./services.css";
 import { prisma } from "@/lib/prisma";
 import { getDataScope } from "@/lib/rbac";
-import { auth } from "@/lib/auth";
+import { isPaymentEnabled } from "@/lib/payment/core";
+import { calculatePaymentAmount } from "@/lib/payment/amount";
+import { formatRupiah } from "@/components/booking/payment-details";
 import { AddServiceButton, ServiceCardActions } from "@/components/admin/service-form";
 
 interface ServiceWithProvider {
@@ -19,34 +22,37 @@ interface ServiceWithProvider {
 }
 
 export default async function ServicesPage() {
-  const [scope, session] = await Promise.all([getDataScope(), auth()]);
+  const scope = await getDataScope();
   if (!scope) return null;
 
-  const isOwner = session?.user?.role === "OWNER";
+  const isOwner = scope.role === "OWNER";
 
-  const services: ServiceWithProvider[] = await prisma.serviceType.findMany({
-    where: scope.userFilter,
-    select: {
-      id: true,
-      name: true,
-      duration: true,
-      bufferTime: true,
-      price: true,
-      dpPercentage: true,
-      description: true,
-      isActive: true,
-      isVirtual: true,
-      color: true,
-      ...(isOwner ? { user: { select: { name: true } } } : {}),
-    },
-    orderBy: { name: "asc" },
-  });
+  const [onlinePayment, services]: [boolean, ServiceWithProvider[]] = await Promise.all([
+    isPaymentEnabled(scope.organizationId),
+    prisma.serviceType.findMany({
+      where: scope.userFilter,
+      select: {
+        id: true,
+        name: true,
+        duration: true,
+        bufferTime: true,
+        price: true,
+        dpPercentage: true,
+        description: true,
+        isActive: true,
+        isVirtual: true,
+        color: true,
+        ...(isOwner ? { user: { select: { name: true } } } : {}),
+      },
+      orderBy: { name: "asc" },
+    }),
+  ]);
 
   return (
     <div className="nc-page ops-page">
       <header className="ops-header"><div><h1 className="nc-title">Layanan</h1>
         <p>Kelola tarif, durasi, dan penyedia layanan yang dapat dipesan pasien.</p></div>
-        <AddServiceButton /></header>
+        <AddServiceButton onlinePayment={onlinePayment} /></header>
       <section className="ops-sheet" aria-label="Katalog layanan">
         <div className="ops-sheet-head"><h2>Katalog layanan</h2>
           <span className="ops-count">{services.filter(service => service.isActive).length} aktif dari {services.length}</span></div>
@@ -69,11 +75,13 @@ export default async function ServicesPage() {
                 <dl className="ops-service-facts">
                   <div><dt>Durasi</dt><dd>{service.duration} menit</dd>
                     {service.bufferTime > 0 && <small>Jeda {service.bufferTime} menit</small>}</div>
-                  <div><dt>Tarif</dt><dd>{service.price > 0 ? 'Rp ' + service.price.toLocaleString('id-ID') : "Gratis"}</dd>
-                    {service.dpPercentage > 0 && <small>DP {service.dpPercentage}%</small>}</div>
+                  <div><dt>Tarif</dt><dd>{service.price > 0 ? formatRupiah(service.price) : "Gratis"}</dd>
+                    {service.price > 0 && <small>{!onlinePayment ? "Bayar di kasir" :
+                      calculatePaymentAmount(service.price, service.dpPercentage) < service.price ?
+                        `DP ${service.dpPercentage}%` : "Bayar penuh saat reservasi"}</small>}</div>
                 </dl>
                 <span className={service.isActive ? "ops-pill good" : "ops-pill"}>{service.isActive ? "Aktif" : "Nonaktif"}</span>
-                <div className="ops-service-action"><ServiceCardActions service={service} /></div>
+                <div className="ops-service-action"><ServiceCardActions service={service} onlinePayment={onlinePayment} /></div>
               </li>
             ))}
           </ul>

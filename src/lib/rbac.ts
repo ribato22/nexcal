@@ -47,15 +47,21 @@ export async function getDataScope(): Promise<DataScope | null> {
   const session = await auth();
   if (!session?.user?.id) return null;
 
-  const { id: userId, role, organizationId } = session.user;
+  // The login can outlive a role change or a move to another practice.
+  const user = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { id: true, role: true, organizationId: true },
+  });
+  if (!user) return null;
+  const { id: userId, role, organizationId } = user;
 
   // STAFF: only sees their own data
   if (role !== "OWNER" || !organizationId) {
     return {
       userFilter: { userId },
       currentUserId: userId,
-      role: role as "OWNER" | "STAFF",
-      organizationId: organizationId ?? null,
+      role,
+      organizationId,
     };
   }
 

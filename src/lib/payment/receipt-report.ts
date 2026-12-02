@@ -1,0 +1,28 @@
+import type { Prisma } from "@prisma/client";
+import { addDays, addMonths, format, isValid, parseISO, startOfMonth } from "date-fns";
+import type { DataScope } from "@/lib/rbac";
+
+/** Both the ledger and its download use the server's local calendar and receipt dates. */
+export function receiptReportQuery(periodInput: string, bookingId: string, scope: DataScope) {
+  const now = new Date();
+  const parsed = /^\d{4}-\d{2}(-\d{2})?$/.test(periodInput) ? parseISO(periodInput) : null;
+  const valid = parsed && isValid(parsed) && format(parsed, periodInput.length === 10 ? "yyyy-MM-dd" : "yyyy-MM") === periodInput;
+  const daily = Boolean(valid && periodInput.length === 10);
+  const start = valid ? parsed : startOfMonth(now);
+  const period = format(start, daily ? "yyyy-MM-dd" : "yyyy-MM");
+  const until = daily ? addDays(start, 1) : addMonths(start, 1);
+  const where = {
+    booking: scope.userFilter,
+    ...(bookingId && { bookingId }),
+    receivedAt: { gte: start, lt: until, lte: now },
+  } satisfies Prisma.PaymentReceiptWhereInput;
+  const orderBy = [{ receivedAt: "desc" }, { id: "desc" }] satisfies Prisma.PaymentReceiptOrderByWithRelationInput[];
+  return { where, orderBy, start, daily, period };
+}
+
+export function receiptSourceLabel(source: string) {
+  if (source === "MIDTRANS") return "Midtrans";
+  if (source === "MANUAL") return "Kasir";
+  if (source === "LEGACY") return "Historis";
+  return source;
+}
