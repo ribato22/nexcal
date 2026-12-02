@@ -2,31 +2,30 @@
 
 The production Compose stack stores appointments, payment receipts, users and organization settings in PostgreSQL 16. A custom-format PostgreSQL archive captures a consistent snapshot while NexCal is running. Store a copy on a different host. Your backup interval determines how much recent activity you may need to reconcile after a failure.
 
-Run the shell examples in Bash from the NexCal checkout. On Windows, use WSL with Docker Desktop integration. The commands transfer the binary archive using `docker compose cp`, which also avoids corruption from text redirection in older PowerShell versions.
+Jalankan perintah dari direktori instalasi NexCal di Linux, atau di WSL dengan integrasi Docker Desktop. Gunakan akun sistem yang menjalankan Compose untuk klinik tersebut.
 
 ## Back up the running clinic
 
-Set `live` to the same Compose file, project name and environment file used to start the clinic. For the default production installation, use the following block. It prints the completed backup directory and uses a fresh directory for every backup.
+Untuk instalasi standar yang memakai `docker-compose.prod.yml` dan `.env` di direktori saat ini, jalankan satu perintah. Klinik bisa tetap menerima reservasi selama PostgreSQL mengambil snapshot.
 
-```bash
-(
-  set -eu
-  umask 077
-  live() { docker compose -f docker-compose.prod.yml "$@"; }
-  root="${HOME}/nexcal-backups"
-  mkdir -p "$root"
-  dest=$(mktemp -d "$root/nexcal-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
-  stage=$(live exec -T db mktemp /tmp/nexcal-dump-XXXXXXXX)
-  trap 'live exec -T db rm -f "$stage"' EXIT
-  date -u +%Y-%m-%dT%H:%M:%SZ > "$dest/backup-started-at.utc"
-  live exec -T db sh -ec '
-    pg_dump --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" --file="$1"
-    pg_restore --list "$1" >/dev/null
-  ' sh "$stage"
-  live cp "db:$stage" "$dest/clinic.dump"
-  (cd "$dest" && sha256sum clinic.dump backup-started-at.utc > SHA256SUMS)
-  printf 'Completed backup: %s\n' "$dest"
-)
+```sh
+sh scripts/backup.sh "$HOME/nexcal-backups"
+```
+
+Jika instalasi masih memakai checkout tag `v2.9.0`, [unduh skrip backup dari main](https://github.com/ribato22/nexcal/raw/refs/heads/main/scripts/backup.sh) dan simpan sebagai `scripts/backup.sh` di checkout tersebut. Skrip dapat dipakai dengan image v2.9.0.
+
+Untuk instalasi dengan nama proyek, file lingkungan, atau file Compose khusus, teruskan opsi yang sama seperti saat menjalankan klinik. Contoh ini mencadangkan proyek demo bernama `nexcal-demo`.
+
+```sh
+sh scripts/backup.sh "$HOME/nexcal-backups" -p nexcal-demo --env-file .env -f docker-compose.prod.yml -f docker-compose.image.yml
+```
+
+Saat berhasil, skrip mencetak satu path direktori privat berisi `clinic.dump`, `backup-started-at.utc`, dan `SHA256SUMS`. Setiap eksekusi membuat direktori baru. Jika database tidak dapat dibaca atau arsip gagal diperiksa, perintah berakhir dengan kode galat. Untuk membuktikan arsip bisa dipulihkan, gunakan perintah uji pulih di bawah.
+
+Untuk menjadwalkan backup harian pukul 02.00 menurut waktu server, sesuaikan path berikut lalu masukkan ke crontab akun operator. Sertakan opsi Compose instalasi Anda bila diperlukan.
+
+```cron
+0 2 * * * cd /srv/nexcal && sh scripts/backup.sh /srv/nexcal-backups
 ```
 
 Keep the archive, UTC timestamp and checksums together in encrypted storage with access restricted to your recovery operators. The archive contains private patient details, management links, password hashes and integration credentials stored in the database. Keep a separate protected copy of the deployment environment file, secret-manager entries and the deployed NexCal revision or image digest. Custom PostgreSQL roles and grants managed outside the stock Compose installation also need their own recovery record.

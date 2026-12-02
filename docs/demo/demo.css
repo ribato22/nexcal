@@ -183,7 +183,7 @@ legend { padding: 0; }
   border: 1px solid transparent;
   border-radius: 8px;
 }
-.primary { color: var(--on-pine); background: var(--pine); }
+.primary { color: var(--on-pine); background: var(--pine); text-decoration: none; }
 .primary::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
 .secondary { color: var(--pine); border-color: var(--edge); background: var(--sheet); }
 @media (hover: hover) {
