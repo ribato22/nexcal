@@ -6,7 +6,7 @@
  * Determines data scope based on the user's role:
  *   OWNER → sees all data in their organization
  *   STAFF → sees only their own data
- *   RECEPTIONIST → clinic bookings for scheduling; use getReceptionBookingFilter
+ *   RECEPTIONIST → clinic bookings for scheduling; use getDeskBookingFilter
  * ============================================================
  */
 
@@ -94,15 +94,17 @@ export const getDashboardScope = cache(getDataScope);
 
 // Keep the desk scope out of financial and practitioner queries. Evaluate clinic membership
 // in the booking query itself, including the final write after an operator chooses a time.
-export async function getReceptionBookingFilter(): Promise<Prisma.BookingWhereInput | null> {
+export async function getDeskBookingFilter(): Promise<Prisma.BookingWhereInput | null> {
   const id = (await auth())?.user?.id;
   if (!id) return null;
   const desk = await prisma.user.findFirst({
-    where: { id, role: "RECEPTIONIST", deactivatedAt: null, organizationId: { not: null } },
-    select: { organizationId: true },
+    where: { id, role: { in: ["OWNER", "RECEPTIONIST"] }, deactivatedAt: null },
+    select: { role: true, organizationId: true },
   });
-  if (!desk?.organizationId) return null;
-  return { user: { organizationId: desk.organizationId, organization: { members: { some: { id, role: "RECEPTIONIST", deactivatedAt: null } } } } };
+  if (!desk) return null;
+  const operator = { id, role: desk.role, deactivatedAt: null };
+  if (!desk.organizationId) return desk.role === "OWNER" ? { user: { ...operator, organizationId: null } } : null;
+  return { user: { organizationId: desk.organizationId, organization: { members: { some: operator } } } };
 }
 
 /**

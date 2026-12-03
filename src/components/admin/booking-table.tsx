@@ -487,15 +487,20 @@ export function BookingFilters({
 // Booking Table
 // ============================================================
 
-export function BookingTable({ bookings, reception, showProvider, timeZone }: { bookings: BookingWithService[]; reception: boolean; showProvider: boolean; timeZone: string }) {
+export function BookingTable({ bookings, role, timeZone }: { bookings: BookingWithService[]; role: string; timeZone: string }) {
   const router = useRouter();
+  const reception = role === "RECEPTIONIST";
+  const canManageSchedule = reception || role === "OWNER";
   const [notice, setNotice] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [transferId, setTransferId] = useState<string | null>(null);
   const selected = bookings.find(b => b.id === selectedId);
-  const transfer = showProvider && bookings.find(b => b.id === transferId && b.canTransferAtDesk);
-  function transferButton(booking: BookingWithService) {
-    return showProvider && booking.canTransferAtDesk && <button type="button" className="ops-detail-trigger"
+  const transfer = canManageSchedule && bookings.find(b => b.id === transferId && b.canTransferAtDesk);
+  function scheduleAction(booking: BookingWithService) {
+    if (!canManageSchedule) return null;
+    if (booking.canRescheduleAtDesk) return <button type="button" className="ops-detail-trigger" aria-haspopup="dialog"
+      aria-label={`Jadwalkan ulang ${booking.patientName}`} onClick={() => setSelectedId(booking.id)}>Jadwalkan ulang</button>;
+    return booking.canTransferAtDesk && <button type="button" className="ops-detail-trigger"
       aria-label={`Alihkan kunjungan ${booking.patientName}`} aria-haspopup="dialog" onClick={() => setTransferId(booking.id)}>Alihkan kunjungan</button>;
   }
   const waiting = bookings.some(b => b.lifecycleJobs.some(j => j.state === "pending"))
@@ -542,13 +547,11 @@ export function BookingTable({ bookings, reception, showProvider, timeZone }: { 
               <td>
                 <strong>{format(fromDatabaseDate(b.date), "EEE, d MMM yyyy", {locale: idLocale})}</strong>
                 <p>{formatBookingTime(b.startTime, timeZone)} – {formatBookingTime(b.endTime, timeZone)} {timeZone}</p>
-                {showProvider && b.user?.name && <p>{b.user.name}{b.user.deactivatedAt && " · Nonaktif"}</p>}
+                {canManageSchedule && b.user?.name && <p>{b.user.name}{b.user.deactivatedAt && " · Nonaktif"}</p>}
               </td>
               <td>{reception ? <StatusBadge status={b.status} /> : <BookingStatus booking={b} />}{b.cancelReason && <p className="text-red-600">{b.cancelReason}</p>}</td>
               <td className="text-xs"><PaymentDetails booking={b} /></td>
-              <td>{transferButton(b)}{reception
-                  ? b.canRescheduleAtDesk && <button type="button" className="ops-detail-trigger" aria-label={`Jadwalkan ulang ${b.patientName}`} onClick={() => setSelectedId(b.id)}>Jadwalkan ulang</button>
-                  : <ActionMenu booking={b} />}</td>
+              <td>{scheduleAction(b)}{!reception && <ActionMenu booking={b} />}</td>
             </tr>
           ))}
         </tbody>
@@ -567,12 +570,10 @@ export function BookingTable({ bookings, reception, showProvider, timeZone }: { 
               </div>
               <div className="flex items-center gap-2">
                 {reception ? <StatusBadge status={b.status} /> : <BookingStatus booking={b} />}
-                {reception
-                  ? b.canRescheduleAtDesk && <button type="button" className="ops-detail-trigger" aria-label={`Jadwalkan ulang ${b.patientName}`} onClick={() => setSelectedId(b.id)}>Jadwalkan ulang</button>
-                  : <ActionMenu booking={b} />}
+                {!reception && <ActionMenu booking={b} />}
               </div>
             </div>
-            {transferButton(b)}
+            {scheduleAction(b)}
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
               <div className="flex items-center gap-1">
                 <span
@@ -582,7 +583,7 @@ export function BookingTable({ bookings, reception, showProvider, timeZone }: { 
                 {b.serviceType.name}
               </div>
               <span className="text-slate-300">•</span>
-              {showProvider && b.user?.name && (
+              {canManageSchedule && b.user?.name && (
                 <>
                   <span className="text-blue-600 font-medium">{b.user.name}{b.user.deactivatedAt && " · Nonaktif"}</span>
                   <span className="text-slate-300">•</span>
@@ -605,7 +606,7 @@ export function BookingTable({ bookings, reception, showProvider, timeZone }: { 
         setNotice(`Kunjungan ${transfer.patientName} dialihkan ke ${providerName}.`); setTransferId(null); router.refresh();
       }} />}
       {selected && <BookingDetail booking={selected} timeZone={timeZone} onClose={() => setSelectedId(null)}
-        onTransfer={showProvider && selected.canTransferAtDesk ? () => { setTransferId(selected.id); setSelectedId(null); } : undefined} onRescheduled={reception ? () => {
+        onTransfer={canManageSchedule && selected.canTransferAtDesk ? () => { setTransferId(selected.id); setSelectedId(null); } : undefined} onRescheduled={canManageSchedule ? () => {
         setNotice(`Jadwal kunjungan ${selected.patientName} telah diperbarui.`); setSelectedId(null); router.refresh();
       } : undefined} />}
     </div>

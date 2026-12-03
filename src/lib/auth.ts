@@ -19,7 +19,7 @@ const { handlers, auth: readLogin, signIn, signOut } = NextAuth({
       if (!token.id) return null;
       // Check every session read, including /api/auth/session and existing login cookies.
       const member = await prisma.user.findUnique({
-        where: { id: token.id, deactivatedAt: null },
+        where: { id: token.id, deactivatedAt: null, sessionVersion: token.sessionVersion },
         select: { role: true, organizationId: true, clinicName: true },
       });
       if (!member) return null;
@@ -57,6 +57,7 @@ const { handlers, auth: readLogin, signIn, signOut } = NextAuth({
 
         return {
           id: user.id,
+          sessionVersion: user.sessionVersion,
           email: user.email,
           name: user.name,
           role: user.role,

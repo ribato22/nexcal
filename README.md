@@ -75,6 +75,8 @@ Open **Dashboard → Tinjau pembayaran** to find bookings with a payment that ne
 
 **Front desk.** An owner can open **Tim Staf → Tambah Staf** and choose **Resepsionis**. Under **Reservasi**, the receptionist can choose **Hari ini** or **Besok** in the clinic's time zone and search appointments across practitioners. Results show up to 25 visits per page. Open a visit to save a new date and time. The patient keeps their own rescheduling allowance. Cash collection, financial reports and integration settings require a separate authorized account.
 
+In source builds after v2.11.0, the owner can also choose **Reservasi → Detail reservasi → Jadwalkan ulang** for an upcoming visit with an active practitioner. The booking keeps its original deposit and receipts.
+
 Choose **Tim Staf → Nonaktifkan staf** when a team member leaves. This ends account access and removes the practitioner from public booking. Owners and receptionists can open **Reservasi → Kunjungan praktisi nonaktif** to contact patients with upcoming appointments. Once the patient agrees, select **Alihkan kunjungan** and choose an available time with a practitioner who offers the same service, duration, price and visit format.
 
 The patient keeps their booking link, deposit and balance. Reports attribute each receipt to the practitioner assigned when the payment was recorded. The visit history shows who made the transfer and when. For a confirmed video visit, NexCal requests a new meeting from the replacement practitioner's calendar. If the history flags the former practitioner's calendar, check the old event there and remove it if needed.
@@ -222,6 +224,8 @@ The setup script creates a private `.env` with a new database password and sessi
 
 Before first startup, edit `NEXCAL_TIMEZONE` to match the practice. New configurations use `Asia/Jakarta` (WIB). Use `Asia/Makassar` for WITA or `Asia/Jayapura` for WIT. For patients accessing the site remotely, set `NEXT_PUBLIC_APP_URL` to the clinic’s public HTTPS address and configure a reverse proxy before sharing the booking page. For a local trial, the supplied URL works as written.
 
+For a clinic domain, the HTTPS guide includes a reverse proxy example and a command that checks the running installation from outside the host. [Set up and verify public HTTPS](docs/public-https.md)
+
 On an x86-64 Linux host with Docker Compose 2.24.4 or later, start the versioned application image with the release override. Keep both Compose files in the same checkout. The override uses the same network, PostgreSQL volume and environment as the source build.
 
 ```bash
@@ -240,6 +244,8 @@ To build locally, including on ARM64 hosts, run `docker compose -f docker-compos
 Hosts with registry access can use `nexcal pull app` to fetch the same image from GHCR. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.11.0)
 
 The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
+
+If an existing owner loses access, source builds after v2.11.0 include a password recovery command for the host operator. [Recover an owner account](docs/owner-recovery.md)
 
 For a first check, book a free test service from the public page in a private browser window. Open the patient’s management link and compare the appointment time with **Admin → Reservasi**. Before accepting real bookings, practice restoring the database on a separate instance. [Backup and restore guide](docs/backup-and-restore.md)
 

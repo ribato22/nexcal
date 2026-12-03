@@ -24,6 +24,7 @@ test("a receptionist reschedules visits and the owner deactivates staff without 
   const clinic = await prisma.organization.create({ data: { slug: key, name: "Klinik Simulasi Melati" } });
   t.after(async () => {
     try {
+      await prisma.paymentReceipt.deleteMany({ where: { booking: { user: { organizationId: clinic.id } } } });
       await prisma.booking.deleteMany({ where: { user: { organizationId: clinic.id } } });
       await prisma.user.deleteMany({ where: { organizationId: clinic.id } });
       await prisma.organization.delete({ where: { id: clinic.id } });
@@ -36,11 +37,12 @@ test("a receptionist reschedules visits and the owner deactivates staff without 
     const member = await prisma.user.create({ data: { email: provider === "Dr. Intan" ? practitionerEmail : randomUUID() + "@example.invalid", name: provider,
       hashedPassword: await hash(password, 4), role: "STAFF", organizationId: clinic.id,
       dateOverrides: { create: { date: new Date(dateKey(targetDay)), isBlocked: false, startTime: "09:00", endTime: "12:00" } },
-      serviceTypes: { create: { name: "Konsultasi", duration: 30 } } }, include: { serviceTypes: true } });
+      serviceTypes: { create: { name: "Konsultasi", duration: 30, price: 350000 } } }, include: { serviceTypes: true } });
     const startTime = setHours(day, 9);
     const visit = await prisma.booking.create({ data: { userId: member.id, serviceTypeId: member.serviceTypes[0].id,
       patientName: patient, patientPhone: "000000", status: "CONFIRMED", date: new Date(dateKey(day)),
-      startTime, endTime: addMinutes(startTime, 30) } });
+      startTime, endTime: addMinutes(startTime, 30), paymentStatus: "PARTIAL", totalPrice: 350000, dpAmount: 175000,
+      receipts: { create: { amount: 175000, source: "MIDTRANS", receivedAt: new Date() } } } });
     visits.push(visit);
   }
   const today = startOfDay(new Date());
@@ -155,6 +157,37 @@ test("a receptionist reschedules visits and the owner deactivates staff without 
   }
   await desk.goto(origin + "/admin/settings");
   await desk.waitForURL("**/admin/bookings");
+
+  await owner.goto(origin + "/admin/bookings?search=Simulasi");
+  for (const [index, visit] of visits.entries()) {
+    await owner.setViewportSize(index === 0 ? { width: 1280, height: 850 } : { width: 390, height: 844 });
+    if (index === 1) {
+      await owner.getByRole("button", { name: "Aksi reservasi " + visit.patientName, exact: true }).click();
+      await owner.getByRole("button", { name: /Catat pelunasan kasir/ }).click();
+      const settlement = owner.getByRole("dialog", { name: "Pelunasan kasir" });
+      await settlement.getByRole("radio", { name: "Transfer bank" }).check();
+      await settlement.getByRole("button", { name: "Simpan pelunasan" }).click();
+      await settlement.waitFor({ state: "hidden" });
+    }
+    const ledger = () => prisma.paymentReceipt.findMany({ where: { bookingId: visit.id }, orderBy: { id: "asc" } });
+    const receipts = await ledger();
+    assert.equal(receipts.length, index === 0 ? 1 : 2);
+    await owner.getByRole("button", { name: "Jadwalkan ulang " + visit.patientName, exact: true }).click();
+    const dialog = owner.getByRole("dialog", { name: "Detail reservasi" });
+    await dialog.getByLabel("Jam baru").selectOption("11:00");
+    assert.ok(await owner.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (evidence) await owner.screenshot({ path: join(evidence, "jadwal-pemilik-" + (index === 0 ? "desktop" : "hp") + ".png"),
+      animations: "disabled", style: "nextjs-portal { display:none }" });
+    await dialog.getByRole("button", { name: "Simpan jadwal" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await owner.getByRole("status").filter({ hasText: "Jadwal kunjungan " + visit.patientName + " telah diperbarui." }).waitFor();
+    const moved = await prisma.booking.findUniqueOrThrow({ where: { id: visit.id } });
+    assert.deepEqual([format(moved.startTime, "yyyy-MM-dd HH:mm"), moved.rescheduleCount, moved.deskRescheduleCount],
+      [dateKey(targetDay) + " 11:00", 2, 2]);
+    assert.deepEqual(await ledger(), receipts);
+  }
+  await owner.setViewportSize({ width: 1280, height: 850 });
+  await owner.goto(origin + "/admin/staff");
 
   const practitioner = await browser.newPage();
   await login(practitioner, practitionerEmail);

@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## Unreleased
+
+- Owners can reschedule a visit with an active practitioner from **Reservasi**. The patient's link, deposit and remaining rescheduling allowance stay with the booking.
+- Self-hosting operators can configure a domain with HTTPS and check the running clinic's public URL, database readiness and Google and Midtrans callback paths. [Public HTTPS guide](docs/public-https.md)
+- An operator with terminal access to the application host can recover an existing owner's password. Recovery ends that owner's earlier sessions and retains the clinic's bookings and receipts. [Owner recovery guide](docs/owner-recovery.md)
+
 ## 2.11.0
 
 - Owners can deactivate a practitioner or receptionist in **Tim Staf**. Former staff lose account access. Owners and receptionists can find upcoming visits with a deactivated practitioner, and the clinic keeps appointment history, balances and receipts. Existing accounts stay active when the database migration runs.
