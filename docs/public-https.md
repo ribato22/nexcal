@@ -36,7 +36,14 @@ Jika klinik sudah menjalankan reverse proxy pada host, arahkan domain HTTPS ke u
 
 ## Periksa pemasangan dan salin alamat integrasi
 
-Di komputer pada jaringan luar dengan Node.js 22 atau lebih baru, jalankan pemeriksa dari checkout NexCal yang memuat skrip ini. Pemeriksa hanya membutuhkan alamat publik klinik.
+Untuk menguji akses dari jaringan luar, jalankan image v2.12.0 dari komputer Linux amd64 dengan Docker. Ganti domain dengan alamat klinik. Perintah ini menjalankan pemeriksa HTTPS sebagai proses tunggal.
+
+```sh
+docker run --rm --entrypoint node ghcr.io/ribato22/nexcal:2.12.0 \
+  scripts/check-public-https.mjs https://reservasi.example.org
+```
+
+Jika komputer tersebut sudah memiliki checkout v2.12.0 dan Node.js 22 atau lebih baru, jalankan skrip langsung dari direktori proyek.
 
 ```sh
 node scripts/check-public-https.mjs https://reservasi.example.org
@@ -51,11 +58,11 @@ Jika kode keluar `0`, sertifikat TLS diterima, readiness melaporkan basis data s
 
 Google mencocokkan seluruh redirect URI, termasuk skema, host, port dan path. Pada Midtrans, kolom **Payment Notification URL** menerima pemberitahuan server. Kolom **Finish Redirect URL** membawa pasien kembali ke situs. Simpan pengaturan penyedia, lalu gunakan akun simulasi untuk menguji persetujuan Google atau pembayaran Sandbox secara terpisah. [Google OAuth](https://developers.google.com/identity/protocols/oauth2/web-server) · [Notifikasi Midtrans](https://docs.midtrans.com/docs/https-notification-webhooks)
 
-Jika pemeriksaan melaporkan perbedaan origin, periksa juga konfigurasi yang sedang dipakai kontainer dengan perintah berikut dari direktori instalasi. Node membaca skrip melalui stdin dan membandingkan domain dengan `NEXT_PUBLIC_APP_URL` di lingkungan proses. Terapkan kembali konfigurasi Compose sesudah memperbaiki nilainya.
+Jika pemeriksaan melaporkan perbedaan origin, jalankan pemeriksa bawaan image dari kontainer aplikasi klinik. Perintah ini juga membandingkan domain dengan `NEXT_PUBLIC_APP_URL` di lingkungan kontainer. Terapkan kembali konfigurasi Compose sesudah memperbaiki nilainya.
 
 ```sh
-docker compose -f docker-compose.prod.yml -f docker-compose.image.yml exec -T app \
-  node --input-type=module - https://reservasi.example.org < scripts/check-public-https.mjs
+docker compose -f docker-compose.prod.yml -f docker-compose.image.yml exec app \
+  node scripts/check-public-https.mjs https://reservasi.example.org
 ```
 
 HTTP 503 dari readiness berarti aplikasi belum bisa membaca PostgreSQL. HTML atau pengalihan ke halaman login pada rute pemeriksaan biasanya menunjukkan upstream atau aturan akses proxy perlu diperiksa. Jika pemeriksaan hanya gagal dari jaringan luar, tinjau DNS, firewall, dan sertifikat publik.

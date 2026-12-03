@@ -9,6 +9,20 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.11.0 to 2.12.0
+
+Before the maintenance window, pick a paid booking in v2.11.0. Download its receipt CSV for each date money was received. Keep the booking ID, both receipt IDs, amounts, sources, timestamps and cashier method alongside the verified backup. Retain the existing Compose project, PostgreSQL volume, clinic time zone and `AUTH_SECRET`.
+
+Startup applies `20261203170000_account_session_version`. Each existing account starts at session version zero, so its current login stays valid until its usual expiry. The host's owner recovery command changes the selected owner's password and increments that account's session version when the operator runs it. [Owner recovery guide](owner-recovery.md)
+
+To rehearse on a separate host, load the verified v2.11.0 and v2.12.0 release images and pull `postgres:16-alpine`. From the v2.12.0 checkout, install dependencies with `npm ci`. Run the following with Docker Compose, Node.js 22 and Chrome.
+
+```sh
+node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.11.0 ghcr.io/ribato22/nexcal:2.12.0
+```
+
+The temporary v2.11.0 clinic records a simulated Rp175,000 Midtrans deposit and a Rp175,000 cashier bank transfer on the same booking. The rehearsal upgrades that database volume. After repeated callbacks and an app restart, the booking should still show **Lunas**, two original receipt IDs with their original dates, Rp350,000 gross and Rp0 due. For a clinic upgrade, compare the saved booking and its daily CSVs before reopening reservations.
+
 ## Upgrade from 2.10.0 to 2.11.0
 
 Before the maintenance window, save the daily receipt CSV for a settled booking. Record its booking ID, both receipt IDs, dates, amounts and cashier method.
@@ -53,22 +67,21 @@ The script creates a temporary clinic on loopback. On 2.8.0 it records an unpaid
 
 ## Start the target release
 
-These Bash commands install v2.11.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.12.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+
+The v2.12.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.12.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.11.0
-git switch --detach v2.11.0
+git fetch origin tag v2.12.0
+git switch --detach v2.12.0
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
-# Load the verified GitHub release archive from the installation guide, or fetch from GHCR:
-# nexcal pull app
+nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait
 nexcal ps
 nexcal logs --tail 50 app
 ```
 
 For a source installation, use `docker compose -f docker-compose.prod.yml up -d --build --wait` in the tagged checkout. The bundled database runs PostgreSQL 16. The migration role needs the `btree_gist` extension. Review conflicting active appointments if the migration reports an overlap for a practitioner.
-
-The default image in the v2.11.0 checkout is `ghcr.io/ribato22/nexcal:2.11.0`. If `NEXCAL_IMAGE` already pins an older release, update its value before starting the new app. The tag CI job records the registry digest in the job summary. To pin the exact artifact, set `NEXCAL_IMAGE=ghcr.io/ribato22/nexcal@sha256:<published-digest>` in the deployment’s protected `.env`, replacing the placeholder with the digest hex value. [GitHub Container Registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 Sign in and check the owner’s report, a staff member’s booking visibility, an existing appointment time and the public availability page. Review **Reservasi → Perlu rekonsiliasi** with the cashier. Pre-ledger paid bookings have no reliable payment date, so the migration leaves them for review. Existing connected Google calendars remain linked. Existing Google events created by an earlier release lack a stored event ID and need manual adjustment when their booking moves or is cancelled.
 
@@ -78,8 +91,10 @@ After staff verify the records, reopen the proxy and inspect any Midtrans notifi
 
 ## Roll back
 
-If the new app has never opened the database, return to the saved configuration, source revision or image and start it against the existing database. When rolling back from 2.8.0 to 2.7.0 on a database already migrated by 2.7.0, both versions use the same schema. Stop the app and restart its previous image on the same database to retain new receipts. For a rollback from 2.11.0 to 2.10.0, 2.10.0 to 2.9.0, or 2.9.0 to 2.8.0 after startup, use the pre-upgrade backup and the restore procedure below. A failed health check can occur after migrations have run.
+If the new app has never opened the database, return to the saved configuration, source revision or image and start it against the existing database. When rolling back from 2.8.0 to 2.7.0 on a database already migrated by 2.7.0, both versions use the same schema. Stop the app and restart its previous image on the same database to retain new receipts. For a rollback from 2.12.0 to 2.11.0, 2.11.0 to 2.10.0, 2.10.0 to 2.9.0, or 2.9.0 to 2.8.0 after startup, use the pre-upgrade backup and the restore procedure below. A failed health check can occur after migrations have run.
 
 1. Keep the public URL in maintenance mode and stop the new app. Preserve its database volume and take a snapshot so records accepted since the upgrade can be reconciled.
 2. Use the previous revision’s Compose files, original settings and saved image. Restore the final pre-upgrade archive to a **fresh PostgreSQL 16 volume** under a different Compose project name. Applying the older app image alone leaves the migrated schema in place. [Restore procedure](backup-and-restore.md#restore-into-a-fresh-volume)
 3. Boot the previous app against the restored database on a private port. Compare booking counts, appointment times and financial records at the snapshot boundary. Reconcile later appointments, Midtrans transactions and cashier receipts before routing patients back. Retain the migrated volume until the clinic signs off.
+
+If an owner password was recovered after the v2.11.0 backup, restoring that backup restores the previous password hash. Before reopening the v2.11.0 installation, verify the owner can sign in with a clinic-controlled password and rotate `AUTH_SECRET` to invalidate earlier cookies across the installation.
