@@ -54,7 +54,12 @@
 .ops-page [aria-expanded=true] { color:var(--nc-accent); background:var(--nc-soft); }
 
 .ops-reservations, .ops-sheet:has(> .ops-directory), .ops-sheet:has(> .ops-catalog) { container-type:inline-size; }
-.ops-search { display:grid; grid-template-columns:minmax(0,1fr) repeat(4,auto); align-items:center; gap:.6rem; padding:.9rem clamp(1rem,2vw,1.5rem); border-bottom:1px solid var(--nc-line); }
+.ops-search { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:.6rem; padding:.9rem clamp(1rem,2vw,1.5rem); border-bottom:1px solid var(--nc-line); }
+.ops-followup-filters { grid-column:1/-2; display:flex; flex-wrap:wrap; gap:0 1.25rem; }
+.ops-search .ops-primary { justify-self:end; }
+.ops-reminder-result { margin-top:.65rem; font-size:.82rem; line-height:1.5; }
+.ops-reminder-result strong { color:var(--ops-warn); }
+.ops-reminder-result p { color:var(--nc-muted); }
 .ops-booking-pages { display:flex; flex-wrap:wrap; gap:.5rem 1rem; align-items:center; padding:.65rem clamp(1rem,2vw,1.5rem); border-top:1px solid var(--nc-line); font-size:.85rem; }
 .ops-booking-pages span { color:var(--nc-muted); margin-right:auto; }
 .ops-booking-pages a { display:inline-flex; align-items:center; min-height:44px; color:var(--nc-accent); font-weight:620; text-decoration:underline; text-underline-offset:.2em; }
@@ -108,6 +113,8 @@
 @container (max-width: 850px) {
   .ops-search { grid-template-columns:minmax(0,1fr) auto; }
   .ops-search > div, .ops-search select { grid-column:1/-1; }
+  .ops-search .ops-followup-filters { grid-column:1; flex-direction:column; align-items:start; }
+  .ops-search .ops-primary { align-self:end; }
 }
 @media (max-width: 1060px) {
   .ops-schedule { grid-template-columns:1fr; }

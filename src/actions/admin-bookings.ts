@@ -18,12 +18,15 @@ import { applyMidtransStatus, PaymentActionError, recordCashBalance, recordMidtr
 // Tipe & Interface
 // ============================================================
 
+export type VisitDayFilter = "all" | "today" | "tomorrow" | "next-two-days";
+
 export interface BookingFilters {
   status?: string;
   search?: string;
   reviewOnly?: boolean;
+  reminderAttention?: boolean;
   inactiveUpcoming?: boolean;
-  day?: "all" | "today" | "tomorrow";
+  day?: VisitDayFilter;
   page?: number;
 }
 
@@ -79,12 +82,14 @@ export async function getBookings(filters?: BookingFilters) {
 
   const where: Prisma.BookingWhereInput = { ...bookingFilter };
   if (filters?.reviewOnly === true) where.paymentStatus = "REVIEW";
+  if (filters?.reminderAttention === true) where.whatsappReminder = { is: { status: "FAILED" } };
   const status = z.enum(BookingStatus).safeParse(filters?.status);
   if (status.success) where.status = status.data;
-  const singleDay = filters?.day === "today" || filters?.day === "tomorrow";
-  if (singleDay) {
+  const day = filters?.day;
+  const hasDateRange = day === "today" || day === "tomorrow" || day === "next-two-days";
+  if (hasDateRange) {
     const now = new Date();
-    where.startTime = bookingDayRange(filters.day === "tomorrow" ? addDays(now, 1) : now);
+    where.startTime = bookingDayRange(day === "tomorrow" ? addDays(now, 1) : now, day === "next-two-days" ? 2 : 1);
   }
   const upcomingWithInactiveProvider: Prisma.BookingWhereInput = {
     user: { deactivatedAt: { not: null } }, startTime: { gt: new Date() }, status: { in: ["PENDING", "CONFIRMED"] },
@@ -103,7 +108,7 @@ export async function getBookings(filters?: BookingFilters) {
   return prisma.$transaction(async tx => {
     const total = await tx.booking.count({ where });
     const { page, pageCount, skip, take } = pageWindow(total, filters?.page ?? 1);
-    const rows = await findBookingRows(where, singleDay || filters?.inactiveUpcoming ? "asc" : "desc", tx, { skip, take });
+    const rows = await findBookingRows(where, hasDateRange || filters?.inactiveUpcoming ? "asc" : "desc", tx, { skip, take });
     const hasInactiveUpcoming = scope?.role === "STAFF" ? false : Boolean(await tx.booking.findFirst({
       where: { AND: [bookingFilter, upcomingWithInactiveProvider] }, select: { id: true },
     }));

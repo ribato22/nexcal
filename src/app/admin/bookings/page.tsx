@@ -15,20 +15,22 @@ export default async function BookingsPage({ searchParams }: PageProps) {
   const status = typeof params.status === "string" ? params.status : "ALL";
   const search = typeof params.search === "string" ? params.search : "";
   const reviewOnly = params.payment === "REVIEW";
+  const reminderAttention = params.reminder === "attention";
   const inactiveUpcoming = params.provider === "inactive";
-  const day = params.day === "today" || params.day === "tomorrow" ? params.day : "all";
+  const day = params.day === "today" || params.day === "tomorrow" || params.day === "next-two-days" ? params.day : "all";
   const reception = session?.user?.role === "RECEPTIONIST";
 
   const { rows, total, page, pageCount, hasInactiveUpcoming } = await getBookings({
     status: status !== "ALL" ? status : undefined,
     search: search || undefined,
-    reviewOnly, inactiveUpcoming, day, page: typeof params.page === "string" ? Number(params.page) : 1,
+    reviewOnly, reminderAttention, inactiveUpcoming, day, page: typeof params.page === "string" ? Number(params.page) : 1,
   });
   function pageHref(number: number) {
     const query = new URLSearchParams();
     if (search) query.set("search", search);
     if (status !== "ALL") query.set("status", status);
     if (reviewOnly) query.set("payment", "REVIEW");
+    if (reminderAttention) query.set("reminder", "attention");
     if (inactiveUpcoming) query.set("provider", "inactive");
     if (day !== "all") query.set("day", day);
     query.set("page", String(number));
@@ -45,11 +47,12 @@ export default async function BookingsPage({ searchParams }: PageProps) {
         Ada jadwal mendatang yang perlu ditindaklanjuti. <Link className="ops-detail-trigger" href="/admin/bookings?provider=inactive">Kunjungan praktisi nonaktif</Link>
       </p>}
       <section className="ops-sheet ops-reservations" aria-label="Daftar reservasi">
-        <div className="ops-sheet-head"><h2>{inactiveUpcoming ? "Kunjungan praktisi nonaktif" : reviewOnly ? "Pembayaran perlu ditinjau" : "Daftar reservasi"}</h2>
+        <div className="ops-sheet-head"><h2>{reminderAttention ? "Pengingat perlu diperiksa" : inactiveUpcoming ? "Kunjungan praktisi nonaktif" : reviewOnly ? "Pembayaran perlu ditinjau" : "Daftar reservasi"}</h2>
           <span className="ops-count">{total} reservasi</span></div>
         {inactiveUpcoming && <p className="ops-notice">Hubungi pasien untuk menyepakati praktisi dan jadwal pengganti. <Link className="ops-detail-trigger" href="/admin/bookings">Semua reservasi</Link></p>}
-        <BookingFilters key={JSON.stringify([status, search, reviewOnly, day, inactiveUpcoming])} currentStatus={status} currentSearch={search} reviewOnly={reviewOnly} currentDay={day} inactiveUpcoming={inactiveUpcoming} />
-        <BookingTable bookings={rows} role={session.user.role} timeZone={Intl.DateTimeFormat().resolvedOptions().timeZone} />
+        <BookingFilters key={JSON.stringify([status, search, reviewOnly, reminderAttention, day, inactiveUpcoming])}
+          currentStatus={status} currentSearch={search} reviewOnly={reviewOnly} reminderAttention={reminderAttention} currentDay={day} inactiveUpcoming={inactiveUpcoming} />
+        <BookingTable bookings={rows} role={session.user.role} timeZone={Intl.DateTimeFormat().resolvedOptions().timeZone} reminderAttention={reminderAttention} />
         {pageCount > 1 && <nav className="ops-booking-pages" aria-label="Halaman reservasi">
           <span>Halaman {page} dari {pageCount}</span>
           {page > 1 && <Link rel="prev" href={pageHref(page - 1)}>Sebelumnya</Link>}

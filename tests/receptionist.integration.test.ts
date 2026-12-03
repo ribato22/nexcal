@@ -132,6 +132,36 @@ test("a clinic receptionist searches and moves visits across practitioners with 
       byTimeDescending.filter(row => row.userId === providers[0].id).slice(-25).map(row => row.id));
     actor = owner;
     assert.equal((await getBookings({ search: batch })).total, 1000);
+
+    // Keep tied appointment times on both sides of a clinic midnight. The earlier
+    // reminder deadline must not move tomorrow's appointment into today's list.
+    const failed = [...records.slice(0, 26), records[500]];
+    const outside = await prisma.booking.create({ data: { ...records[1], id: batch + "later",
+      startTime: addDays(today, 2), endTime: addMinutes(addDays(today, 2), 1) } });
+    const deadline = addDays(today, -1);
+    await prisma.bookingReminder.createMany({ data: [
+      ...[...failed.map(row => row.id), batch + "foreign", outside.id].map((bookingId, index) => ({
+        bookingId, status: "FAILED" as const, failureReason: index % 2 ? "delivery_unknown" : "invalid_phone",
+        scheduledFor: deadline, nextAttemptAt: deadline,
+      })),
+      ...(["SENT", "SKIPPED", "SCHEDULED", "CANCELLED", "SENDING"] as const).map((status, index) => ({
+        bookingId: records[26 + index].id, status, scheduledFor: deadline, nextAttemptAt: deadline,
+      })),
+    ] });
+    const attention = { reminderAttention: true, search: batch } as const;
+    for (actor of [desk, owner]) {
+      const first = await getBookings({ ...attention, day: "next-two-days" });
+      const second = await getBookings({ ...attention, day: "next-two-days", page: 2 });
+      assert.deepEqual([first.total, first.pageCount, second.total, second.pageCount], [27, 2, 27, 2]);
+      assert.deepEqual([...first.rows, ...second.rows].map(row => row.id), failed.map(row => row.id));
+      assert.equal((await getBookings({ ...attention, day: "today" })).total, 26);
+      assert.deepEqual((await getBookings({ ...attention, day: "tomorrow" })).rows.map(row => row.id), [records[500].id]);
+      const reviewed = await getBookings({ ...attention, day: "today", status: "CANCELLED", reviewOnly: true });
+      assert.deepEqual(reviewed.rows.map(row => row.id), [records[0].id, records[20].id]);
+    }
+    actor = providers[1];
+    assert.deepEqual((await getBookings({ ...attention, day: "next-two-days" })).rows.map(row => row.id),
+      failed.filter(row => row.userId === actor.id).map(row => row.id));
   });
 
   await t.test("slot conflicts, retries and the patient's change allowance are preserved", async () => {

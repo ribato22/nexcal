@@ -2,7 +2,9 @@
 
 In NexCal 2.9.0, an owner can offer appointment reminders under **Pengaturan → WhatsApp (MultiWA)**. Enter the practice's gateway URL, API key and session ID, then enable **Pengingat WhatsApp 24 jam sebelum janji**. The setting is off by default. Turning it off cancels outstanding reminders.
 
-Patients can opt in when booking an eligible time or withdraw through their private booking link. Staff can open the patient name under **Reservasi** to see the appointment time, the balance based on posted receipts and the reminder status. **Terkirim** records the gateway's acknowledgement. Staff should check the gateway's history if the outcome is uncertain.
+Patients can opt in when booking an eligible time or withdraw through their private booking link. Staff can open the patient name under **Reservasi** to see the appointment time, balance and reminder status. **Terkirim** records the gateway's acknowledgement.
+
+At the start of a shift, open **Reservasi**, choose **Hari ini dan besok**, select **Pengingat perlu diperiksa**, and press **Filter**. The list shows failed reminders for visits on those two dates in the clinic's time zone. Each result shows the reason and the next step. When it says **Pengiriman belum terverifikasi**, check the gateway's history before contacting the patient. Opening the list or a booking only reads the reminder status.
 
 The browser pilot creates one synthetic practice in a disposable PostgreSQL database. Its MultiWA endpoint listens on the loopback interface and acknowledges test requests locally. The test opens NexCal on an ephemeral port, books appointments as a patient and signs in as the practice owner. The phone numbers, payments and recipients are fixtures.
 
