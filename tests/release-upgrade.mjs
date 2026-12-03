@@ -21,10 +21,11 @@ const origin = "http://127.0.0.1:" + openPort.address().port;
 await new Promise(resolve => openPort.close(resolve));
 const envFile = join(directory, "config.env");
 const testConfig = join(directory, "simulation.json");
+const followUpId = "upgrade-followup";
 writeFileSync(envFile, "", { mode: 0o600 });
 writeFileSync(testConfig, JSON.stringify({ services: { app: {
   configs: [{ source: "upgrade_gateway", target: "/tmp/upgrade-midtrans.cjs" }],
-  environment: { NODE_OPTIONS: "--require=/tmp/upgrade-midtrans.cjs" },
+  environment: { NODE_OPTIONS: "--require=/tmp/upgrade-midtrans.cjs", NEXCAL_TEST_MIDTRANS_DANA_BOOKING: followUpId },
 } }, configs: { upgrade_gateway: { file: mock } } }));
 const env = { ...process.env, POSTGRES_USER: "upgrade", POSTGRES_DB: "upgrade", POSTGRES_PASSWORD: randomUUID(),
   AUTH_SECRET: randomUUID(), APP_PORT: new URL(origin).port, APP_BIND_ADDRESS: "127.0.0.1",
@@ -55,12 +56,13 @@ function deployment() {
   };
 }
 
-function snapshot() {
-  assert.equal(sql("SELECT count(*) FROM bookings"), "1");
-  const booking = JSON.parse(sql("SELECT row_to_json(b) FROM (SELECT id,user_id,service_type_id,status,payment_status,total_price,dp_amount,date,start_time,end_time FROM bookings) b"));
+function snapshot(expectedBookings = 1) {
+  assert.equal(sql("SELECT count(*) FROM bookings"), String(expectedBookings));
+  const booking = JSON.parse(sql(`SELECT row_to_json(b) FROM (SELECT id,user_id,service_type_id,status,payment_status,total_price,dp_amount,date,start_time,end_time FROM bookings WHERE id = '${bookingId}') b`));
   // cashier_method was added in v2.10.0. Historical archives return null for the absent field.
   const receipts = JSON.parse(sql(`SELECT json_agg(r ORDER BY r.source) FROM
-    (SELECT id,booking_id,source,amount,received_at,to_jsonb(pr)->>'cashier_method' AS cashier_method FROM payment_receipts pr) r`));
+    (SELECT id,booking_id,source,amount,received_at,to_jsonb(pr)->>'cashier_method' AS cashier_method
+     FROM payment_receipts pr WHERE booking_id = '${bookingId}') r`));
   assert.deepEqual([booking.id, booking.status, booking.payment_status, booking.total_price, booking.dp_amount],
     [bookingId, "CONFIRMED", "PAID", 350000, 175000]);
   assert.deepEqual(receipts.map(r => [r.booking_id, r.source, r.amount]),
@@ -74,13 +76,14 @@ function snapshot() {
   return { booking, receipts, gross, balanceDue };
 }
 
-async function callback() {
-  const order = "NEXCAL-" + bookingId;
+async function callback(id = bookingId, danaTransactionId) {
+  const order = "NEXCAL-" + id;
   const signature = createHash("sha512").update(order + "200175000.00" + "upgrade-signature-fixture").digest("hex");
   // Each delivery opens a new connection, including the first notification after Docker restarts the app.
   const response = await fetch(origin + "/api/payment/callback", { method: "POST",
     headers: { "content-type": "application/json", connection: "close" },
-    body: JSON.stringify({ order_id: order, status_code: "200", gross_amount: "175000.00", signature_key: signature }) });
+    body: JSON.stringify({ order_id: order, status_code: "200", gross_amount: "175000.00", signature_key: signature,
+      ...(danaTransactionId && { payment_type: "dana", transaction_id: danaTransactionId }) }) });
   assert.equal(response.status, 200, await response.text());
 }
 
@@ -208,7 +211,7 @@ async function account(context) {
 
 function checkReceiptAttribution(baseline) {
   const rows = JSON.parse(sql(`SELECT json_agg(r ORDER BY r.source) FROM
-    (SELECT id,source,provider_id,service_type_id FROM payment_receipts) r`));
+    (SELECT id,source,provider_id,service_type_id FROM payment_receipts WHERE booking_id = '${bookingId}') r`));
   assert.deepEqual(rows, baseline.receipts.map(receipt => ({
     id: receipt.id, source: receipt.source, provider_id: baseline.booking.user_id, service_type_id: baseline.booking.service_type_id,
   })));
@@ -250,6 +253,63 @@ async function checkOwnerOperations(context, practitionerContext, originalOwner,
     practitionerSessionRetained: true, originalStart: oldStart, ...moved, receiptAttribution, ...cashier, dashboard }));
 }
 
+async function checkClinicFollowUp(page, baseline, grossExport) {
+  await page.goto(origin + "/admin/bookings");
+  const dialog = page.getByRole("dialog", { name: "Detail reservasi" });
+  const check = dialog.getByRole("button", { name: "Cek status Midtrans", exact: true });
+  await page.getByRole("button", { name: "Detail reservasi " + patient, exact: true }).click();
+  await check.click();
+  await dialog.getByRole("status").filter({ hasText: /terverifikasi/i }).waitFor();
+  await dialog.getByText("Lunas", { exact: true }).waitFor();
+  assert.deepEqual(snapshot(), baseline);
+
+  // Keep the migrated patient intact while exercising a separate missing-webhook case.
+  const followUpPatient = "Pasien Tindak Lanjut";
+  sql(`UPDATE organizations SET whatsapp_reminders_enabled = true, multiwa_url = 'http://127.0.0.1:1',
+       multiwa_session_id = 'upgrade-test', multiwa_api_key = 'upgrade-test' WHERE slug = 'upgrade';
+    INSERT INTO bookings (id,user_id,service_type_id,date,start_time,end_time,patient_name,patient_phone,
+      total_price,dp_amount,payment_gateway,payment_due_at,whatsapp_reminder_opt_in,management_token,updated_at)
+    SELECT '${followUpId}',user_id,service_type_id,date,start_time + interval '1 hour',end_time + interval '1 hour',
+      '${followUpPatient}','0000000000',total_price,dp_amount,'MIDTRANS',now() + interval '30 minutes',true,gen_random_uuid()::text,now()
+    FROM bookings WHERE id = '${bookingId}'`);
+  await page.goto(origin + "/admin/bookings");
+  const visit = page.getByRole("button", { name: "Detail reservasi " + followUpPatient, exact: true });
+  await visit.click();
+  await dialog.getByText("Belum bayar", { exact: true }).waitFor();
+  const receiptQuery = `SELECT id,source,amount,received_at FROM payment_receipts WHERE booking_id = '${followUpId}'`;
+  assert.equal(sql(receiptQuery), "");
+  await dialog.getByRole("button", { name: "Bayar dengan DANA?" }).click();
+  const danaTransactionId = "DANA-STATUS-FIXTURE";
+  await dialog.getByLabel("ID transaksi DANA (opsional)").fill(danaTransactionId);
+  await check.click();
+  await dialog.getByText("Dibayar sebagian", { exact: true }).waitFor();
+  const recovered = sql(receiptQuery);
+  assert.match(recovered, /^[^|]+\|MIDTRANS\|175000\|[^|\r\n]+$/);
+  await captureEvidence(page, "cek-status-midtrans");
+  await callback(followUpId, danaTransactionId);
+  assert.equal(sql(receiptQuery), recovered);
+
+  // An ambiguous gateway outcome is a review item. Browsing must not retry the reminder.
+  sql(`UPDATE booking_reminders SET status = 'FAILED', failure_reason = 'delivery_unknown', attempts = 1
+    WHERE booking_id = '${followUpId}'`);
+  const reminderQuery = `SELECT status,failure_reason,attempts FROM booking_reminders WHERE booking_id = '${followUpId}'`;
+  assert.equal(sql(reminderQuery), "FAILED|delivery_unknown|1");
+  await page.goto(origin + "/admin/bookings");
+  await page.getByLabel("Hari kunjungan").selectOption({ label: "Hari ini dan besok" });
+  await page.getByRole("checkbox", { name: "Pengingat perlu diperiksa" }).check();
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
+  await page.getByRole("heading", { name: "Pengingat perlu diperiksa", exact: true }).waitFor();
+  await visit.waitFor();
+  await page.getByText("Periksa riwayat MultiWA sebelum menghubungi pasien.", { exact: true }).filter({ visible: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Detail reservasi " + patient, exact: true }).count(), 0);
+  await captureEvidence(page, "pengingat-perlu-diperiksa");
+  assert.equal(sql(reminderQuery), "FAILED|delivery_unknown|1");
+  assert.deepEqual(snapshot(2), baseline);
+  assert.deepEqual(await reports(page, baseline), grossExport);
+  console.log(JSON.stringify({ phase: "after-clinic-follow-up", ...baseline, receiptAttribution: checkReceiptAttribution(baseline),
+    recoveredBeforeWebhook: true, followUpReceipt: recovered, reminder: sql(reminderQuery) }));
+}
+
 try {
   const fromId = docker(["image", "inspect", fromImage, "--format", "{{.Id}}"]);
   const toId = docker(["image", "inspect", toImage, "--format", "{{.Id}}"]);
@@ -263,12 +323,14 @@ try {
     "2.10.0": { next: "2.11.0", migrations: ["20261203110000_staff_deactivation",
       "20261203141000_booking_transfers", "20261203150000_receipt_attribution"] },
     "2.11.0": { next: "2.12.0", migrations: ["20261203170000_account_session_version"] },
+    "2.12.0": { next: "2.13.0", migrations: [] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
   const checkRecovery = before.version === "2.11.0";
-  const supportsCashierMethod = checkDeactivation || checkRecovery;
+  const checkFollowUp = before.version === "2.12.0";
+  const supportsCashierMethod = checkDeactivation || checkRecovery || checkFollowUp;
   assert.equal(before.imageId, fromId);
   assert.ok(before.volume.startsWith(project));
   // Insert only an unpaid synthetic appointment. Both receipts must come from NexCal.
@@ -284,7 +346,7 @@ try {
       const user = await db.user.create({data:{name:${JSON.stringify(practitionerName)},email:${JSON.stringify(practitionerLogin)},
         role:"STAFF",hashedPassword,organizationId:org.id}});
       const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30}});
-      const start = new Date(); start.setDate(start.getDate()+3); start.setHours(9,0,0,0);
+      const start = new Date(); start.setDate(start.getDate()+${checkFollowUp ? 1 : 3}); start.setHours(9,0,0,0);
       await db.schedule.create({data:{userId:user.id,dayOfWeek:start.getDay(),startTime:"09:00",endTime:"12:00"}});
       await db.booking.create({data:{id:${JSON.stringify(bookingId)},userId:user.id,serviceTypeId:svc.id,
         patientName:${JSON.stringify(patient)},patientPhone:"0000000000",date:new Date(Date.UTC(start.getFullYear(),start.getMonth(),start.getDate())),
@@ -321,7 +383,7 @@ try {
   const baseline = snapshot();
   assert.deepEqual(baseline.receipts.map(receipt => receipt.cashier_method), [supportsCashierMethod ? "BANK_TRANSFER" : null, null]);
   if (supportsCashierMethod) assert.equal(baseline.booking.user_id, originalPractitioner.id);
-  if (checkRecovery) checkReceiptAttribution(baseline);
+  if (checkRecovery || checkFollowUp) checkReceiptAttribution(baseline);
   const grossExport = await reports(page, baseline);
   // Keep the authenticated session, while releasing the old build's pending client navigations.
   await page.close();
@@ -356,7 +418,7 @@ try {
   assert.deepEqual(await reports(reportPage, baseline), grossExport);
   if (before.version !== "2.8.0") await checkCashierReport(reportPage, baseline);
   const dashboardAfter = supportsCashierMethod ? await checkDashboard(reportPage, baseline) : undefined;
-  if (checkRecovery) {
+  if (checkRecovery || checkFollowUp) {
     checkReceiptAttribution(baseline);
     assert.deepEqual(await account(context), originalOwner);
     assert.deepEqual(await account(practitionerContext), originalPractitioner);
@@ -405,6 +467,7 @@ try {
   }
   console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(), reports: grossExport, addedMigrations: added, ...migrated }));
   if (checkRecovery) await checkOwnerOperations(context, practitionerContext, originalOwner, originalPractitioner, baseline, grossExport);
+  if (checkFollowUp) await checkClinicFollowUp(reportPage, baseline, grossExport);
 } finally {
   try { await browser?.close(); }
   finally {
