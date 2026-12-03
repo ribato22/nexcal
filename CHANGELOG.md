@@ -1,5 +1,12 @@
 # NexCal changelog
 
+## 2.13.0
+
+- Clinic owners can use **Cek status Midtrans** in a reservation's payment details when a patient has paid and the receipt is missing. NexCal checks the order and amount with the clinic's merchant account. DANA payments can be checked with the Transaction ID from Midtrans. A verified payment on a cancelled booking goes to review and preserves the replacement patient's appointment. [Payment guide](https://github.com/ribato22/nexcal/blob/v2.13.0/README.md#check-a-midtrans-payment)
+- In a Midtrans Sandbox check, the owner recovered a Rp175,000 bank-transfer deposit before any callback reached NexCal. The callback test replayed Midtrans's original signed Get Status response locally three times. With a Rp175,000 cashier settlement, the booking showed Rp350,000 paid, Rp0 due and the two original receipts.
+- Under **Reservasi**, staff can select **Pengingat perlu diperiksa** and **Hari ini dan besok** to find failed WhatsApp reminders across the two clinic dates. The list shows the next step for each reminder. If delivery is uncertain, check the MultiWA history before contacting the patient. [Reminder guide](https://github.com/ribato22/nexcal/blob/v2.13.0/docs/reminder-pilot.md)
+- v2.13.0 uses the same PostgreSQL schema as v2.12.0. The upgrade guide includes a rehearsal that checks receipt IDs, amounts and dates, and a rollback that retains bookings and payments accepted after the upgrade. [Upgrade and rollback guide](https://github.com/ribato22/nexcal/blob/v2.13.0/docs/upgrades.md)
+
 ## 2.12.0
 
 - Owners can reschedule a visit with an active practitioner from **Reservasi**. The patient's link, deposit and remaining rescheduling allowance stay with the booking.
