@@ -10,6 +10,7 @@
  * fallback ke environment variables.
  */
 
+import { MidtransProvider } from "./midtrans";
 import { getMidtransConfig } from "./midtrans-config";
 export { calculatePaymentAmount } from "./amount";
 
@@ -86,12 +87,8 @@ export function getPaymentProvider(
   ).toUpperCase();
 
   switch (name) {
-    case "MIDTRANS": {
-      // Lazy import untuk menghindari loading module yang tidak dipakai
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { MidtransProvider } = require("./midtrans");
+    case "MIDTRANS":
       return new MidtransProvider(organizationId);
-    }
 
     // Future plugins:
     // case "XENDIT":

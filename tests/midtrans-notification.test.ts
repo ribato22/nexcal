@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { MidtransProvider, parseMidtransNotification } from "../src/lib/payment/midtrans";
-import { isPaymentEnabled } from "../src/lib/payment/core";
+import { getPaymentProvider, isPaymentEnabled } from "../src/lib/payment/core";
 
 const originalKey = process.env.MIDTRANS_SERVER_KEY;
 const originalClient = process.env.MIDTRANS_CLIENT_KEY;
@@ -94,7 +94,7 @@ test("checkout returns the Snap token and sends a passive finish URL", async (t)
     assert.equal(finish.search, "");
     return Response.json({ token: "fixture-snap-token", redirect_url: "https://example.invalid/snap" });
   });
-  const result = await new MidtransProvider().createTransaction({
+  const result = await getPaymentProvider(undefined, "MIDTRANS").createTransaction({
     bookingId: "booking1", amount: 75000, customerName: "Fixture",
     customerPhone: "0000000000", serviceName: "Session",
   });
