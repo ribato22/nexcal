@@ -1,6 +1,6 @@
 {
   "name": "nexcal",
-  "version": "2.13.1",
+  "version": "2.13.2",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -14,7 +14,7 @@
     "test:booking-dates": "node --import tsx --test tests/booking-dates.integration.test.ts",
     "test:first-owner": "node --test tests/first-owner.integration.test.mjs",
     "test:gcal": "node --import tsx --test tests/gcal-login.test.mjs tests/gcal-link.integration.test.ts tests/gcal-refresh.integration.test.ts",
-    "test:payments": "node --import tsx --test tests/midtrans-notification.test.ts tests/midtrans-settings.integration.test.ts tests/midtrans-webhook.integration.test.ts tests/midtrans-owner-check.integration.test.ts tests/payment-receipts.integration.test.ts tests/refunds.integration.test.ts tests/payment-analytics.integration.test.ts tests/payment-details.test.tsx",
+    "test:payments": "node --import tsx --test tests/midtrans-notification.test.ts tests/midtrans-settings.integration.test.ts tests/midtrans-webhook.integration.test.ts tests/midtrans-owner-check.integration.test.ts tests/midtrans-checkout-retry.integration.test.ts tests/payment-receipts.integration.test.ts tests/refunds.integration.test.ts tests/payment-analytics.integration.test.ts tests/payment-details.test.tsx",
     "db:migrate": "npx prisma migrate dev",
     "db:seed": "npx prisma db seed",
     "db:studio": "npx prisma studio",

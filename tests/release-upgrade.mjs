@@ -26,11 +26,13 @@ writeFileSync(envFile, "", { mode: 0o600 });
 writeFileSync(testConfig, JSON.stringify({ services: { app: {
   configs: [{ source: "upgrade_gateway", target: "/tmp/upgrade-midtrans.cjs" }],
   environment: { NODE_OPTIONS: "--require=/tmp/upgrade-midtrans.cjs", NEXCAL_TEST_MIDTRANS_DANA_BOOKING: followUpId,
-    NEXCAL_TEST_MIDTRANS_CHECKOUT: "${NEXCAL_TEST_MIDTRANS_CHECKOUT:-0}" },
+    NEXCAL_TEST_MIDTRANS_CHECKOUT: "${NEXCAL_TEST_MIDTRANS_CHECKOUT:-0}",
+    NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT: "${NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT:-}" },
 } }, configs: { upgrade_gateway: { file: mock } } }));
 const env = { ...process.env, POSTGRES_USER: "upgrade", POSTGRES_DB: "upgrade", POSTGRES_PASSWORD: randomUUID(),
   AUTH_SECRET: randomUUID(), APP_PORT: new URL(origin).port, APP_BIND_ADDRESS: "127.0.0.1",
   NEXT_PUBLIC_APP_URL: origin, NEXCAL_TIMEZONE: "Asia/Jakarta", NEXCAL_IMAGE: fromImage,
+  NEXCAL_TEST_MIDTRANS_CHECKOUT: "0", NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT: "",
   NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true", NEXCAL_REMINDER_DELIVERY_DISABLED: "true", NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true" };
 const composeArgs = ["compose", "--project-name", project, "--env-file", envFile, "-f", "docker-compose.prod.yml",
   "-f", "docker-compose.image.yml", "-f", testConfig];
@@ -311,7 +313,22 @@ async function checkClinicFollowUp(page, baseline, grossExport) {
     recoveredBeforeWebhook: true, followUpReceipt: recovered, reminder: sql(reminderQuery) }));
 }
 
-async function checkPublicCheckout(baseline) {
+function checkoutBooking() {
+  return JSON.parse(sql(`SELECT row_to_json(b) FROM
+    (SELECT id, management_token, status, start_time, end_time, payment_status, total_price, dp_amount, payment_ref_id, payment_url,
+      (SELECT count(*) FROM payment_receipts WHERE booking_id = bookings.id) AS receipt_count
+     FROM bookings WHERE patient_name = 'Pasien Checkout') b`));
+}
+
+async function checkCheckoutRedirect(page, link, booking) {
+  const href = new URL(await link.getAttribute("href"), origin).href;
+  assert.equal(href, origin + "/booking/manage/" + booking.management_token + "/pay");
+  const redirect = await page.request.get(href, { maxRedirects: 0 });
+  assert.equal(redirect.status(), 303);
+  assert.equal(redirect.headers().location, booking.payment_url);
+}
+
+async function checkPublicCheckout(baseline, expectMissing = false) {
   const context = await browser.newContext({ timezoneId: "Asia/Jakarta" });
   try {
     await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -324,23 +341,45 @@ async function checkPublicCheckout(baseline) {
     await page.getByLabel("Nama lengkap").fill("Pasien Checkout");
     await page.getByLabel("Nomor WhatsApp").fill("080000000000");
     await page.getByRole("button", { name: "Konfirmasi reservasi" }).click();
+    await page.getByRole("heading", { name: "Reservasi tercatat." }).waitFor();
+    const booking = checkoutBooking();
+    assert.deepEqual([booking.status, booking.payment_status, booking.total_price, booking.dp_amount, booking.receipt_count],
+      ["PENDING", "UNPAID", 350000, 175000, 0]);
+    assert.deepEqual(snapshot(2), baseline);
     const pay = page.getByRole("link", { name: /Bayar DP/ });
+    if (expectMissing) {
+      assert.equal(await pay.count(), 0);
+      assert.deepEqual([booking.payment_ref_id, booking.payment_url], [null, null]);
+      console.log(JSON.stringify({ phase: "before-checkout-retry", booking: booking.id, receipts: booking.receipt_count }));
+      return booking;
+    }
     assert.match(await pay.innerText(), /Rp\s*175\.000/);
-    const booking = JSON.parse(sql(`SELECT row_to_json(b) FROM
-      (SELECT id, management_token, payment_status, total_price, dp_amount, payment_ref_id, payment_url
-       FROM bookings WHERE patient_name = 'Pasien Checkout') b`));
     const token = "upgrade-checkout-" + booking.id;
     const destination = "https://app.sandbox.midtrans.com/snap/v4/redirection/" + token;
-    assert.deepEqual([booking.payment_status, booking.total_price, booking.dp_amount, booking.payment_ref_id, booking.payment_url],
-      ["UNPAID", 350000, 175000, token, destination]);
-    const link = new URL(await pay.getAttribute("href"), origin);
-    assert.equal(link.href, origin + "/booking/manage/" + booking.management_token + "/pay");
-    const redirect = await page.request.get(link.href, { maxRedirects: 0 });
-    assert.equal(redirect.status(), 303);
-    assert.equal(redirect.headers().location, destination);
-    assert.deepEqual(snapshot(2), baseline);
+    assert.deepEqual([booking.payment_ref_id, booking.payment_url], [token, destination]);
+    await checkCheckoutRedirect(page, pay, booking);
     console.log(JSON.stringify({ phase: "public-checkout", booking: booking.id, deposit: booking.dp_amount, redirect: 303 }));
   } finally { await context.close(); }
+}
+
+async function checkOwnerCheckoutRetry(page, missing, baseline) {
+  assert.deepEqual(checkoutBooking(), missing);
+  await page.goto(origin + "/admin/bookings?" + new URLSearchParams({ search: "Pasien Checkout" }));
+  await page.getByRole("button", { name: "Detail reservasi Pasien Checkout" }).click();
+  const detail = page.getByRole("dialog", { name: "Detail reservasi" });
+  await detail.getByRole("button", { name: "Buat ulang tautan pembayaran" }).click();
+  const link = detail.getByRole("link", { name: "Buka tautan pembayaran" });
+  await link.waitFor();
+  const token = "upgrade-checkout-" + missing.id;
+  const recovered = checkoutBooking();
+  assert.deepEqual(recovered, { ...missing, payment_ref_id: token,
+    payment_url: "https://app.sandbox.midtrans.com/snap/v4/redirection/" + token });
+  await checkCheckoutRedirect(page, link, recovered);
+  assert.deepEqual(snapshot(2), baseline);
+  assert.equal(sql("SELECT count(*) FROM payment_receipts"), "2");
+  checkReceiptAttribution(baseline);
+  console.log(JSON.stringify({ phase: "owner-checkout-retry", booking: recovered.id, bookings: 2, redirect: 303,
+    recoveredBookingReceipts: recovered.receipt_count, settledBookingReceipts: baseline.receipts.length, gross: baseline.gross }));
 }
 
 try {
@@ -358,6 +397,7 @@ try {
     "2.11.0": { next: "2.12.0", migrations: ["20261203170000_account_session_version"] },
     "2.12.0": { next: "2.13.0", migrations: [] },
     "2.13.0": { next: "2.13.1", migrations: [] },
+    "2.13.1": { next: "2.13.2", migrations: [] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
@@ -365,7 +405,8 @@ try {
   const checkRecovery = before.version === "2.11.0";
   const checkFollowUp = before.version === "2.12.0";
   const checkCheckout = before.version === "2.13.0";
-  const existingAttribution = checkRecovery || checkFollowUp || checkCheckout;
+  const checkCheckoutRetry = before.version === "2.13.1";
+  const existingAttribution = checkRecovery || checkFollowUp || checkCheckout || checkCheckoutRetry;
   const supportsCashierMethod = checkDeactivation || existingAttribution;
   assert.equal(before.imageId, fromId);
   assert.ok(before.volume.startsWith(project));
@@ -381,7 +422,7 @@ try {
       await db.user.create({data:{name:"Kasir Simulasi",email:${JSON.stringify(login)},role:"OWNER",hashedPassword,organizationId:org.id}});
       const user = await db.user.create({data:{name:${JSON.stringify(practitionerName)},email:${JSON.stringify(practitionerLogin)},
         role:"STAFF",hashedPassword,organizationId:org.id}});
-      const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30,dpPercentage:${checkCheckout ? 50 : 0}}});
+      const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30,dpPercentage:${checkCheckout || checkCheckoutRetry ? 50 : 0}}});
       const start = new Date(); start.setDate(start.getDate()+${checkFollowUp ? 1 : 3}); start.setHours(9,0,0,0);
       await db.schedule.create({data:{userId:user.id,dayOfWeek:start.getDay(),startTime:"09:00",endTime:"12:00"}});
       await db.booking.create({data:{id:${JSON.stringify(bookingId)},userId:user.id,serviceTypeId:svc.id,
@@ -431,8 +472,11 @@ try {
     await cashierReport.close();
   }
   console.log(JSON.stringify({ phase: "before", ...before, ...baseline, dashboard: dashboardBefore }));
+  const missingCheckout = checkCheckoutRetry ? await checkPublicCheckout(baseline, true) : null;
+  const bookingCount = missingCheckout ? 2 : 1;
   env.NEXCAL_IMAGE = toImage;
-  env.NEXCAL_TEST_MIDTRANS_CHECKOUT = checkCheckout ? "1" : "0";
+  env.NEXCAL_TEST_MIDTRANS_CHECKOUT = checkCheckout || checkCheckoutRetry ? "1" : "0";
+  env.NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT = missingCheckout?.id ?? "";
   boot();
   const after = deployment();
   assert.equal(after.version, upgrade.next);
@@ -449,7 +493,7 @@ try {
   assert.deepEqual(added, upgrade.migrations);
   const defaults = () => assert.equal(sql("SELECT (SELECT count(*) FROM booking_reminders),(SELECT count(*) FROM payment_refunds),(SELECT count(*) FROM bookings WHERE whatsapp_reminder_opt_in)"), "0|0|0");
   defaults();
-  assert.deepEqual(snapshot(), baseline);
+  assert.deepEqual(snapshot(bookingCount), baseline);
   await waitForPublicWebhook();
   const reportPage = await context.newPage();
   assert.deepEqual(await reports(reportPage, baseline), grossExport);
@@ -460,7 +504,7 @@ try {
     assert.deepEqual(await account(context), originalOwner);
     assert.deepEqual(await account(practitionerContext), originalPractitioner);
   }
-  console.log(JSON.stringify({ phase: "upgraded", ...after, ...snapshot(), dashboard: dashboardAfter }));
+  console.log(JSON.stringify({ phase: "upgraded", ...after, ...snapshot(bookingCount), dashboard: dashboardAfter }));
   if (checkDeactivation) {
     checkReceiptAttribution(baseline);
     assert.equal(sql("SELECT count(*) FROM users WHERE deactivated_at IS NULL"), "2");
@@ -487,7 +531,7 @@ try {
   await waitForPublicWebhook();
   await callback();
   defaults();
-  assert.deepEqual(snapshot(), baseline);
+  assert.deepEqual(snapshot(bookingCount), baseline);
   assert.deepEqual(await reports(reportPage, baseline), grossExport);
   const migrated = before.version !== "2.8.0" ? await checkCashierReport(reportPage, baseline) : {};
   if (supportsCashierMethod) {
@@ -497,15 +541,16 @@ try {
     checkReceiptAttribution(baseline);
     assert.deepEqual(await account(context), originalOwner);
   }
-  if (before.version !== "2.8.0") assert.equal(sql("SELECT desk_reschedule_count FROM bookings"), "0");
+  if (before.version !== "2.8.0") assert.equal(sql("SELECT count(*) FROM bookings WHERE desk_reschedule_count IS DISTINCT FROM 0"), "0");
   if (checkDeactivation) {
     assert.equal(await account(practitionerContext), null);
     assert.equal(sql("SELECT count(*) FROM users WHERE role = 'STAFF' AND deactivated_at IS NOT NULL"), "1");
   }
-  console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(), reports: grossExport, addedMigrations: added, ...migrated }));
+  console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(bookingCount), reports: grossExport, addedMigrations: added, ...migrated }));
   if (checkRecovery) await checkOwnerOperations(context, practitionerContext, originalOwner, originalPractitioner, baseline, grossExport);
   if (checkFollowUp) await checkClinicFollowUp(reportPage, baseline, grossExport);
   if (checkCheckout) await checkPublicCheckout(baseline);
+  if (missingCheckout) await checkOwnerCheckoutRetry(reportPage, missingCheckout, baseline);
 } finally {
   try { await browser?.close(); }
   finally {

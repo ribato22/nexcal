@@ -39,6 +39,7 @@ export interface ManagedBooking {
   patientPhone: string;
   patientNotes: string | null;
   paymentStatus: string;
+  paymentGateway: string | null;
   paymentDueAt: Date | null;
   totalPrice: number;
   dpAmount: number;
@@ -122,6 +123,7 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
     meetingUrl: details.status === "CONFIRMED" && isVirtual ? details.meetingUrl : null,
     date: toDatabaseDate(booking.startTime),
     amountReceived,
+    paymentGateway,
     paymentUrl: checkoutUrl ? `/booking/manage/${encodeURIComponent(token)}/pay` : null,
   };
 }

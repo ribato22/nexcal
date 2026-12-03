@@ -13,7 +13,7 @@ import type {
   CreateTransactionInput,
   CreateTransactionResult,
 } from "./core";
-import { getMidtransConfig } from "./midtrans-config";
+import { getMidtransConfig, type MidtransConfig } from "./midtrans-config";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
@@ -138,11 +138,7 @@ async function getOrderStatus(
 export class MidtransProvider implements PaymentProvider {
   readonly name = "MIDTRANS";
 
-  private organizationId?: string | null;
-
-  constructor(organizationId?: string | null) {
-    this.organizationId = organizationId;
-  }
+  constructor(private readonly organizationId?: string | null, private readonly config?: MidtransConfig) {}
 
   /**
    * Membuat transaksi Snap dan mengembalikan token + redirect URL.
@@ -154,7 +150,7 @@ export class MidtransProvider implements PaymentProvider {
     input: CreateTransactionInput
   ): Promise<CreateTransactionResult> {
     try {
-      const config = await getMidtransConfig(this.organizationId);
+      const config = this.config ?? await getMidtransConfig(this.organizationId);
       if (!config) {
         console.warn("[Midtrans] Konfigurasi pembayaran belum tersedia atau tidak valid.");
         return {
@@ -239,7 +235,7 @@ export class MidtransProvider implements PaymentProvider {
       return { status: "REJECTED" };
     }
     try {
-      const config = await getMidtransConfig(this.organizationId);
+      const config = this.config ?? await getMidtransConfig(this.organizationId);
       if (!config) return { status: "UNAVAILABLE" };
       return await getOrderStatus(config, orderIdForBooking(bookingId), expectedAmount, danaTransactionId);
     } catch {
@@ -261,7 +257,7 @@ export class MidtransProvider implements PaymentProvider {
     }
 
     try {
-      const config = await getMidtransConfig(this.organizationId);
+      const config = this.config ?? await getMidtransConfig(this.organizationId);
       if (!config) return { status: "UNAVAILABLE" };
 
       const signature = createHash("sha512")

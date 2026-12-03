@@ -6,7 +6,7 @@ import { addDays, addMonths, eachDayOfInterval, endOfMonth, endOfWeek, format, g
 import { id as localeId } from "date-fns/locale";
 import { createBookingAction, type BookingResult } from "@/actions/booking";
 import { getActiveServices, getAvailableSlotsAction, getNearestSlotsAction } from "@/actions/slots";
-import { formatRupiah } from "./payment-details";
+import { formatRupiah, missingCheckoutMessage } from "./payment-details";
 import { DetailLine, PatientHeader } from "./patient-header";
 
 interface Provider { id: string; name: string; clinicName: string | null }
@@ -131,7 +131,7 @@ function BookingSuccess({ summary, schedulingZone }: { summary: NonNullable<Book
         </dl>
         {due > 0 && (summary.paymentUrl
           ? <a href={summary.paymentUrl} className="pt-primary">{deposit ? "Bayar DP" : "Bayar sekarang"} {formatRupiah(due)} <Arrow /></a>
-          : <p className="pt-note">Hubungi pengelola untuk membayar langsung.</p>)}
+          : <p className="pt-note">{missingCheckoutMessage}</p>)}
         {summary.manageUrl && <div className="pt-manage-link"><a href={summary.manageUrl} className="pt-secondary">Kelola Reservasi Anda <Arrow /></a><p className="pt-help">Simpan tautan ini untuk melihat status, mengubah jadwal, atau membatalkan reservasi.</p></div>}
       </section>
       <button type="button" className="pt-text-button" onClick={() => window.location.reload()}>Buat reservasi lain <Arrow /></button>

@@ -11,7 +11,7 @@
  */
 
 import { MidtransProvider } from "./midtrans";
-import { getMidtransConfig } from "./midtrans-config";
+import { getMidtransConfig, type MidtransConfig } from "./midtrans-config";
 export { calculatePaymentAmount } from "./amount";
 
 // ============================================================
@@ -80,7 +80,8 @@ export interface PaymentProvider {
  */
 export function getPaymentProvider(
   organizationId?: string | null,
-  gatewayName?: string
+  gatewayName?: string,
+  config?: MidtransConfig,
 ): PaymentProvider {
   const name = (
     gatewayName || process.env.DEFAULT_PAYMENT_GATEWAY || "MIDTRANS"
@@ -88,7 +89,7 @@ export function getPaymentProvider(
 
   switch (name) {
     case "MIDTRANS":
-      return new MidtransProvider(organizationId);
+      return new MidtransProvider(organizationId, config);
 
     // Future plugins:
     // case "XENDIT":

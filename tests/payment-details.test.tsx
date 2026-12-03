@@ -8,6 +8,7 @@ import { activeSnapUrl } from "../src/lib/payment/checkout-link";
 const booking = {
   status: "PENDING",
   paymentStatus: "UNPAID",
+  paymentGateway: "MIDTRANS",
   totalPrice: 300000,
   dpAmount: 90000,
   amountReceived: 0,
@@ -31,6 +32,11 @@ test("a received deposit shows its remaining balance and cannot be charged again
   assert.match(result, /Sudah diterima Rp\s*90\.000/);
   assert.match(result, /Sisa pembayaran Rp\s*210\.000/);
   assert.doesNotMatch(result, /Bayar DP/);
+});
+
+test("a missing Midtrans checkout directs the patient to request a link from the clinic", () => {
+  assert.match(receipt({ paymentUrl: "" }), /Hubungi klinik untuk meminta tautan pembayaran/);
+  assert.match(receipt({ paymentGateway: "MANUAL", paymentUrl: "" }), /Hubungi pengelola untuk membayar langsung/);
 });
 
 test("closed checkouts are never offered, and unknown amounts stay unknown", () => {
