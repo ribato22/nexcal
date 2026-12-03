@@ -73,7 +73,7 @@ For a Rp200,000 service with a 50% deposit, a successful checkout records Rp100,
 
 Open **Dashboard → Tinjau pembayaran** to find bookings with a payment that needs review, including older or cancelled appointments. Search by patient or filter by appointment status to narrow the list. Staff see their own bookings and organization owners see their team's bookings.
 
-**Front desk (current source builds).** An owner can open **Tim Staf → Tambah Staf** and choose **Resepsionis**. The receptionist can search the clinic's practitioners' appointments under **Reservasi**, open the patient's visit, and save a new date and time. The patient keeps their own rescheduling allowance. Cash collection, financial reports and integration settings require a separate authorized account.
+**Front desk.** An owner can open **Tim Staf → Tambah Staf** and choose **Resepsionis**. Under **Reservasi**, the receptionist can choose **Hari ini** or **Besok** in the clinic's time zone and search appointments across practitioners. Results show up to 25 visits per page. Open a visit to save a new date and time. The patient keeps their own rescheduling allowance. Cash collection, financial reports and integration settings require a separate authorized account.
 
 **Recording refunds.** After the clinic has returned money to a patient, select the booking in **Laporan penerimaan** and choose **Catat pengembalian dana**. Select the original receipt, enter the amount, the time the money was returned in the clinic’s time zone, and the reason. NexCal records the staff member and keeps the original receipt. A repeated Midtrans notification does not create a refund entry. For daily closing, compare the gross receipts and refund totals for that day. For example, two receipts of Rp175,000 on Monday produce Monday gross receipts of Rp350,000. Returning Rp175,000 on Tuesday appears in Tuesday’s refund column and leaves Rp175,000 across the booking before fees.
 
@@ -95,7 +95,7 @@ Complete consent in the browser where you started, within ten minutes. Starting 
 
 ### 📊 Business Intelligence Dashboard
 
-In builds from the current source, select **Tunai** or **Transfer bank** when recording a cashier settlement. In **Laporan penerimaan**, **Tunai masuk laci** sums dated cash receipts before refunds. Online deposits, transfers and older cashier receipts with an unknown method stay in their own categories. The daily CSV downloaded from this page includes the cashier method.
+Select **Tunai** or **Transfer bank** when recording a cashier settlement. In **Laporan penerimaan**, **Tunai masuk laci** sums dated cash receipts before refunds. Online deposits, transfers and older cashier receipts with an unknown method stay in their own categories. The daily CSV downloaded from this page includes the cashier method.
 
 Your admin dashboard is a **command center**, not just a schedule viewer.
 
@@ -209,7 +209,7 @@ Cancelled and no-show bookings are automatically excluded, freeing up slots for 
 Siapkan server Linux dengan Git, Docker Compose v2, dan OpenSSL. Di Windows, jalankan perintah di direktori home WSL dengan integrasi Docker Desktop. Langkah berikut memasang rilis stabil, membuat basis data kosong untuk klinik, lalu membuat akun pemilik. Setelah masuk, buka **Layanan** untuk menambah layanan pertama dan **Jadwal** untuk mengatur jam praktik. [Panduan instalasi Docker Compose](https://docs.docker.com/compose/install/)
 
 ```bash
-git clone --branch v2.9.0 --depth 1 https://github.com/ribato22/nexcal.git
+git clone --branch v2.10.0 --depth 1 https://github.com/ribato22/nexcal.git
 cd nexcal
 sh scripts/init-env.sh
 ```
@@ -222,10 +222,10 @@ On an x86-64 Linux host with Docker Compose 2.24.4 or later, start the versioned
 
 ```bash
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
-release=https://github.com/ribato22/nexcal/releases/download/v2.9.0
-curl -fLO "$release/nexcal-2.9.0-linux-amd64.tar.gz"
+release=https://github.com/ribato22/nexcal/releases/download/v2.10.0
+curl -fLO "$release/nexcal-2.10.0-linux-amd64.tar.gz"
 curl -fLO "$release/SHA256SUMS"
-sha256sum -c SHA256SUMS && docker load -i nexcal-2.9.0-linux-amd64.tar.gz
+sha256sum -c SHA256SUMS && docker load -i nexcal-2.10.0-linux-amd64.tar.gz
 docker pull postgres:16-alpine
 nexcal up -d --no-build --pull never --wait
 nexcal exec app node prisma/first-owner.mjs
@@ -233,13 +233,13 @@ nexcal exec app node prisma/first-owner.mjs
 
 To build locally, including on ARM64 hosts, run `docker compose -f docker-compose.prod.yml up -d --build --wait` in the tagged checkout. On a new installation, run `docker compose -f docker-compose.prod.yml exec app node prisma/first-owner.mjs` once the application is healthy. [Release notes](CHANGELOG.md) · [Upgrades and rollback](docs/upgrades.md)
 
-Hosts with registry access can use `nexcal pull app` to fetch the same image from GHCR. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.9.0)
+Hosts with registry access can use `nexcal pull app` to fetch the same image from GHCR. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.10.0)
 
 The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
 
 For a first check, book a free test service from the public page in a private browser window. Open the patient’s management link and compare the appointment time with **Admin → Reservasi**. Before accepting real bookings, practice restoring the database on a separate instance. [Backup and restore guide](docs/backup-and-restore.md)
 
-Images built from the current source expose `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
+The v2.10.0 image exposes `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
 
 The booking migration uses PostgreSQL's `btree_gist` extension. For an existing deployment, ensure the migration role can install it or ask the database administrator to install it first. Resolve overlapping active bookings for the same provider before upgrading.
 
@@ -256,7 +256,7 @@ If an older installation still uses the credentials shipped in its example file,
 Jalankan NexCal di komputer sendiri untuk melihat jadwal dan reservasi pasien fiktif. Gunakan Bash di Linux x86-64 atau WSL dengan integrasi Docker Desktop. Siapkan Git, OpenSSL, dan Docker Compose 2.24.4 atau lebih baru. Mulai dari direktori baru.
 
 ```bash
-git clone --branch v2.9.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
+git clone --branch v2.10.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
 cd nexcal-demo &&
 sh scripts/init-env.sh
 ```
@@ -440,7 +440,7 @@ Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fit
 
 ## 💡 Roadmap
 
-### Completed through v2.9.0
+### Completed through v2.10.0
 - [x] Multi-provider support (organizations with OWNER/STAFF roles)
 - [x] Staff management UI & provider-aware booking wizard
 - [x] WhatsApp booking status notifications via MultiWA
@@ -457,6 +457,7 @@ Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fit
 - [x] Private calendar exports, signed booking webhooks and versioned Docker images (v2.7)
 - [x] Service price previews and daily receipt CSVs (v2.8)
 - [x] First-booking guide, opt-in WhatsApp reminders, refund reporting and a one-command restore drill (v2.9)
+- [x] Receptionist access, day filters and pagination, cashier payment methods, one-command backup, and database readiness checks (v2.10)
 
 The [roadmap](ROADMAP.md) lists workflows under consideration and the questions clinics can help answer.
 

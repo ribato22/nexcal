@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import type { Booking } from "@prisma/client";
 import { hash } from "bcryptjs";
 import { addDays, addMinutes, format, setHours, startOfDay } from "date-fns";
 import { chromium, type Page } from "playwright-core";
@@ -29,7 +30,7 @@ test("an owner creates a receptionist who reschedules two practitioners' visits"
   });
   await prisma.user.create({ data: { email: ownerEmail, name: "Pemilik Simulasi", hashedPassword: await hash(password, 4),
     role: "OWNER", organizationId: clinic.id } });
-  const visits = [];
+  const visits: Booking[] = [];
   for (const [provider, patient] of [["Dr. Intan", "Ayu Simulasi"], ["Dr. Budi", "Bima Simulasi"]]) {
     const member = await prisma.user.create({ data: { email: randomUUID() + "@example.invalid", name: provider,
       hashedPassword: "unused", role: "STAFF", organizationId: clinic.id,
@@ -41,6 +42,16 @@ test("an owner creates a receptionist who reschedules two practitioners' visits"
       startTime, endTime: addMinutes(startTime, 30) } });
     visits.push(visit);
   }
+  const today = startOfDay(new Date());
+  const tomorrow = addDays(today, 1);
+  await prisma.booking.createMany({ data: Array.from({ length: 27 }, (_, i) => {
+    const visit = visits[i % visits.length];
+    const appointmentDay = i === 0 ? today : tomorrow;
+    const startTime = addMinutes(setHours(appointmentDay, 8), i * 15);
+    return { userId: visit.userId, serviceTypeId: visit.serviceTypeId, patientPhone: "000000",
+      patientName: i === 0 ? "Jadwal uji hari ini" : "Kontrol uji " + String(i).padStart(2, "0"),
+      status: "CONFIRMED", date: new Date(dateKey(appointmentDay)), startTime, endTime: addMinutes(startTime, 30) };
+  }) });
   const server = fork(join(__dirname, "fixtures", "booking-browser-server.mjs"), [], {
     execArgv: [], env: { ...process.env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1", AUTH_SECRET: randomUUID(),
       NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true", NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true", NEXCAL_REMINDER_DELIVERY_DISABLED: "true" },
@@ -79,13 +90,44 @@ test("an owner creates a receptionist who reschedules two practitioners' visits"
   assert.equal(await desk.getByRole("link", { name: "Pengaturan", exact: true }).count(), 0);
   assert.equal(await desk.getByRole("link", { name: "Laporan penerimaan", exact: true }).count(), 0);
   const search = desk.getByRole("searchbox", { name: "Cari nama atau nomor WhatsApp" });
+  const dayFilter = desk.getByLabel("Hari kunjungan");
+  const applyFilters = desk.getByRole("button", { name: "Filter", exact: true });
+  await dayFilter.selectOption({ label: "Hari ini" });
+  await applyFilters.click();
+  await desk.getByRole("button", { name: "Detail reservasi Jadwal uji hari ini", exact: true }).waitFor();
+  await desk.getByText("1 reservasi", { exact: true }).waitFor();
+  await dayFilter.selectOption({ label: "Besok" });
+  await applyFilters.click();
+  const pagination = desk.getByRole("navigation", { name: "Halaman reservasi" });
+  await pagination.getByText("Halaman 1 dari 2").waitFor();
+  await desk.getByText("26 reservasi", { exact: true }).waitFor();
+  assert.equal(await desk.getByRole("button", { name: /^Detail reservasi Kontrol uji/ }).count(), 25);
+  const evidence = process.env.NEXCAL_BROWSER_SCREENSHOT_DIR;
+  if (evidence) {
+    await mkdir(evidence, { recursive: true });
+    await desk.screenshot({ path: join(evidence, "reservasi-besok-desktop.png"), animations: "disabled",
+      style: "nextjs-portal { display:none }" });
+  }
+  await desk.setViewportSize({ width: 390, height: 844 });
+  await pagination.getByRole("link", { name: "Berikutnya" }).click();
+  await pagination.getByText("Halaman 2 dari 2").waitFor();
+  await desk.getByRole("button", { name: "Detail reservasi Kontrol uji 26", exact: true }).waitFor();
+  assert.ok(await desk.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (evidence) await desk.screenshot({ path: join(evidence, "reservasi-besok-hp.png"), animations: "disabled",
+    style: "nextjs-portal { display:none }" });
+  await search.fill("Kontrol uji 01");
+  await applyFilters.click();
+  await desk.getByText("1 reservasi", { exact: true }).waitFor();
+  await desk.getByRole("button", { name: "Detail reservasi Kontrol uji 01", exact: true }).waitFor();
+  assert.equal(new URL(desk.url()).searchParams.get("day"), "tomorrow");
+  assert.notEqual(new URL(desk.url()).searchParams.get("page"), "2");
+  await desk.setViewportSize({ width: 1280, height: 850 });
+  await dayFilter.selectOption({ label: "Semua tanggal" });
   await search.fill("Simulasi");
   await Promise.all([
     desk.waitForURL(url => url.searchParams.get("search") === "Simulasi"),
     search.press("Enter"),
   ]);
-  const evidence = process.env.NEXCAL_BROWSER_SCREENSHOT_DIR;
-  if (evidence) await mkdir(evidence, { recursive: true });
   for (const [index, visit] of visits.entries()) {
     if (index === 1) await desk.setViewportSize({ width: 390, height: 844 });
     await desk.getByRole("button", { name: "Detail reservasi " + visit.patientName, exact: true }).click();

@@ -402,10 +402,12 @@ export function BookingFilters({
   currentStatus,
   currentSearch,
   reviewOnly,
+  currentDay,
 }: {
   currentStatus: string;
   currentSearch: string;
   reviewOnly: boolean;
+  currentDay: "all" | "today" | "tomorrow";
 }) {
   const statuses = [
     { value: "ALL", label: "Semua status" },
@@ -431,6 +433,12 @@ export function BookingFilters({
           className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-sm text-slate-700 outline-none transition-all focus:border-blue-400 focus:ring-2 focus:ring-blue-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:ring-blue-900/30"
         />
       </div>
+
+      <select name="day" aria-label="Hari kunjungan" defaultValue={currentDay} className="rounded-xl border px-4 py-2.5 text-sm">
+        <option value="all">Semua tanggal</option>
+        <option value="today">Hari ini</option>
+        <option value="tomorrow">Besok</option>
+      </select>
 
       {/* Status Filter */}
       <select

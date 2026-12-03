@@ -11,6 +11,7 @@
 
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { pageWindow } from "@/lib/pagination";
 import { getDataScope } from "@/lib/rbac";
 import { receiptReportQuery } from "@/lib/payment/receipt-report";
 import {
@@ -235,12 +236,6 @@ export async function getAnalytics(): Promise<AnalyticsDashboard> {
 }
 
 // Use the dashboard's calendar and receipt timestamps for both date filters and totals.
-function ledgerPage(count: number, requested: number) {
-  const pageCount = Math.max(1, Math.ceil(count / 25));
-  const page = Number.isSafeInteger(requested) ? Math.min(pageCount, Math.max(1, requested)) : 1;
-  return { page, pageCount, skip: (page - 1) * 25, take: 25 };
-}
-
 export async function getReceiptReport(periodInput = "", bookingId = "", pageInput = 1, refundPageInput = 1) {
   const scope = await getDataScope();
   if (!scope) throw new Error("Unauthorized");
@@ -252,7 +247,7 @@ export async function getReceiptReport(periodInput = "", bookingId = "", pageInp
     });
     const count = groups.reduce((sum, group) => sum + group._count, 0);
     const total = groups.reduce((sum, group) => sum + (group._sum.amount ?? 0), 0);
-    const { pageCount, page, skip, take } = ledgerPage(count, pageInput);
+    const { pageCount, page, skip, take } = pageWindow(count, pageInput);
     const rows = await tx.paymentReceipt.findMany({
       where, orderBy,
       skip, take,
@@ -276,7 +271,7 @@ export async function getReceiptReport(periodInput = "", bookingId = "", pageInp
     const sources = [...bySource.values()];
     const refunds = await tx.paymentRefund.aggregate({ where: refundWhere, _sum: { amount: true }, _count: true });
     const refundTotal = refunds._sum.amount ?? 0;
-    const refundPages = ledgerPage(refunds._count, refundPageInput);
+    const refundPages = pageWindow(refunds._count, refundPageInput);
     const refundRows = refunds._count ? await tx.paymentRefund.findMany({
       where: refundWhere, orderBy: refundOrderBy, skip: refundPages.skip, take: refundPages.take,
       select: { id: true, amount: true, refundedAt: true, reason: true, recordedByName: true,

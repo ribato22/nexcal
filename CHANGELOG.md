@@ -1,10 +1,13 @@
 # NexCal changelog
 
-## Unreleased
+## 2.10.0
 
 - An owner can create a receptionist account in **Tim Staf**. A receptionist can find and reschedule appointments across the clinic's practitioners. Desk changes preserve the patient's own rescheduling allowance.
+- **Reservasi** offers **Hari ini** and **Besok** in the clinic's time zone. Search and status filters apply across all matching appointments, with up to 25 per page.
 - Cashiers choose cash or bank transfer when collecting a balance. Receipt reports distinguish money received in cash from transfers and online deposits. Older cashier receipts with no recorded method remain identifiable.
 - New source builds check the application's connection to PostgreSQL at `/api/health/ready`. The endpoint returns HTTP 503 during a database outage and HTTP 200 when the connection recovers.
+- The public [clinic demo](https://ribato22.github.io/nexcal/) follows a simulated booking from deposit to cashier settlement and links to the sample installation. Self-hosted operators can create a database backup with `sh scripts/backup.sh "$HOME/nexcal-backups"`. [Backup and restore guide](docs/backup-and-restore.md)
+- Upgrading from v2.9.0 preserves the original receipt IDs, sources, amounts and dates. Historical cashier receipts retain an unknown payment method. [Upgrade and rollback guide](docs/upgrades.md)
 
 ## 2.9.0
 
