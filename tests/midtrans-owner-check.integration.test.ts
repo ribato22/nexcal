@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import Module, { createRequire } from "node:module";
+import test from "node:test";
+import nextCache from "next/cache";
+
+test("only a current clinic owner can reconcile a booking against its merchant", async t => {
+  assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Use a disposable migrated database");
+  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  const { prisma } = await import("../src/lib/prisma");
+  const key = randomUUID();
+  const org = await prisma.organization.create({ data: {
+    slug: key, name: "Klinik simulasi", midtransServerKey: "SB-Mid-server-owner-check",
+  } });
+  const other = await prisma.organization.create({ data: { slug: key + "-other", name: "Klinik kedua" } });
+  const orgs = [org.id, other.id];
+  t.after(async () => {
+    try {
+      const users = { organizationId: { in: orgs } };
+      await prisma.paymentReceipt.deleteMany({ where: { booking: { user: users } } });
+      await prisma.booking.deleteMany({ where: { user: users } });
+      await prisma.user.deleteMany({ where: users });
+      await prisma.organization.deleteMany({ where: { id: { in: orgs } } });
+    } finally { await prisma.$disconnect(); }
+  });
+  const user = (role: "OWNER" | "STAFF" | "RECEPTIONIST", organizationId: string) =>
+    prisma.user.create({ data: { name: role, role, organizationId, hashedPassword: "unused",
+      email: randomUUID() + "@example.invalid" } });
+  const [owner, practitioner, desk, outsider] = await Promise.all([
+    user("OWNER", org.id), user("STAFF", org.id), user("RECEPTIONIST", org.id), user("OWNER", other.id),
+  ]);
+  const service = await prisma.serviceType.create({ data: { userId: practitioner.id, name: "Simulasi", duration: 30 } });
+  const start = new Date(Date.now() + 7 * 86400000);
+  const visit = await prisma.booking.create({ data: {
+    userId: practitioner.id, serviceTypeId: service.id, patientName: "Pasien simulasi", patientPhone: "0000000000",
+    date: start, startTime: start, endTime: new Date(+start + 1800000), totalPrice: 350000, dpAmount: 175000,
+    paymentGateway: "MIDTRANS", paymentStatus: "UNPAID", status: "PENDING",
+  } });
+
+  let actorId: string | null = null;
+  const loader = createRequire(__filename);
+  const path = loader.resolve("../src/lib/auth");
+  const previous = loader.cache[path];
+  const auth = new Module(path);
+  auth.exports = { auth: async () => actorId ? { user: { id: actorId } } : null };
+  loader.cache[path] = auth;
+  t.after(() => { if (previous) loader.cache[path] = previous; else delete loader.cache[path]; });
+  t.mock.method(nextCache, "revalidatePath", () => {});
+  const provider = t.mock.method(globalThis, "fetch", async () => Response.json({
+    status_code: "404", status_message: "Transaction does not exist",
+  }, { status: 404 }));
+  const { checkMidtransStatusAction } = await import("../src/actions/admin-bookings");
+  assert.equal(typeof checkMidtransStatusAction, "function", "Reservation details need an owner status check");
+  for (actorId of [null, desk.id, practitioner.id, outsider.id]) {
+    assert.equal((await checkMidtransStatusAction(visit.id)).success, false);
+  }
+  actorId = owner.id;
+  await prisma.booking.update({ where: { id: visit.id }, data: { paymentGateway: null } });
+  assert.equal((await checkMidtransStatusAction(visit.id)).success, false);
+  assert.equal(provider.mock.callCount(), 0);
+  await prisma.booking.update({ where: { id: visit.id }, data: { paymentGateway: "MIDTRANS" } });
+  const missing = await checkMidtransStatusAction(visit.id);
+  assert.equal(missing.success, false);
+  assert.equal(provider.mock.callCount(), 1);
+  assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: visit.id } })).paymentStatus, "UNPAID");
+
+  // The owner loses the role after requesting the status, before the verified answer is applied.
+  provider.mock.mockImplementationOnce(async () => {
+    await prisma.user.update({ where: { id: owner.id }, data: { role: "STAFF" } });
+    return Response.json({ order_id: "NEXCAL-" + visit.id, currency: "IDR", gross_amount: "175000.00",
+      transaction_status: "settlement", status_code: "200", payment_type: "bank_transfer" });
+  });
+  assert.equal((await checkMidtransStatusAction(visit.id)).success, false);
+  assert.equal(provider.mock.callCount(), 2);
+  assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: visit.id } }), 0);
+  assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: visit.id } })).status, "PENDING");
+});

@@ -67,6 +67,7 @@ test("mixed environment keys disable all Midtrans requests", async (t) => {
     });
     assert.equal(checkout.success, false);
     assert.deepEqual(await provider.verifyNotification(notification, "booking1", 75000), { status: "UNAVAILABLE" });
+    assert.deepEqual(await provider.checkStatus("booking1", 75000), { status: "UNAVAILABLE" });
   }
   assert.equal(fetch.mock.callCount(), 0);
 });
@@ -114,6 +115,82 @@ test("legacy merchants can verify notifications with their Server Key", async (t
     status: "PAID", amount: 75000, receivedAt: new Date("2026-10-03T17:15:00Z"),
   });
   assert.equal(lookup.mock.callCount(), 1);
+});
+
+test("an owner lookup verifies the exact booking and charge with Get Status before a notification arrives", async (t) => {
+  const expectedOrder = "NEXCAL-booking1";
+  const bankTransfer = { ...settled, order_id: expectedOrder, gross_amount: "175000.00" };
+  let gateway = bankTransfer;
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    assert.equal(url, "https://api.sandbox.midtrans.com/v2/NEXCAL-booking1/status");
+    assert.equal(options.method ?? "GET", "GET");
+    assert.equal(new Headers(options.headers).get("Authorization"),
+      "Basic " + Buffer.from("SB-Mid-server-unit-test:").toString("base64"));
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.redirect, "error");
+    assert.ok(options.signal instanceof AbortSignal);
+    return Response.json(gateway);
+  });
+  const provider = new MidtransProvider();
+  const check = () => provider.checkStatus("booking1", 175000);
+  assert.deepEqual(await check(), { status: "PAID", amount: 175000, receivedAt: new Date("2026-10-03T17:15:00Z") });
+  for (const mismatch of [
+    { order_id: "NEXCAL-another" }, { currency: "USD" }, { gross_amount: "350000.00" },
+    { payment_type: "dana" },
+  ]) {
+    gateway = { ...bankTransfer, ...mismatch };
+    assert.deepEqual(await check(), { status: "UNAVAILABLE" });
+  }
+  gateway = { ...bankTransfer, transaction_status: "pending" };
+  assert.deepEqual(await check(), { status: "PENDING" });
+});
+
+test("a Snap order without a gateway status is distinguishable from a temporary outage", async (t) => {
+  const lookup = t.mock.method(globalThis, "fetch", async () => Response.error());
+  const provider = new MidtransProvider();
+  const missing = { status_code: "404", status_message: "The requested resource is not found" };
+  for (const status of [404, 200]) {
+    lookup.mock.mockImplementationOnce(async () => Response.json(missing, { status }));
+    assert.deepEqual(await provider.checkStatus("booking1", 75000), { status: "NOT_FOUND" });
+  }
+  lookup.mock.mockImplementationOnce(async () => Response.json(missing, { status: 503 }));
+  assert.deepEqual(await provider.checkStatus("booking1", 75000), { status: "UNAVAILABLE" });
+  lookup.mock.mockImplementationOnce(async () => new Response("invalid JSON"));
+  assert.deepEqual(await provider.checkStatus("booking1", 75000), { status: "UNAVAILABLE" });
+  lookup.mock.mockImplementationOnce(async () => { throw new DOMException("request timed out", "TimeoutError"); });
+  assert.deepEqual(await provider.checkStatus("booking1", 75000), { status: "UNAVAILABLE" });
+  lookup.mock.mockImplementationOnce(async () => Response.json(missing, { status: 404 }));
+  assert.deepEqual(await provider.verifyNotification(notification, "booking1", 75000), { status: "UNAVAILABLE" });
+});
+
+test("an owner can check a DANA transaction from the merchant dashboard only for its exact booking and amount", async (t) => {
+  const transactionId = "ATEST20261203DANA-001";
+  const transfer = { ...settled, payment_type: "dana", transaction_id: transactionId, gross_amount: "175000.00" };
+  let gateway = transfer;
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    assert.equal(url, `https://api.sandbox.midtrans.com/v2/${transactionId}/status`);
+    assert.equal(new Headers(options.headers).get("transaction-source"), "SNAP_API");
+    return Response.json(gateway);
+  });
+  const provider = new MidtransProvider();
+  const check = () => provider.checkStatus("booking1", 175000, transactionId);
+  assert.deepEqual(await check(), { status: "PAID", amount: 175000, receivedAt: new Date("2026-10-03T17:15:00Z") });
+  for (const mismatch of [
+    { order_id: "NEXCAL-other" }, { transaction_id: "OTHER-REFERENCE" }, { payment_type: "bank_transfer" },
+    { currency: "USD" }, { gross_amount: "350000.00" },
+  ]) {
+    gateway = { ...transfer, ...mismatch };
+    assert.deepEqual(await check(), { status: "UNAVAILABLE" });
+  }
+});
+
+test("an invalid DANA transaction reference is rejected before contacting Midtrans", async (t) => {
+  const request = t.mock.method(globalThis, "fetch", async () => Response.error());
+  const provider = new MidtransProvider();
+  for (const id of ["", "not an id", "ABC/123", "A".repeat(129)]) {
+    assert.deepEqual(await provider.checkStatus("booking1", 175000, id), { status: "REJECTED" });
+  }
+  assert.equal(request.mock.callCount(), 0);
 });
 
 test("a separate Signature Secret Key verifies the webhook and the Server Key authenticates Get Status", async (t) => {
