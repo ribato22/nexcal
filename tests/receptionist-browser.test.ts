@@ -21,7 +21,8 @@ test("a receptionist reschedules visits and the owner deactivates staff without 
   const day = addDays(startOfDay(new Date()), 3);
   const targetDay = addDays(day, 1);
   const dateKey = (date: Date) => format(date, "yyyy-MM-dd");
-  const clinic = await prisma.organization.create({ data: { slug: key, name: "Klinik Simulasi Melati" } });
+  const clinic = await prisma.organization.create({ data: { slug: key, name: "Klinik Simulasi Melati",
+    whatsappRemindersEnabled: true, multiwaUrl: "http://127.0.0.1:1", multiwaApiKey: "test", multiwaSessionId: "test" } });
   t.after(async () => {
     try {
       await prisma.paymentReceipt.deleteMany({ where: { booking: { user: { organizationId: clinic.id } } } });
@@ -51,10 +52,15 @@ test("a receptionist reschedules visits and the owner deactivates staff without 
     const visit = visits[i % visits.length];
     const appointmentDay = i === 0 ? today : tomorrow;
     const startTime = addMinutes(setHours(appointmentDay, 8), i * 15);
-    return { userId: visit.userId, serviceTypeId: visit.serviceTypeId, patientPhone: "000000",
+    return { id: key + "-" + i, userId: visit.userId, serviceTypeId: visit.serviceTypeId, patientPhone: "000000",
+      whatsappReminderOptIn: i < 26,
       patientName: i === 0 ? "Jadwal uji hari ini" : "Kontrol uji " + String(i).padStart(2, "0"),
       status: "CONFIRMED", date: new Date(dateKey(appointmentDay)), startTime, endTime: addMinutes(startTime, 30) };
   }) });
+  await prisma.bookingReminder.updateMany({ where: { booking: { user: { organizationId: clinic.id } } },
+    data: { status: "FAILED", failureReason: "invalid_phone", attempts: 1 } });
+  const unknown = { bookingId: key + "-25" };
+  const before = await prisma.bookingReminder.update({ where: unknown, data: { failureReason: "delivery_unknown" } });
   const server = fork(join(__dirname, "fixtures", "booking-browser-server.mjs"), [], {
     execArgv: [], env: { ...process.env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1", AUTH_SECRET: randomUUID(),
       NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true", NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true", NEXCAL_REMINDER_DELIVERY_DISABLED: "true" },
@@ -126,6 +132,38 @@ test("a receptionist reschedules visits and the owner deactivates staff without 
   await desk.getByRole("button", { name: "Detail reservasi Kontrol uji 01", exact: true }).waitFor();
   assert.equal(new URL(desk.url()).searchParams.get("day"), "tomorrow");
   assert.notEqual(new URL(desk.url()).searchParams.get("page"), "2");
+  await search.fill("");
+  await dayFilter.selectOption({ label: "Hari ini dan besok" });
+  const attention = desk.getByRole("checkbox", { name: "Pengingat perlu diperiksa" });
+  await attention.check();
+  await desk.setViewportSize({ width: 1280, height: 850 });
+  await applyFilters.click();
+  await pagination.getByText("Halaman 1 dari 2").waitFor();
+  await desk.getByRole("button", { name: "Detail reservasi Jadwal uji hari ini" }).waitFor();
+  await desk.getByText("Nomor WhatsApp pasien tidak valid.").first().waitFor();
+  if (evidence) await desk.screenshot({ path: join(evidence, "pengingat-perlu-diperiksa-desktop.png"), animations: "disabled",
+    style: "nextjs-portal {display:none}" });
+  await desk.setViewportSize({ width: 390, height: 844 });
+  await pagination.getByRole("link", { name: "Berikutnya" }).click();
+  await pagination.getByText("Halaman 2 dari 2").waitFor();
+  assert.equal(new URL(desk.url()).searchParams.get("reminder"), "attention");
+  assert.equal(await dayFilter.inputValue(), "next-two-days");
+  assert.ok(await attention.isChecked());
+  const uncertainVisit = desk.getByRole("button", { name: "Detail reservasi Kontrol uji 25" });
+  await uncertainVisit.waitFor();
+  assert.equal(await desk.getByRole("button", { name: "Detail reservasi Kontrol uji 26" }).count(), 0);
+  await desk.getByText("Periksa riwayat MultiWA sebelum menghubungi pasien.", { exact: true }).filter({ visible: true }).waitFor();
+  assert.ok(await desk.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (evidence) await desk.screenshot({ path: join(evidence, "pengingat-perlu-diperiksa-hp.png"), animations: "disabled",
+    style: "nextjs-portal {display:none}" });
+  await uncertainVisit.click();
+  const reminderDetail = desk.getByRole("dialog", { name: "Detail reservasi" });
+  await reminderDetail.getByText("Pengiriman belum terverifikasi", { exact: true }).waitFor();
+  assert.equal(await reminderDetail.getByRole("button", { name: /kirim ulang|coba lagi/i }).count(), 0);
+  await desk.keyboard.press("Escape");
+  await reminderDetail.waitFor({ state: "hidden" });
+  assert.deepEqual(await prisma.bookingReminder.findUniqueOrThrow({ where: unknown }), before);
+  await attention.uncheck();
   await desk.setViewportSize({ width: 1280, height: 850 });
   await dayFilter.selectOption({ label: "Semua tanggal" });
   await search.fill("Simulasi");

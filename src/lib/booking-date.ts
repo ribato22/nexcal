@@ -19,6 +19,6 @@ export function formatBookingTime(value: Date | string, timeZone: string): strin
   }).format(new Date(value));
 }
 
-export function bookingDayRange(day: Date) {
-  return { gte: startOfDay(day), lt: startOfDay(addDays(day, 1)) };
+export function bookingDayRange(day: Date, days = 1) {
+  return { gte: startOfDay(day), lt: startOfDay(addDays(day, days)) };
 }

@@ -12,6 +12,7 @@ import { ReceptionReschedule } from "./reception-reschedule";
 import { OperationsDialog } from "./operations-dialog";
 import { BookingTransferDialog } from "./booking-transfer-dialog";
 import type { CashierMethod } from "@prisma/client";
+import type { VisitDayFilter } from "@/actions/admin-bookings";
 
 // ============================================================
 // Status Badge
@@ -415,13 +416,15 @@ export function BookingFilters({
   currentStatus,
   currentSearch,
   reviewOnly,
+  reminderAttention,
   currentDay,
   inactiveUpcoming,
 }: {
   currentStatus: string;
   currentSearch: string;
   reviewOnly: boolean;
-  currentDay: "all" | "today" | "tomorrow";
+  reminderAttention: boolean;
+  currentDay: VisitDayFilter;
   inactiveUpcoming: boolean;
 }) {
   const statuses = [
@@ -454,6 +457,7 @@ export function BookingFilters({
         <option value="all">Semua tanggal</option>
         <option value="today">Hari ini</option>
         <option value="tomorrow">Besok</option>
+        <option value="next-two-days">Hari ini dan besok</option>
       </select>
 
       {/* Status Filter */}
@@ -469,10 +473,16 @@ export function BookingFilters({
         ))}
       </select>
 
-      <label className="ops-review-filter">
-        <input type="checkbox" name="payment" value="REVIEW" defaultChecked={reviewOnly} />
-        Pembayaran perlu ditinjau
-      </label>
+      <div className="ops-followup-filters">
+        <label className="ops-review-filter">
+          <input type="checkbox" name="payment" value="REVIEW" defaultChecked={reviewOnly} />
+          Pembayaran perlu ditinjau
+        </label>
+        <label className="ops-review-filter">
+          <input type="checkbox" name="reminder" value="attention" defaultChecked={reminderAttention} />
+          Pengingat perlu diperiksa
+        </label>
+      </div>
       <button
         type="submit"
         className="ops-primary"
@@ -487,7 +497,9 @@ export function BookingFilters({
 // Booking Table
 // ============================================================
 
-export function BookingTable({ bookings, role, timeZone }: { bookings: BookingWithService[]; role: string; timeZone: string }) {
+export function BookingTable({ bookings, role, timeZone, reminderAttention }: {
+  bookings: BookingWithService[]; role: string; timeZone: string; reminderAttention: boolean;
+}) {
   const router = useRouter();
   const reception = role === "RECEPTIONIST";
   const canManageSchedule = reception || role === "OWNER";
@@ -549,7 +561,11 @@ export function BookingTable({ bookings, role, timeZone }: { bookings: BookingWi
                 <p>{formatBookingTime(b.startTime, timeZone)} – {formatBookingTime(b.endTime, timeZone)} {timeZone}</p>
                 {canManageSchedule && b.user?.name && <p>{b.user.name}{b.user.deactivatedAt && " · Nonaktif"}</p>}
               </td>
-              <td>{reception ? <StatusBadge status={b.status} /> : <BookingStatus booking={b} />}{b.cancelReason && <p className="text-red-600">{b.cancelReason}</p>}</td>
+              <td>
+                {reception ? <StatusBadge status={b.status} /> : <BookingStatus booking={b} />}
+                {b.cancelReason && <p className="text-red-600">{b.cancelReason}</p>}
+                {reminderAttention && <div className="ops-reminder-result"><WhatsAppReminder booking={b} timeZone={timeZone} /></div>}
+              </td>
               <td className="text-xs"><PaymentDetails booking={b} /></td>
               <td>{scheduleAction(b)}{!reception && <ActionMenu booking={b} />}</td>
             </tr>
@@ -593,6 +609,7 @@ export function BookingTable({ bookings, role, timeZone }: { bookings: BookingWi
                 {format(fromDatabaseDate(b.date), "d MMM", { locale: idLocale })}, {formatBookingTime(b.startTime, timeZone)} {timeZone}
               </span>
             </div>
+            {reminderAttention && <div className="ops-reminder-result"><WhatsAppReminder booking={b} timeZone={timeZone} /></div>}
             <div className="mt-3 border-t border-slate-100 pt-2 text-xs dark:border-slate-800">
               <PaymentDetails booking={b} />
             </div>
