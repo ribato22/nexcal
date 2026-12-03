@@ -123,6 +123,21 @@ test "$("$@" exec -T db psql -XAt -U nexcal_admin -d nexcal_first_owner -c \
   "SELECT count(*) FROM users WHERE role = 'OWNER' AND email = 'owner@example.invalid'")" = 1
 test "$("$@" exec -T db psql -XAt -U nexcal_admin -d nexcal_first_owner -c 'SELECT count(*) FROM bookings')" = 0
 
+# Both operator commands are shipped in images starting with v2.12.0.
+has_operator_tools=$("$@" exec -T app node -p \
+  'const [major, minor] = require("./package.json").version.split(".").map(Number); major > 2 || (major === 2 && minor >= 12)')
+if [ "$has_operator_tools" = true ]; then
+  "$@" exec -T app node --check scripts/check-public-https.mjs
+  "$@" exec -T app sh -ec '
+    export DATABASE_URL="${DATABASE_URL%/*}/nexcal_first_owner"
+    node prisma/recover-owner.mjs --stdin
+  ' <<'JSON'
+{"email":"owner@example.invalid","password":"updated smoke fixture only"}
+JSON
+  test "$("$@" exec -T db psql -XAt -U nexcal_admin -d nexcal_first_owner -c \
+    "SELECT session_version FROM users WHERE role = 'OWNER' AND email = 'owner@example.invalid'")" = 1
+fi
+
 "$@" exec -T app ./node_modules/.bin/prisma db seed
 curl -fsS --max-time 5 "http://127.0.0.1:$port/" > "$test_dir/page.html"
 grep -q 'Dr. Budi Santoso' "$test_dir/page.html"

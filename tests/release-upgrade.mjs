@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,7 +69,9 @@ function snapshot() {
   assert.ok(receipts.every(r => r.id && r.received_at));
   const gross = receipts.reduce((sum, r) => sum + r.amount, 0);
   assert.equal(gross, 350000);
-  return { booking, receipts, gross };
+  const balanceDue = booking.total_price - gross;
+  assert.equal(balanceDue, 0);
+  return { booking, receipts, gross, balanceDue };
 }
 
 async function callback() {
@@ -121,7 +123,6 @@ async function reports(page, ledger) {
 }
 
 async function checkCashierReport(page, baseline) {
-  assert.equal(sql("SELECT desk_reschedule_count FROM bookings"), "0");
   const manual = baseline.receipts.find(receipt => receipt.source === "MANUAL");
   const methodRecorded = manual.cashier_method === "BANK_TRANSFER";
   const methodLabel = methodRecorded ? "Transfer bank" : "Metode belum tercatat";
@@ -189,11 +190,11 @@ async function captureEvidence(page, name) {
   if (original) await page.setViewportSize(original);
 }
 
-async function openAccount(context, email) {
+async function openAccount(context, email, secret = password) {
   const page = await context.newPage();
   await page.goto(origin + "/login");
   await page.getByLabel("Email", { exact: true }).fill(email);
-  await page.getByLabel("Kata sandi", { exact: true }).fill(password);
+  await page.getByLabel("Kata sandi", { exact: true }).fill(secret);
   await page.getByRole("button", { name: "Masuk", exact: true }).click();
   await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
   return page;
@@ -214,6 +215,41 @@ function checkReceiptAttribution(baseline) {
   return rows;
 }
 
+async function checkOwnerOperations(context, practitionerContext, originalOwner, originalPractitioner, baseline, grossExport) {
+  assert.deepEqual(await account(context), originalOwner);
+  const newPassword = randomUUID();
+  compose(["exec", "-T", "app", "node", "prisma/recover-owner.mjs", "--stdin"], JSON.stringify({ email: login, password: newPassword }));
+  assert.equal(await account(context), null);
+  assert.deepEqual(await account(practitionerContext), originalPractitioner);
+  const page = await openAccount(context, login, newPassword);
+  assert.deepEqual(await account(context), originalOwner);
+  assert.deepEqual(snapshot(), baseline);
+
+  await page.goto(origin + "/admin/bookings");
+  await page.getByRole("button", { name: "Jadwalkan ulang " + patient, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Detail reservasi" });
+  await dialog.getByLabel("Jam baru").selectOption("11:00");
+  await captureEvidence(page, "jadwal-pemilik");
+  await dialog.getByRole("button", { name: "Simpan jadwal" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await page.getByRole("status").filter({ hasText: "Jadwal kunjungan " + patient + " telah diperbarui." }).waitFor();
+  const moved = snapshot();
+  const { start_time: oldStart, end_time: oldEnd, ...original } = baseline.booking;
+  const { start_time: newStart, end_time: newEnd, ...current } = moved.booking;
+  assert.deepEqual(current, original);
+  // The clinic's original 09:00 visit moved to 11:00 on the same Jakarta date.
+  assert.equal(Date.parse(newStart + "Z") - Date.parse(oldStart + "Z"), 2 * 3_600_000);
+  assert.equal(Date.parse(newEnd + "Z") - Date.parse(oldEnd + "Z"), 2 * 3_600_000);
+  assert.equal(sql("SELECT reschedule_count,desk_reschedule_count FROM bookings"), "1|1");
+  assert.deepEqual(moved.receipts, baseline.receipts);
+  const receiptAttribution = checkReceiptAttribution(baseline);
+  assert.deepEqual(await reports(page, baseline), grossExport);
+  const cashier = await checkCashierReport(page, baseline);
+  const dashboard = await checkDashboard(page, baseline);
+  console.log(JSON.stringify({ phase: "after-owner-recovery-and-reschedule", ownerSessionRevoked: true,
+    practitionerSessionRetained: true, originalStart: oldStart, ...moved, receiptAttribution, ...cashier, dashboard }));
+}
+
 try {
   const fromId = docker(["image", "inspect", fromImage, "--format", "{{.Id}}"]);
   const toId = docker(["image", "inspect", toImage, "--format", "{{.Id}}"]);
@@ -221,16 +257,18 @@ try {
   const boot = () => compose(["up", "-d", "--no-build", "--pull", "never", "--wait"]);
   boot();
   const before = deployment();
-  const candidateVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
   const versions = {
     "2.8.0": { next: "2.9.0", migrations: ["20261202100000_booking_reminders", "20261202100000_payment_refunds"] },
     "2.9.0": { next: "2.10.0", migrations: ["20261202120100_cashier_method", "20261203090000_receptionist_role"] },
-    "2.10.0": { next: candidateVersion, migrations: ["20261203110000_staff_deactivation",
+    "2.10.0": { next: "2.11.0", migrations: ["20261203110000_staff_deactivation",
       "20261203141000_booking_transfers", "20261203150000_receipt_attribution"] },
+    "2.11.0": { next: "2.12.0", migrations: ["20261203170000_account_session_version"] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
+  const checkRecovery = before.version === "2.11.0";
+  const supportsCashierMethod = checkDeactivation || checkRecovery;
   assert.equal(before.imageId, fromId);
   assert.ok(before.volume.startsWith(project));
   // Insert only an unpaid synthetic appointment. Both receipts must come from NexCal.
@@ -247,6 +285,7 @@ try {
         role:"STAFF",hashedPassword,organizationId:org.id}});
       const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30}});
       const start = new Date(); start.setDate(start.getDate()+3); start.setHours(9,0,0,0);
+      await db.schedule.create({data:{userId:user.id,dayOfWeek:start.getDay(),startTime:"09:00",endTime:"12:00"}});
       await db.booking.create({data:{id:${JSON.stringify(bookingId)},userId:user.id,serviceTypeId:svc.id,
         patientName:${JSON.stringify(patient)},patientPhone:"0000000000",date:new Date(Date.UTC(start.getFullYear(),start.getMonth(),start.getDate())),
         startTime:start,endTime:new Date(+start+1800000),totalPrice:350000,dpAmount:175000,paymentGateway:"MIDTRANS"}});
@@ -260,7 +299,7 @@ try {
   const context = await browser.newContext();
   const page = await openAccount(context, login);
   let practitionerContext, originalOwner, originalPractitioner;
-  if (checkDeactivation) {
+  if (supportsCashierMethod) {
     practitionerContext = await browser.newContext();
     const practitionerPage = await openAccount(practitionerContext, practitionerLogin);
     await practitionerPage.close();
@@ -273,20 +312,21 @@ try {
   await page.getByRole("button", { name: "Aksi reservasi " + patient }).click();
   const settled = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/admin/bookings");
   await page.getByRole("button", { name: /Catat pelunasan kasir/ }).click();
-  if (checkDeactivation) {
+  if (supportsCashierMethod) {
     const settlement = page.getByRole("dialog", { name: "Pelunasan kasir" });
     await settlement.getByRole("radio", { name: "Transfer bank" }).check();
     await settlement.getByRole("button", { name: "Simpan pelunasan" }).click();
   }
   assert.equal((await settled).status(), 200);
   const baseline = snapshot();
-  assert.deepEqual(baseline.receipts.map(receipt => receipt.cashier_method), [checkDeactivation ? "BANK_TRANSFER" : null, null]);
-  if (checkDeactivation) assert.equal(baseline.booking.user_id, originalPractitioner.id);
+  assert.deepEqual(baseline.receipts.map(receipt => receipt.cashier_method), [supportsCashierMethod ? "BANK_TRANSFER" : null, null]);
+  if (supportsCashierMethod) assert.equal(baseline.booking.user_id, originalPractitioner.id);
+  if (checkRecovery) checkReceiptAttribution(baseline);
   const grossExport = await reports(page, baseline);
   // Keep the authenticated session, while releasing the old build's pending client navigations.
   await page.close();
   let dashboardBefore;
-  if (checkDeactivation) {
+  if (supportsCashierMethod) {
     const cashierReport = await context.newPage();
     await checkCashierReport(cashierReport, baseline);
     dashboardBefore = await checkDashboard(cashierReport, baseline);
@@ -307,7 +347,7 @@ try {
   `));
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
-  for (const migration of upgrade.migrations) assert.ok(added.includes(migration), "Missing new migration: " + migration);
+  assert.deepEqual(added, upgrade.migrations);
   const defaults = () => assert.equal(sql("SELECT (SELECT count(*) FROM booking_reminders),(SELECT count(*) FROM payment_refunds),(SELECT count(*) FROM bookings WHERE whatsapp_reminder_opt_in)"), "0|0|0");
   defaults();
   assert.deepEqual(snapshot(), baseline);
@@ -315,7 +355,12 @@ try {
   const reportPage = await context.newPage();
   assert.deepEqual(await reports(reportPage, baseline), grossExport);
   if (before.version !== "2.8.0") await checkCashierReport(reportPage, baseline);
-  const dashboardAfter = checkDeactivation ? await checkDashboard(reportPage, baseline) : undefined;
+  const dashboardAfter = supportsCashierMethod ? await checkDashboard(reportPage, baseline) : undefined;
+  if (checkRecovery) {
+    checkReceiptAttribution(baseline);
+    assert.deepEqual(await account(context), originalOwner);
+    assert.deepEqual(await account(practitionerContext), originalPractitioner);
+  }
   console.log(JSON.stringify({ phase: "upgraded", ...after, ...snapshot(), dashboard: dashboardAfter }));
   if (checkDeactivation) {
     checkReceiptAttribution(baseline);
@@ -346,16 +391,20 @@ try {
   assert.deepEqual(snapshot(), baseline);
   assert.deepEqual(await reports(reportPage, baseline), grossExport);
   const migrated = before.version !== "2.8.0" ? await checkCashierReport(reportPage, baseline) : {};
-  if (checkDeactivation) {
+  if (supportsCashierMethod) {
     await captureEvidence(reportPage, "laporan");
     migrated.dashboard = await checkDashboard(reportPage, baseline);
     await captureEvidence(reportPage, "dashboard");
     checkReceiptAttribution(baseline);
     assert.deepEqual(await account(context), originalOwner);
+  }
+  if (before.version !== "2.8.0") assert.equal(sql("SELECT desk_reschedule_count FROM bookings"), "0");
+  if (checkDeactivation) {
     assert.equal(await account(practitionerContext), null);
     assert.equal(sql("SELECT count(*) FROM users WHERE role = 'STAFF' AND deactivated_at IS NOT NULL"), "1");
   }
   console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(), reports: grossExport, addedMigrations: added, ...migrated }));
+  if (checkRecovery) await checkOwnerOperations(context, practitionerContext, originalOwner, originalPractitioner, baseline, grossExport);
 } finally {
   try { await browser?.close(); }
   finally {

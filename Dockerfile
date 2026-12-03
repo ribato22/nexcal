@@ -40,6 +40,7 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/prisma ./prisma
+COPY scripts/check-public-https.mjs ./scripts/check-public-https.mjs
 COPY --from=builder /app/src/lib/booking-date.ts ./src/lib/booking-date.ts
 COPY --from=builder /app/prisma.config.ts ./prisma.config.ts
 COPY --chmod=755 docker-entrypoint.sh ./

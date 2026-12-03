@@ -1,10 +1,11 @@
 # NexCal changelog
 
-## Unreleased
+## 2.12.0
 
 - Owners can reschedule a visit with an active practitioner from **Reservasi**. The patient's link, deposit and remaining rescheduling allowance stay with the booking.
-- Self-hosting operators can configure a domain with HTTPS and check the running clinic's public URL, database readiness and Google and Midtrans callback paths. [Public HTTPS guide](docs/public-https.md)
-- An operator with terminal access to the application host can recover an existing owner's password. Recovery ends that owner's earlier sessions and retains the clinic's bookings and receipts. [Owner recovery guide](docs/owner-recovery.md)
+- The Linux amd64 image includes `scripts/check-public-https.mjs`. Operators can use it from outside the clinic network to check public HTTPS, database readiness, and the Google Calendar and Midtrans callback URLs. [Public HTTPS guide](https://github.com/ribato22/nexcal/blob/v2.12.0/docs/public-https.md)
+- An operator with terminal access to the application host can run `node prisma/recover-owner.mjs` in the app container to recover an active owner's password. Recovery ends that owner's earlier sessions and retains the clinic's bookings and receipts. [Owner recovery guide](https://github.com/ribato22/nexcal/blob/v2.12.0/docs/owner-recovery.md)
+- Upgrading from v2.11.0 adds a session version to each account. The upgrade rehearsal checks that a paid Rp350,000 booking keeps its two original Rp175,000 receipts through migration, repeated payment callbacks and an application restart. [Upgrade and rollback guide](https://github.com/ribato22/nexcal/blob/v2.12.0/docs/upgrades.md)
 
 ## 2.11.0
 
