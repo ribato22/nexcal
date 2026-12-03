@@ -25,7 +25,8 @@ const followUpId = "upgrade-followup";
 writeFileSync(envFile, "", { mode: 0o600 });
 writeFileSync(testConfig, JSON.stringify({ services: { app: {
   configs: [{ source: "upgrade_gateway", target: "/tmp/upgrade-midtrans.cjs" }],
-  environment: { NODE_OPTIONS: "--require=/tmp/upgrade-midtrans.cjs", NEXCAL_TEST_MIDTRANS_DANA_BOOKING: followUpId },
+  environment: { NODE_OPTIONS: "--require=/tmp/upgrade-midtrans.cjs", NEXCAL_TEST_MIDTRANS_DANA_BOOKING: followUpId,
+    NEXCAL_TEST_MIDTRANS_CHECKOUT: "${NEXCAL_TEST_MIDTRANS_CHECKOUT:-0}" },
 } }, configs: { upgrade_gateway: { file: mock } } }));
 const env = { ...process.env, POSTGRES_USER: "upgrade", POSTGRES_DB: "upgrade", POSTGRES_PASSWORD: randomUUID(),
   AUTH_SECRET: randomUUID(), APP_PORT: new URL(origin).port, APP_BIND_ADDRESS: "127.0.0.1",
@@ -310,6 +311,38 @@ async function checkClinicFollowUp(page, baseline, grossExport) {
     recoveredBeforeWebhook: true, followUpReceipt: recovered, reminder: sql(reminderQuery) }));
 }
 
+async function checkPublicCheckout(baseline) {
+  const context = await browser.newContext({ timezoneId: "Asia/Jakarta" });
+  try {
+    await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const page = await context.newPage();
+    await page.goto(origin);
+    await page.getByRole("button", { name: /Konsultasi Simulasi/ }).click();
+    await page.getByRole("button", { name: "Pilih jadwal" }).click();
+    await page.getByRole("region", { name: "Jadwal terdekat" }).getByRole("button").first().click();
+    await page.getByRole("button", { name: "Lanjut isi data diri" }).click();
+    await page.getByLabel("Nama lengkap").fill("Pasien Checkout");
+    await page.getByLabel("Nomor WhatsApp").fill("080000000000");
+    await page.getByRole("button", { name: "Konfirmasi reservasi" }).click();
+    const pay = page.getByRole("link", { name: /Bayar DP/ });
+    assert.match(await pay.innerText(), /Rp\s*175\.000/);
+    const booking = JSON.parse(sql(`SELECT row_to_json(b) FROM
+      (SELECT id, management_token, payment_status, total_price, dp_amount, payment_ref_id, payment_url
+       FROM bookings WHERE patient_name = 'Pasien Checkout') b`));
+    const token = "upgrade-checkout-" + booking.id;
+    const destination = "https://app.sandbox.midtrans.com/snap/v4/redirection/" + token;
+    assert.deepEqual([booking.payment_status, booking.total_price, booking.dp_amount, booking.payment_ref_id, booking.payment_url],
+      ["UNPAID", 350000, 175000, token, destination]);
+    const link = new URL(await pay.getAttribute("href"), origin);
+    assert.equal(link.href, origin + "/booking/manage/" + booking.management_token + "/pay");
+    const redirect = await page.request.get(link.href, { maxRedirects: 0 });
+    assert.equal(redirect.status(), 303);
+    assert.equal(redirect.headers().location, destination);
+    assert.deepEqual(snapshot(2), baseline);
+    console.log(JSON.stringify({ phase: "public-checkout", booking: booking.id, deposit: booking.dp_amount, redirect: 303 }));
+  } finally { await context.close(); }
+}
+
 try {
   const fromId = docker(["image", "inspect", fromImage, "--format", "{{.Id}}"]);
   const toId = docker(["image", "inspect", toImage, "--format", "{{.Id}}"]);
@@ -324,13 +357,16 @@ try {
       "20261203141000_booking_transfers", "20261203150000_receipt_attribution"] },
     "2.11.0": { next: "2.12.0", migrations: ["20261203170000_account_session_version"] },
     "2.12.0": { next: "2.13.0", migrations: [] },
+    "2.13.0": { next: "2.13.1", migrations: [] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
   const checkRecovery = before.version === "2.11.0";
   const checkFollowUp = before.version === "2.12.0";
-  const supportsCashierMethod = checkDeactivation || checkRecovery || checkFollowUp;
+  const checkCheckout = before.version === "2.13.0";
+  const existingAttribution = checkRecovery || checkFollowUp || checkCheckout;
+  const supportsCashierMethod = checkDeactivation || existingAttribution;
   assert.equal(before.imageId, fromId);
   assert.ok(before.volume.startsWith(project));
   // Insert only an unpaid synthetic appointment. Both receipts must come from NexCal.
@@ -345,7 +381,7 @@ try {
       await db.user.create({data:{name:"Kasir Simulasi",email:${JSON.stringify(login)},role:"OWNER",hashedPassword,organizationId:org.id}});
       const user = await db.user.create({data:{name:${JSON.stringify(practitionerName)},email:${JSON.stringify(practitionerLogin)},
         role:"STAFF",hashedPassword,organizationId:org.id}});
-      const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30}});
+      const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30,dpPercentage:${checkCheckout ? 50 : 0}}});
       const start = new Date(); start.setDate(start.getDate()+${checkFollowUp ? 1 : 3}); start.setHours(9,0,0,0);
       await db.schedule.create({data:{userId:user.id,dayOfWeek:start.getDay(),startTime:"09:00",endTime:"12:00"}});
       await db.booking.create({data:{id:${JSON.stringify(bookingId)},userId:user.id,serviceTypeId:svc.id,
@@ -383,7 +419,7 @@ try {
   const baseline = snapshot();
   assert.deepEqual(baseline.receipts.map(receipt => receipt.cashier_method), [supportsCashierMethod ? "BANK_TRANSFER" : null, null]);
   if (supportsCashierMethod) assert.equal(baseline.booking.user_id, originalPractitioner.id);
-  if (checkRecovery || checkFollowUp) checkReceiptAttribution(baseline);
+  if (existingAttribution) checkReceiptAttribution(baseline);
   const grossExport = await reports(page, baseline);
   // Keep the authenticated session, while releasing the old build's pending client navigations.
   await page.close();
@@ -396,6 +432,7 @@ try {
   }
   console.log(JSON.stringify({ phase: "before", ...before, ...baseline, dashboard: dashboardBefore }));
   env.NEXCAL_IMAGE = toImage;
+  env.NEXCAL_TEST_MIDTRANS_CHECKOUT = checkCheckout ? "1" : "0";
   boot();
   const after = deployment();
   assert.equal(after.version, upgrade.next);
@@ -418,7 +455,7 @@ try {
   assert.deepEqual(await reports(reportPage, baseline), grossExport);
   if (before.version !== "2.8.0") await checkCashierReport(reportPage, baseline);
   const dashboardAfter = supportsCashierMethod ? await checkDashboard(reportPage, baseline) : undefined;
-  if (checkRecovery || checkFollowUp) {
+  if (existingAttribution) {
     checkReceiptAttribution(baseline);
     assert.deepEqual(await account(context), originalOwner);
     assert.deepEqual(await account(practitionerContext), originalPractitioner);
@@ -468,6 +505,7 @@ try {
   console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(), reports: grossExport, addedMigrations: added, ...migrated }));
   if (checkRecovery) await checkOwnerOperations(context, practitionerContext, originalOwner, originalPractitioner, baseline, grossExport);
   if (checkFollowUp) await checkClinicFollowUp(reportPage, baseline, grossExport);
+  if (checkCheckout) await checkPublicCheckout(baseline);
 } finally {
   try { await browser?.close(); }
   finally {

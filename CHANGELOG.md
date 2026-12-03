@@ -1,5 +1,10 @@
 # NexCal changelog
 
+## 2.13.1
+
+- Fix Midtrans Snap checkout in the Docker build. In v2.13.0 the patient form could save a paid service reservation and fail before creating its payment link. New reservations now receive their checkout link.
+- A clinic upgrading from v2.13.0 can keep its existing database and receipts. The release rehearsal checks the two receipts on a paid booking and opens checkout from a new patient reservation. [Upgrade guide](https://github.com/ribato22/nexcal/blob/v2.13.1/docs/upgrades.md)
+
 ## 2.13.0
 
 - Clinic owners can use **Cek status Midtrans** in a reservation's payment details when a patient has paid and the receipt is missing. NexCal checks the order and amount with the clinic's merchant account. DANA payments can be checked with the Transaction ID from Midtrans. A verified payment on a cancelled booking goes to review and preserves the replacement patient's appointment. [Payment guide](https://github.com/ribato22/nexcal/blob/v2.13.0/README.md#check-a-midtrans-payment)

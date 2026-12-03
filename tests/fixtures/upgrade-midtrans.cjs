@@ -9,12 +9,25 @@ globalThis.fetch = async (input, options) => {
   const danaOrder = "NEXCAL-" + danaBooking;
   const danaTransaction = "DANA-STATUS-FIXTURE";
   const isLookup = id => url.href === "https://api.sandbox.midtrans.com/v2/" + id + "/status";
-  if (!isLookup(order) && !(danaBooking && (isLookup(danaOrder) || isLookup(danaTransaction)))) {
+  const checkout = process.env.NEXCAL_TEST_MIDTRANS_CHECKOUT === "1" &&
+    url.href === "https://app.sandbox.midtrans.com/snap/v1/transactions" &&
+    (options?.method ?? input.method) === "POST";
+  if (!checkout && !isLookup(order) && !(danaBooking && (isLookup(danaOrder) || isLookup(danaTransaction)))) {
     throw Error("External fetch disabled in upgrade rehearsal");
   }
   const headers = new Headers(options?.headers ?? input.headers);
   if (headers.get("authorization") !== "Basic " + Buffer.from("SB-Mid-server-upgrade-fixture:").toString("base64")) {
     return new Response(null, { status: 401 });
+  }
+  if (checkout) {
+    const { transaction_details, item_details } = JSON.parse(await new Request(input, options).text());
+    const item = item_details?.[0];
+    if (!item || transaction_details?.order_id !== "NEXCAL-" + item.id ||
+        item.price !== 175000 || transaction_details.gross_amount !== 175000) {
+      return new Response(null, { status: 400 });
+    }
+    const token = "upgrade-checkout-" + item.id;
+    return Response.json({ token, redirect_url: "https://app.sandbox.midtrans.com/snap/v4/redirection/" + token });
   }
   if (isLookup(danaOrder)) return Response.json({ status_code: "404" }, { status: 404 });
   const payment = isLookup(danaTransaction)
