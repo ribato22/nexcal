@@ -1,7 +1,8 @@
-// Facilitated usability study on an isolated, single-practitioner demo.
+// Facilitated usability study on an isolated clinic with synthetic appointments.
 // Run with Node from the checkout that contains the Playwright dev dependency.
 function studySession({ prototype }) {
   const selectionKey = "nexcal-study-repeat-service";
+  const studyProvider = "Dr. Intan (simulasi)";
   document.addEventListener("submit", event => {
     if (location.pathname !== "/" || !event.target.querySelector('button[type="submit"]')) return;
     event.preventDefault();
@@ -19,7 +20,7 @@ function studySession({ prototype }) {
     const detail = document.querySelector('dialog[open][aria-label="Detail reservasi"] .ops-visit');
     if (!detail || detail.querySelector("[data-study-action]")) return;
     const [service, provider] = (detail.querySelector("header p")?.textContent || "").split(" · ");
-    if (!service || provider !== "Dr. Intan (simulasi)") return;
+    if (!service || provider !== studyProvider || detail.querySelector("h2")?.textContent !== "Ayu Simulasi") return;
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.studyAction = "return";
@@ -39,7 +40,18 @@ function studySession({ prototype }) {
     sessionStorage.removeItem(selectionKey);
     let advanced = false;
     observe(() => {
-      if (advanced || document.querySelector(".pt-provider")) return;
+      if (advanced) return;
+      const providers = [...document.querySelectorAll("button.pt-provider")];
+      if (providers.length) {
+        const matching = providers.filter(button => button.querySelector("strong")?.textContent.trim() === studyProvider);
+        if (matching.length !== 1) return;
+        if (matching[0].getAttribute("aria-pressed") !== "true") {
+          matching[0].click();
+          return;
+        }
+      }
+      const selected = [...document.querySelectorAll(".pt-summary dt")].find(term => term.textContent === "Praktisi");
+      if (selected?.nextElementSibling?.textContent !== studyProvider) return;
       const matches = [...document.querySelectorAll("button.pt-service")].filter(
         button => button.querySelector("strong")?.textContent.trim() === service);
       if (matches.length !== 1) return;
@@ -70,7 +82,7 @@ async function launch() {
     await context.addInitScript(studySession, { prototype: variant === "prototipe" });
     const page = await context.newPage();
     await page.goto(url.origin + "/admin/bookings");
-    console.log("Masuk sebagai staf simulasi. Tutup jendela untuk mengakhiri sesi.");
+    console.log("Masuk sebagai Resepsionis simulasi dan buka detail Ayu Simulasi. Tutup jendela untuk mengakhiri sesi.");
     await page.waitForEvent("close", { timeout: 0 });
   } finally { await browser.close(); }
 }
