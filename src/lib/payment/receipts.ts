@@ -27,6 +27,14 @@ export function totalReceived(receipts: { amount: number }[]) {
   return receipts.reduce((total, receipt) => total + receipt.amount, 0);
 }
 
+export function paymentAllowsMeeting(booking: {
+  paymentStatus: string; totalPrice: number; dpAmount: number; receipts: { amount: number }[];
+}) {
+  if (booking.paymentStatus === "REVIEW" || booking.paymentStatus === "REFUNDED") return false;
+  return booking.totalPrice === 0 || booking.paymentStatus === "PAID" ||
+    (booking.paymentStatus === "PARTIAL" && booking.dpAmount > 0 && totalReceived(booking.receipts) >= booking.dpAmount);
+}
+
 function balanceStatus(received: number, price: number) {
   if (received > price) return "REVIEW";
   if (received === price) return "PAID";

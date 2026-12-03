@@ -300,6 +300,48 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     }
   });
 
+  await t.test("each receipt keeps its original practitioner and service when the visit moves", async () => {
+    const departing = await makeProvider("departing", org.id);
+    const replacement = await makeProvider("replacement", org.id);
+    const visit = await makeBooking(departing.id, departing.serviceTypes[0].id, nextMonth, "CONFIRMED", "PARTIAL");
+    const stamp = new Date(2026, 0, 8, 12);
+    const period = format(stamp, "yyyy-MM-dd");
+    const dp = await prisma.paymentReceipt.create({ data: { bookingId: visit.id, amount: 175000, source: "MIDTRANS", receivedAt: stamp } });
+    await prisma.booking.update({ where: { id: visit.id }, data: { userId: replacement.id, serviceTypeId: replacement.serviceTypes[0].id } });
+    const balance = await prisma.paymentReceipt.create({ data: { bookingId: visit.id, amount: 175000, source: "MANUAL", cashierMethod: "CASH", receivedAt: stamp } });
+    const clinic = await getAnalytics();
+    assert.deepEqual([departing, replacement].map(p => clinic.providerPerformance.find(row => row.userId === p.id)?.revenue), [175000, 175000]);
+    const clinicReport = await getReceiptReport(period, visit.id);
+    assert.equal(clinicReport.total, 350000);
+    assert.deepEqual(clinicReport.selectedBooking?.receipts.map(r => r.id).sort(), [dp.id, balance.id].sort());
+    const exported = await (await download(period, visit.id)).text();
+    assert.ok(exported.split("\r\n").some(line => line.includes(dp.id) && line.includes('"departing"')));
+    assert.ok(exported.split("\r\n").some(line => line.includes(balance.id) && line.includes('"replacement"')));
+    const { recordRefund, readRecordedRefund } = await import("../src/lib/payment/refunds");
+    const refund = { requestId: randomUUID(), receiptId: dp.id, amount: 1000, reason: "Uji atribusi",
+      refundedAt: format(stamp, "yyyy-MM-dd'T'HH:mm") };
+    try {
+      signedIn = { id: replacement.id, role: "STAFF", organizationId: org.id };
+      const received = await getReceiptReport(period, visit.id);
+      assert.deepEqual([received.total, received.rows.map(row => row.id)], [175000, [balance.id]]);
+      assert.deepEqual(received.selectedBooking?.receipts.map(row => row.id), [balance.id]);
+      assert.equal((await getAnalytics()).revenue.currentMonth, 175000);
+      await assert.rejects(() => recordRefund(replacement.id, refund), /tidak ditemukan/);
+      signedIn = { id: departing.id, role: "STAFF", organizationId: org.id };
+      const original = await getReceiptReport(period, visit.id);
+      assert.deepEqual(original.selectedBooking?.receipts.map(row => row.id), [dp.id]);
+      const recorded = await recordRefund(departing.id, refund);
+      const lookup = { requestId: recorded, bookingId: visit.id };
+      assert.deepEqual(await readRecordedRefund(departing.id, lookup), { state: "recorded", period });
+      assert.deepEqual(await readRecordedRefund(replacement.id, lookup), { state: "missing" });
+      await prisma.user.update({ where: { id: departing.id }, data: { deactivatedAt: new Date() } });
+      await assert.rejects(() => recordRefund(departing.id, refund), /tidak ditemukan/);
+      await recordRefund(owner.id, { ...refund, requestId: randomUUID() });
+      const after = await prisma.paymentRefund.aggregate({ where: { receiptId: dp.id }, _sum: { amount: true } });
+      assert.equal(after._sum.amount, 2000);
+    } finally { signedIn = { id: owner.id, role: "OWNER", organizationId: org.id }; }
+  });
+
   await t.test("deactivation closes public booking and keeps future visits, unpaid balances and both paid receipts", async () => {
     t.mock.method(nextCache, "revalidatePath", () => {});
     const { deactivateStaffAction } = await import("../src/actions/staff");

@@ -39,7 +39,7 @@ export default async function BookingsPage({ searchParams }: PageProps) {
     <div className="nc-page ops-page">
       <header className="ops-header">
         <div><h1 className="nc-title">Reservasi</h1>
-          <p>{reception ? "Cari pasien dan jadwalkan ulang kunjungan dengan praktisi yang sama." : "Kelola jadwal kunjungan, status reservasi, dan pelunasan pasien."}</p></div>
+          <p>{reception ? "Cari pasien dan kelola jadwal kunjungan klinik." : "Kelola jadwal kunjungan, status reservasi, dan pelunasan pasien."}</p></div>
       </header>
       {hasInactiveUpcoming && !inactiveUpcoming && <p className="ops-notice">
         Ada jadwal mendatang yang perlu ditindaklanjuti. <Link className="ops-detail-trigger" href="/admin/bookings?provider=inactive">Kunjungan praktisi nonaktif</Link>
@@ -47,7 +47,7 @@ export default async function BookingsPage({ searchParams }: PageProps) {
       <section className="ops-sheet ops-reservations" aria-label="Daftar reservasi">
         <div className="ops-sheet-head"><h2>{inactiveUpcoming ? "Kunjungan praktisi nonaktif" : reviewOnly ? "Pembayaran perlu ditinjau" : "Daftar reservasi"}</h2>
           <span className="ops-count">{total} reservasi</span></div>
-        {inactiveUpcoming && <p className="ops-notice">Hubungi pasien untuk menyepakati kelanjutan kunjungan. <Link className="ops-detail-trigger" href="/admin/bookings">Semua reservasi</Link></p>}
+        {inactiveUpcoming && <p className="ops-notice">Hubungi pasien untuk menyepakati praktisi dan jadwal pengganti. <Link className="ops-detail-trigger" href="/admin/bookings">Semua reservasi</Link></p>}
         <BookingFilters key={JSON.stringify([status, search, reviewOnly, day, inactiveUpcoming])} currentStatus={status} currentSearch={search} reviewOnly={reviewOnly} currentDay={day} inactiveUpcoming={inactiveUpcoming} />
         <BookingTable bookings={rows} reception={reception} showProvider={reception || session?.user?.role === "OWNER"} timeZone={Intl.DateTimeFormat().resolvedOptions().timeZone} />
         {pageCount > 1 && <nav className="ops-booking-pages" aria-label="Halaman reservasi">

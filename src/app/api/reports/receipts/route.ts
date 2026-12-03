@@ -27,12 +27,12 @@ export async function GET(request: Request) {
       where: refundWhere, orderBy: refundOrderBy,
       select: { id: true, refundedAt: true, amount: true,
         receipt: { select: { id: true, bookingId: true, source: true,
-          booking: { select: { serviceType: { select: { name: true } } } } } } },
+          serviceType: { select: { name: true } } } } },
     });
     records.push("ID pengembalian,ID penerimaan asal,ID reservasi,Waktu pengembalian,Layanan,Sumber penerimaan,Nominal pengembalian (IDR)");
     for (const row of rows) {
       const { receipt } = row;
-      const fields = [row.id, receipt.id, receipt.bookingId, formatISO(row.refundedAt), receipt.booking.serviceType.name, receiptSourceLabel(receipt.source)];
+      const fields = [row.id, receipt.id, receipt.bookingId, formatISO(row.refundedAt), receipt.serviceType.name, receiptSourceLabel(receipt.source)];
       records.push([...fields.map(csvText), row.amount].join(","));
     }
   } else {
@@ -41,12 +41,12 @@ export async function GET(request: Request) {
     const rows = await prisma.paymentReceipt.findMany({
       where, orderBy,
       select: { id: true, bookingId: true, source: true, cashierMethod: true, amount: true, receivedAt: true,
-        booking: { select: { serviceType: { select: { name: true } } } } },
+        serviceType: { select: { name: true } } },
     });
     records.push("ID penerimaan,ID reservasi,Waktu diterima,Layanan,Sumber,Nominal bruto (IDR)" + (includeMethod ? ",Metode kasir" : ""));
     for (const row of rows) {
       if (!row.receivedAt) continue;
-      const fields = [row.id, row.bookingId, formatISO(row.receivedAt), row.booking.serviceType.name, receiptSourceLabel(row.source)];
+      const fields = [row.id, row.bookingId, formatISO(row.receivedAt), row.serviceType.name, receiptSourceLabel(row.source)];
       const record = [...fields.map(csvText), row.amount];
       if (includeMethod) record.push(csvText(row.source === "MANUAL" ? cashierMethodLabel(row.cashierMethod) : ""));
       records.push(record.join(","));

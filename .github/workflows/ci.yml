@@ -45,9 +45,11 @@ jobs:
       - run: npm run test:gcal
       - run: npm run test:integrations
       - run: npm run test:lifecycle
+      - run: node --import tsx --test tests/booking-transfer.integration.test.ts
       - run: node --import tsx --test tests/first-booking-browser.test.ts
       - run: npm run test:booking-browser
       - run: node --import tsx --test tests/receptionist-browser.test.ts
+      - run: node --import tsx --test tests/booking-transfer-browser.test.ts
       - run: node --import tsx --test tests/return-visit-study.browser.test.ts
       - run: node --import tsx --test tests/booking-reminder-browser.test.ts
       - run: node --import tsx --test tests/backup-restore.integration.test.ts
@@ -105,8 +107,8 @@ jobs:
           node-version: '22'
       - name: Upgrade a clinic from the verified previous release
         env:
-          PREVIOUS_VERSION: '2.9.0'
-          PREVIOUS_ARCHIVE_SHA256: 6e4bf8bcc7ee852d1cf769d335ef9e8c3f15a86a3bc2fca98d7ddd74d8bcd1f3
+          PREVIOUS_VERSION: '2.10.0'
+          PREVIOUS_ARCHIVE_SHA256: 168cb0f5bdbd6f1d5a7211dab2f101f000c4760e60058d4a04753d2098985809
         run: |
           npm ci --ignore-scripts
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"

@@ -132,19 +132,13 @@ export async function deleteServiceAction(serviceId: string): Promise<ActionResu
     const scope = await getDataScope();
     if (!scope) return { error: "Unauthorized", success: false };
 
-    // Verify ownership
     const existing = await prisma.serviceType.findFirst({
       where: { id: serviceId, userId: scope.currentUserId },
+      select: { _count: { select: { bookings: true, attributedReceipts: true } } },
     });
     if (!existing) return { error: "Layanan tidak ditemukan.", success: false };
 
-    // Check if service has bookings
-    const bookingCount = await prisma.booking.count({
-      where: { serviceTypeId: serviceId },
-    });
-
-    if (bookingCount > 0) {
-      // Soft delete: deactivate instead
+    if (existing._count.bookings > 0 || existing._count.attributedReceipts > 0) {
       await prisma.serviceType.update({
         where: { id: serviceId },
         data: { isActive: false },

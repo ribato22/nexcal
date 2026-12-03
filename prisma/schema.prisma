@@ -88,6 +88,7 @@ model User {
   bookings      Booking[]
   serviceTypes  ServiceType[]
   recordedRefunds PaymentRefund[]
+  attributedReceipts PaymentReceipt[]
 
   @@map("users")
 }
@@ -118,6 +119,7 @@ model ServiceType {
   userId   String    @map("user_id")
   user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   bookings Booking[]
+  attributedReceipts PaymentReceipt[]
 
   @@map("service_types")
 }
@@ -201,6 +203,7 @@ model Booking {
   meetingUrl      String?       @map("meeting_url")
   rescheduleCount Int           @default(0) @map("reschedule_count")
   deskRescheduleCount Int       @default(0) @map("desk_reschedule_count")
+  transfers       BookingTransfer[]
   createdAt       DateTime      @default(now()) @map("created_at")
   updatedAt       DateTime      @updatedAt @map("updated_at")
 
@@ -223,6 +226,30 @@ enum BookingStatus {
   CANCELLED
   COMPLETED
   NO_SHOW
+}
+
+model BookingTransfer {
+  requestId String @id @map("request_id") @db.Uuid
+  bookingId String @map("booking_id")
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  fromProviderId String @map("from_provider_id")
+  fromProviderName String @map("from_provider_name")
+  fromServiceId String @map("from_service_id")
+  toProviderId String @map("to_provider_id")
+  toProviderName String @map("to_provider_name")
+  toServiceId String @map("to_service_id")
+  oldStart DateTime @map("old_start")
+  oldEnd DateTime @map("old_end")
+  newStart DateTime @map("new_start")
+  newEnd DateTime @map("new_end")
+  recordedById String @map("recorded_by_id")
+  recordedByName String @map("recorded_by_name")
+  recordedAt DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
+  patientAgreed Boolean @map("patient_agreed")
+  previousCalendarNeedsReview Boolean @map("previous_calendar_needs_review")
+
+  @@index([bookingId, recordedAt])
+  @@map("booking_transfers")
 }
 
 enum ReminderStatus {
@@ -270,6 +297,11 @@ model PaymentReceipt {
   id            String         @id @default(cuid())
   bookingId     String         @map("booking_id")
   booking       Booking        @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  // A PostgreSQL insert trigger snapshots the assignment before a later transfer.
+  providerId    String         @default(dbgenerated()) @map("provider_id")
+  provider      User           @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  serviceTypeId String         @default(dbgenerated()) @map("service_type_id")
+  serviceType   ServiceType    @relation(fields: [serviceTypeId], references: [id], onDelete: Restrict)
   amount        Int
   source        String
   cashierMethod CashierMethod? @map("cashier_method")
@@ -278,6 +310,7 @@ model PaymentReceipt {
 
   @@unique([bookingId, source])
   @@index([receivedAt])
+  @@index([providerId, receivedAt])
   @@map("payment_receipts")
 }
 

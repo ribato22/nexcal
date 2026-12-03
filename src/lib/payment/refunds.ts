@@ -1,7 +1,7 @@
 import { format, isValid, parseISO } from "date-fns";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { authorizedBookingUsers } from "@/lib/booking-authorization";
 import { PaymentActionError } from "./receipts";
 
 const refundInput = z.object({
@@ -18,21 +18,29 @@ const lookupInput = refundInput.pick({ requestId: true }).extend({ bookingId: z.
 export type RefundLookup = z.infer<typeof lookupInput>;
 export type RefundLookupResult = { state: "recorded"; period: string } | { state: "missing" | "unavailable" };
 
+// Match the ledger's receipt attribution even after the booking changes hands.
+function authorizedReceiptUsers(actorId: string) {
+  return Prisma.sql`
+    JOIN bookings b ON b.id = r.booking_id
+    JOIN users practitioner ON practitioner.id = b.user_id
+    JOIN users attributed ON attributed.id = r.provider_id
+    JOIN users actor ON actor.id = ${actorId} AND actor.deactivated_at IS NULL AND actor.role <> 'RECEPTIONIST'
+      AND actor.organization_id IS NOT DISTINCT FROM practitioner.organization_id
+      AND (actor.id = attributed.id OR (actor.role = 'OWNER' AND actor.organization_id = attributed.organization_id))`;
+}
+
 export async function readRecordedRefund(actorId: string, input: RefundLookup): Promise<RefundLookupResult> {
   const parsed = lookupInput.safeParse(input);
   if (!parsed.success) return { state: "unavailable" };
   const { bookingId, requestId } = parsed.data;
-  const [booking] = await prisma.$queryRaw<{ refundedAt: Date | null }[]>`
-    SELECT (
-      SELECT f.refunded_at FROM payment_refunds f
-      JOIN payment_receipts r ON r.id = f.receipt_id
-      WHERE f.id = ${requestId}::uuid AND f.recorded_by_id = actor.id AND r.booking_id = b.id
-    ) AS "refundedAt"
-    FROM bookings b ${authorizedBookingUsers(actorId)}
-    WHERE b.id = ${bookingId}`;
-  if (!booking) return { state: "unavailable" };
-  if (!booking.refundedAt) return { state: "missing" };
-  return { state: "recorded", period: format(booking.refundedAt, "yyyy-MM-dd") };
+  const [receipt] = await prisma.$queryRaw<{ refundedAt: Date | null }[]>`
+    SELECT f.refunded_at AS "refundedAt"
+    FROM payment_receipts r ${authorizedReceiptUsers(actorId)}
+    LEFT JOIN payment_refunds f ON f.receipt_id = r.id AND f.id = ${requestId}::uuid AND f.recorded_by_id = actor.id
+    WHERE r.booking_id = ${bookingId} ORDER BY f.refunded_at DESC NULLS LAST LIMIT 1`;
+  if (!receipt) return { state: "unavailable" };
+  if (!receipt.refundedAt) return { state: "missing" };
+  return { state: "recorded", period: format(receipt.refundedAt, "yyyy-MM-dd") };
 }
 
 export async function recordRefund(actorId: string, input: RefundInput) {
@@ -52,11 +60,9 @@ export async function recordRefund(actorId: string, input: RefundInput) {
     // Authorize from current membership, then serialize all adjustments to the same receipt.
     const [receipt] = await tx.$queryRaw<{ amount: number; receivedAt: Date | null; actorName: string }[]>`
       SELECT r.amount, r.received_at AT TIME ZONE 'UTC' AS "receivedAt", actor.name AS "actorName"
-      FROM payment_receipts r
-      JOIN bookings b ON b.id = r.booking_id
-      ${authorizedBookingUsers(actorId)}
+      FROM payment_receipts r ${authorizedReceiptUsers(actorId)}
       WHERE r.id = ${receiptId}
-      FOR UPDATE OF r FOR SHARE OF actor, practitioner`;
+      FOR UPDATE OF r FOR SHARE OF actor, practitioner, attributed`;
     if (!receipt) throw new PaymentActionError("Penerimaan tidak ditemukan.");
 
     const previous = await tx.paymentRefund.findUnique({ where: { id: requestId } });

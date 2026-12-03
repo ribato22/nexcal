@@ -13,7 +13,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { pageWindow } from "@/lib/pagination";
 import { getDataScope } from "@/lib/rbac";
-import { receiptReportQuery } from "@/lib/payment/receipt-report";
+import { receiptReportQuery, receiptScope } from "@/lib/payment/receipt-report";
 import {
   startOfMonth,
   endOfMonth,
@@ -100,13 +100,13 @@ export async function getAnalytics(): Promise<AnalyticsDashboard> {
     // A payment may arrive in a different month from the appointment, even after cancellation.
     prisma.paymentReceipt.findMany({
       where: {
-        booking: baseFilter,
+        ...receiptScope(scope),
         receivedAt: { gte: new Date(Math.min(+trendStart, +currentMonthStart)), lte: now },
       },
-      select: { amount: true, source: true, receivedAt: true, booking: { select: { serviceTypeId: true, userId: true } } },
+      select: { amount: true, source: true, receivedAt: true, serviceTypeId: true, providerId: true },
     }),
     prisma.paymentReceipt.aggregate({
-      where: { booking: baseFilter, receivedAt: { gte: startOfMonth(subMonths(now, 1)), lt: currentMonthStart } },
+      where: { ...receiptScope(scope), receivedAt: { gte: startOfMonth(subMonths(now, 1)), lt: currentMonthStart } },
       _sum: { amount: true },
     }),
     prisma.booking.groupBy({
@@ -170,7 +170,7 @@ export async function getAnalytics(): Promise<AnalyticsDashboard> {
   let currentRevenue = 0;
   let midtrans = 0;
   let cashier = 0;
-  for (const { amount, source, receivedAt, booking } of receipts) {
+  for (const { amount, source, receivedAt, serviceTypeId, providerId } of receipts) {
     if (!receivedAt) continue;
     const day = trend.get(format(receivedAt, "yyyy-MM-dd"));
     if (day) day.revenue += amount;
@@ -178,8 +178,8 @@ export async function getAnalytics(): Promise<AnalyticsDashboard> {
       currentRevenue += amount;
       if (source === "MIDTRANS") midtrans += amount;
       if (source === "MANUAL") cashier += amount;
-      serviceTotals(booking.serviceTypeId).revenue += amount;
-      providerTotals(booking.userId).revenue += amount;
+      serviceTotals(serviceTypeId).revenue += amount;
+      providerTotals(providerId).revenue += amount;
     }
   }
 
@@ -252,7 +252,7 @@ export async function getReceiptReport(periodInput = "", bookingId = "", pageInp
       where, orderBy,
       skip, take,
       select: { id: true, amount: true, source: true, cashierMethod: true, receivedAt: true, bookingId: true,
-        booking: { select: { patientName: true, serviceType: { select: { name: true } } } } },
+        booking: { select: { patientName: true } }, serviceType: { select: { name: true } } },
     });
     const bySource = new Map<string, { source: string; amount: number; count: number }>();
     const cashier = { cash: 0, transfer: 0, unknown: 0 };
@@ -279,10 +279,12 @@ export async function getReceiptReport(periodInput = "", bookingId = "", pageInp
     }) : [];
 
     // Bookings can be refunded in a different period from the original payment.
+    const visibleReceipts = receiptScope(scope);
     const selected = bookingId ? await tx.booking.findFirst({
-      where: { id: bookingId, ...scope.userFilter },
+      where: { id: bookingId, user: { organizationId: scope.organizationId },
+        OR: [scope.userFilter, { receipts: { some: visibleReceipts } }] },
       select: { patientName: true, serviceType: { select: { name: true } }, receipts: {
-        where: { OR: [{ receivedAt: null }, { receivedAt: { lte: where.receivedAt.lte } }] },
+        where: { ...visibleReceipts, OR: [{ receivedAt: null }, { receivedAt: { lte: where.receivedAt.lte } }] },
         select: { id: true, source: true, cashierMethod: true, amount: true, receivedAt: true },
         orderBy: [{ receivedAt: "asc" }, { id: "asc" }],
       } },

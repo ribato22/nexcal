@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,6 +39,8 @@ const appNode = (source, extra = []) => compose(["exec", "-T", ...extra, "app", 
 const password = randomUUID();
 const bookingId = "upgrade-booking";
 const login = "owner@example.invalid";
+const practitionerLogin = "practitioner@example.invalid";
+const practitionerName = "Dr. Simulasi Upgrade";
 const patient = "Pasien Simulasi Upgrade";
 let browser;
 
@@ -55,8 +57,10 @@ function deployment() {
 
 function snapshot() {
   assert.equal(sql("SELECT count(*) FROM bookings"), "1");
-  const booking = JSON.parse(sql("SELECT row_to_json(b) FROM (SELECT id,status,payment_status,total_price,dp_amount,date,start_time,end_time FROM bookings) b"));
-  const receipts = JSON.parse(sql("SELECT json_agg(r ORDER BY r.source) FROM (SELECT id,booking_id,source,amount,received_at FROM payment_receipts) r"));
+  const booking = JSON.parse(sql("SELECT row_to_json(b) FROM (SELECT id,user_id,service_type_id,status,payment_status,total_price,dp_amount,date,start_time,end_time FROM bookings) b"));
+  // cashier_method was added in v2.10.0. Historical archives return null for the absent field.
+  const receipts = JSON.parse(sql(`SELECT json_agg(r ORDER BY r.source) FROM
+    (SELECT id,booking_id,source,amount,received_at,to_jsonb(pr)->>'cashier_method' AS cashier_method FROM payment_receipts pr) r`));
   assert.deepEqual([booking.id, booking.status, booking.payment_status, booking.total_price, booking.dp_amount],
     [bookingId, "CONFIRMED", "PAID", 350000, 175000]);
   assert.deepEqual(receipts.map(r => [r.booking_id, r.source, r.amount]),
@@ -116,35 +120,98 @@ async function reports(page, ledger) {
   return result.sort();
 }
 
-async function checkCashierMigration(page, baseline) {
-  assert.equal(sql("SELECT count(*) FROM payment_receipts WHERE cashier_method IS NOT NULL"), "0");
+async function checkCashierReport(page, baseline) {
   assert.equal(sql("SELECT desk_reschedule_count FROM bookings"), "0");
   const manual = baseline.receipts.find(receipt => receipt.source === "MANUAL");
+  const methodRecorded = manual.cashier_method === "BANK_TRANSFER";
+  const methodLabel = methodRecorded ? "Transfer bank" : "Metode belum tercatat";
+  const dailyReceipts = baseline.receipts.filter(receipt => receiptDay(receipt) === receiptDay(manual));
   const query = new URLSearchParams({ booking: bookingId, period: receiptDay(manual) });
   await page.goto(origin + "/admin/reports?" + query);
-  await page.getByText("Metode belum tercatat", { exact: true }).waitFor();
+  await page.getByText(methodLabel, { exact: true }).first().waitFor();
+  const displayedGross = await page.getByRole("heading", { name: "Total penerimaan bruto" })
+    .locator("..").locator("strong").innerText();
+  const grossForDay = dailyReceipts.reduce((sum, receipt) => sum + receipt.amount, 0);
+  assert.equal(displayedGross.replace(/\s/g, ""), "Rp" + grossForDay.toLocaleString("id-ID"));
   const amount = async label => (await page.getByLabel("Rincian penerimaan bruto kasir")
     .locator("div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd").innerText()).replace(/\s/g, "");
-  const cashier = { unknown: await amount("Metode kasir belum tercatat"), cash: await amount("Tunai masuk laci"),
+  if (methodRecorded) assert.equal(await page.getByText("Metode kasir belum tercatat", { exact: true }).count(), 0);
+  const cashier = { unknown: methodRecorded ? "Rp0" : await amount("Metode kasir belum tercatat"), cash: await amount("Tunai masuk laci"),
     transfer: await amount("Transfer bank di kasir") };
-  assert.deepEqual(cashier, { unknown: "Rp175.000", cash: "Rp0", transfer: "Rp0" });
+  assert.deepEqual(cashier, { unknown: methodRecorded ? "Rp0" : "Rp175.000", cash: "Rp0", transfer: methodRecorded ? "Rp175.000" : "Rp0" });
   const download = await page.getByRole("link", { name: "Unduh CSV reservasi" }).getAttribute("href");
   assert.ok(download);
   const csv = await page.request.get(origin + download, { maxRedirects: 0 });
   assert.equal(csv.status(), 200);
   const [header, ...rows] = (await csv.text()).trim().split(/\r?\n/);
   assert.ok(header.endsWith(",Metode kasir"));
-  const dailyReceipts = baseline.receipts.filter(receipt => receiptDay(receipt) === receiptDay(manual));
   assert.equal(rows.length, dailyReceipts.length);
   for (const receipt of dailyReceipts) {
-    const sourceAndMethod = receipt.source === "MANUAL" ? '"Kasir",175000,"Metode belum tercatat"' : '"Midtrans",175000,""';
+    const sourceAndMethod = receipt.source === "MANUAL" ? `"Kasir",175000,"${methodLabel}"` : '"Midtrans",175000,""';
     assert.ok(rows.some(row => row.startsWith('"' + receipt.id + '","' + bookingId + '"') && row.endsWith(sourceAndMethod)));
   }
   const ready = await fetch(origin + "/api/health/ready", { signal: AbortSignal.timeout(4000) });
   assert.equal(ready.status, 200);
   assert.match(ready.headers.get("cache-control") ?? "", /no-store/);
   assert.equal(await ready.text(), "");
-  return { cashier, cashierReport: rows, readiness: ready.status };
+  return { grossForDay, cashier, cashierReport: rows, readiness: ready.status };
+}
+
+async function checkDashboard(page, baseline) {
+  await page.goto(origin + "/admin/dashboard");
+  const card = page.locator("section").filter({ has: page.getByRole("heading", { name: "Penerimaan bruto", exact: true }) });
+  const period = await card.locator("time").getAttribute("datetime");
+  assert.match(period || "", /^\d{4}-\d{2}$/);
+  const monthlyReceipts = baseline.receipts.filter(receipt => receiptDay(receipt).slice(0, 7) === period);
+  const total = receipts => receipts.reduce((sum, receipt) => sum + receipt.amount, 0);
+  const gross = total(monthlyReceipts);
+  const amounts = { Midtrans: total(monthlyReceipts.filter(receipt => receipt.source === "MIDTRANS")),
+    Kasir: total(monthlyReceipts.filter(receipt => receipt.source === "MANUAL")) };
+  const rupiah = amount => "Rp" + amount.toLocaleString("id-ID");
+  assert.equal((await card.locator(":scope > strong").innerText()).replace(/\s/g, ""), rupiah(gross));
+  for (const [label, amount] of Object.entries(amounts)) {
+    const line = card.locator("dl > div").filter({ has: page.getByText(label, { exact: true }) });
+    assert.equal((await line.locator("dd").innerText()).replace(/\s/g, ""), rupiah(amount));
+  }
+  return { period, gross, ...amounts };
+}
+
+async function captureEvidence(page, name) {
+  const output = process.env.NEXCAL_BROWSER_SCREENSHOT_DIR;
+  if (!output) return;
+  mkdirSync(output, { recursive: true });
+  const original = page.viewportSize();
+  for (const [device, viewport] of Object.entries({ desktop: { width: 1440, height: 1000 }, hp: { width: 390, height: 844 } })) {
+    await page.setViewportSize(viewport);
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: join(output, name + "-" + device + ".png"), fullPage: true, animations: "disabled" });
+  }
+  if (original) await page.setViewportSize(original);
+}
+
+async function openAccount(context, email) {
+  const page = await context.newPage();
+  await page.goto(origin + "/login");
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByLabel("Kata sandi", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Masuk", exact: true }).click();
+  await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+  return page;
+}
+
+async function account(context) {
+  const response = await context.request.get(origin + "/api/auth/session");
+  assert.equal(response.status(), 200);
+  return (await response.json())?.user ?? null;
+}
+
+function checkReceiptAttribution(baseline) {
+  const rows = JSON.parse(sql(`SELECT json_agg(r ORDER BY r.source) FROM
+    (SELECT id,source,provider_id,service_type_id FROM payment_receipts) r`));
+  assert.deepEqual(rows, baseline.receipts.map(receipt => ({
+    id: receipt.id, source: receipt.source, provider_id: baseline.booking.user_id, service_type_id: baseline.booking.service_type_id,
+  })));
+  return rows;
 }
 
 try {
@@ -154,7 +221,16 @@ try {
   const boot = () => compose(["up", "-d", "--no-build", "--pull", "never", "--wait"]);
   boot();
   const before = deployment();
-  assert.ok(["2.8.0", "2.9.0"].includes(before.version), "Unsupported fixture release " + before.version);
+  const candidateVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+  const versions = {
+    "2.8.0": { next: "2.9.0", migrations: ["20261202100000_booking_reminders", "20261202100000_payment_refunds"] },
+    "2.9.0": { next: "2.10.0", migrations: ["20261202120100_cashier_method", "20261203090000_receptionist_role"] },
+    "2.10.0": { next: candidateVersion, migrations: ["20261203110000_staff_deactivation",
+      "20261203141000_booking_transfers", "20261203150000_receipt_attribution"] },
+  };
+  const upgrade = versions[before.version];
+  assert.ok(upgrade, "Unsupported fixture release " + before.version);
+  const checkDeactivation = before.version === "2.10.0";
   assert.equal(before.imageId, fromId);
   assert.ok(before.volume.startsWith(project));
   // Insert only an unpaid synthetic appointment. Both receipts must come from NexCal.
@@ -165,8 +241,10 @@ try {
     (async () => {
       const org = await db.organization.create({data:{name:"Simulasi Upgrade",slug:"upgrade",
         midtransServerKey:"SB-Mid-server-upgrade-fixture",midtransSignatureSecretKey:"upgrade-signature-fixture"}});
-      const user = await db.user.create({data:{name:"Kasir Simulasi",email:${JSON.stringify(login)}, role:"OWNER",
-        hashedPassword:await require("bcryptjs").hash(process.env.FIXTURE_PASSWORD,4),organizationId:org.id}});
+      const hashedPassword = await require("bcryptjs").hash(process.env.FIXTURE_PASSWORD,4);
+      await db.user.create({data:{name:"Kasir Simulasi",email:${JSON.stringify(login)},role:"OWNER",hashedPassword,organizationId:org.id}});
+      const user = await db.user.create({data:{name:${JSON.stringify(practitionerName)},email:${JSON.stringify(practitionerLogin)},
+        role:"STAFF",hashedPassword,organizationId:org.id}});
       const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30}});
       const start = new Date(); start.setDate(start.getDate()+3); start.setHours(9,0,0,0);
       await db.booking.create({data:{id:${JSON.stringify(bookingId)},userId:user.id,serviceTypeId:svc.id,
@@ -180,27 +258,45 @@ try {
   browser = await chromium.launch(process.env.NEXCAL_BROWSER_EXECUTABLE
     ? { executablePath: process.env.NEXCAL_BROWSER_EXECUTABLE } : { channel: "chrome" });
   const context = await browser.newContext();
-  const page = await context.newPage();
-  await page.goto(origin + "/login");
-  await page.getByLabel("Email", { exact: true }).fill(login);
-  await page.getByLabel("Kata sandi", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Masuk", exact: true }).click();
-  await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+  const page = await openAccount(context, login);
+  let practitionerContext, originalOwner, originalPractitioner;
+  if (checkDeactivation) {
+    practitionerContext = await browser.newContext();
+    const practitionerPage = await openAccount(practitionerContext, practitionerLogin);
+    await practitionerPage.close();
+    originalOwner = await account(context);
+    originalPractitioner = await account(practitionerContext);
+    assert.deepEqual([originalOwner.email, originalOwner.role, originalPractitioner.email, originalPractitioner.role],
+      [login, "OWNER", practitionerLogin, "STAFF"]);
+  }
   await page.goto(origin + "/admin/bookings");
   await page.getByRole("button", { name: "Aksi reservasi " + patient }).click();
   const settled = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/admin/bookings");
   await page.getByRole("button", { name: /Catat pelunasan kasir/ }).click();
+  if (checkDeactivation) {
+    const settlement = page.getByRole("dialog", { name: "Pelunasan kasir" });
+    await settlement.getByRole("radio", { name: "Transfer bank" }).check();
+    await settlement.getByRole("button", { name: "Simpan pelunasan" }).click();
+  }
   assert.equal((await settled).status(), 200);
   const baseline = snapshot();
+  assert.deepEqual(baseline.receipts.map(receipt => receipt.cashier_method), [checkDeactivation ? "BANK_TRANSFER" : null, null]);
+  if (checkDeactivation) assert.equal(baseline.booking.user_id, originalPractitioner.id);
   const grossExport = await reports(page, baseline);
   // Keep the authenticated session, while releasing the old build's pending client navigations.
   await page.close();
-  console.log(JSON.stringify({ phase: "before", ...before, ...baseline }));
+  let dashboardBefore;
+  if (checkDeactivation) {
+    const cashierReport = await context.newPage();
+    await checkCashierReport(cashierReport, baseline);
+    dashboardBefore = await checkDashboard(cashierReport, baseline);
+    await cashierReport.close();
+  }
+  console.log(JSON.stringify({ phase: "before", ...before, ...baseline, dashboard: dashboardBefore }));
   env.NEXCAL_IMAGE = toImage;
   boot();
   const after = deployment();
-  const candidateVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
-  assert.equal(after.version, before.version === "2.8.0" ? "2.9.0" : candidateVersion);
+  assert.equal(after.version, upgrade.next);
   assert.notEqual(after.version, before.version);
   assert.equal(after.imageId, toId);
   assert.equal(after.volume, before.volume);
@@ -211,18 +307,36 @@ try {
   `));
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
-  const expected = before.version === "2.8.0"
-    ? ["20261202100000_booking_reminders", "20261202100000_payment_refunds"]
-    : ["20261202120100_cashier_method", "20261203090000_receptionist_role"];
-  for (const migration of expected) assert.ok(added.includes(migration), "Missing new migration: " + migration);
+  for (const migration of upgrade.migrations) assert.ok(added.includes(migration), "Missing new migration: " + migration);
   const defaults = () => assert.equal(sql("SELECT (SELECT count(*) FROM booking_reminders),(SELECT count(*) FROM payment_refunds),(SELECT count(*) FROM bookings WHERE whatsapp_reminder_opt_in)"), "0|0|0");
   defaults();
   assert.deepEqual(snapshot(), baseline);
   await waitForPublicWebhook();
   const reportPage = await context.newPage();
   assert.deepEqual(await reports(reportPage, baseline), grossExport);
-  if (before.version === "2.9.0") await checkCashierMigration(reportPage, baseline);
-  console.log(JSON.stringify({ phase: "upgraded", ...after, ...snapshot() }));
+  if (before.version !== "2.8.0") await checkCashierReport(reportPage, baseline);
+  const dashboardAfter = checkDeactivation ? await checkDashboard(reportPage, baseline) : undefined;
+  console.log(JSON.stringify({ phase: "upgraded", ...after, ...snapshot(), dashboard: dashboardAfter }));
+  if (checkDeactivation) {
+    checkReceiptAttribution(baseline);
+    assert.equal(sql("SELECT count(*) FROM users WHERE deactivated_at IS NULL"), "2");
+    assert.deepEqual(await account(context), originalOwner);
+    assert.deepEqual(await account(practitionerContext), originalPractitioner);
+    await reportPage.goto(origin + "/admin/staff");
+    await reportPage.getByRole("button", { name: "Aksi staf " + practitionerName, exact: true }).click();
+    await reportPage.getByRole("button", { name: "Nonaktifkan staf", exact: true }).click();
+    const confirmation = reportPage.getByRole("dialog", { name: "Nonaktifkan staf?" });
+    await confirmation.getByRole("button", { name: "Nonaktifkan", exact: true }).click();
+    await confirmation.waitFor({ state: "hidden" });
+    await reportPage.getByRole("listitem").filter({ has: reportPage.getByRole("heading", { name: practitionerName }) })
+      .getByText("Nonaktif", { exact: true }).waitFor();
+    assert.equal(await account(practitionerContext), null);
+    assert.deepEqual(await account(context), originalOwner);
+    assert.deepEqual(snapshot(), baseline);
+    assert.deepEqual(await reports(reportPage, baseline), grossExport);
+    console.log(JSON.stringify({ phase: "practitioner-deactivated", existingAccountsActiveAfterUpgrade: true,
+      receiptAttribution: checkReceiptAttribution(baseline), ...snapshot() }));
+  }
   await Promise.all([callback(), callback()]);
   compose(["restart", "app"]);
   compose(["up", "-d", "--no-build", "--pull", "never", "--wait"]);
@@ -231,7 +345,16 @@ try {
   defaults();
   assert.deepEqual(snapshot(), baseline);
   assert.deepEqual(await reports(reportPage, baseline), grossExport);
-  const migrated = before.version === "2.9.0" ? await checkCashierMigration(reportPage, baseline) : {};
+  const migrated = before.version !== "2.8.0" ? await checkCashierReport(reportPage, baseline) : {};
+  if (checkDeactivation) {
+    await captureEvidence(reportPage, "laporan");
+    migrated.dashboard = await checkDashboard(reportPage, baseline);
+    await captureEvidence(reportPage, "dashboard");
+    checkReceiptAttribution(baseline);
+    assert.deepEqual(await account(context), originalOwner);
+    assert.equal(await account(practitionerContext), null);
+    assert.equal(sql("SELECT count(*) FROM users WHERE role = 'STAFF' AND deactivated_at IS NOT NULL"), "1");
+  }
   console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(), reports: grossExport, addedMigrations: added, ...migrated }));
 } finally {
   try { await browser?.close(); }
