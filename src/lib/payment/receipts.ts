@@ -5,12 +5,14 @@ import { expiredBeforeCollection, paymentExpiredReason } from "./deposit-hold";
 
 export class PaymentActionError extends Error {}
 
+type OwnerCheck = { ownerId: string; organizationId: string | null };
+
 // Read the receipts after taking the lock so cashier and webhook see each other's committed work.
-async function lockBooking(tx: Prisma.TransactionClient, id: string, actorId: string | null) {
+async function lockBooking(tx: Prisma.TransactionClient, id: string, actorId: string | null, ownerOrganizationId?: string | null) {
   // Verified gateway notifications remain valid after a practitioner leaves.
   const locked = actorId === null
     ? (await tx.$queryRaw<{ id: string }[]>`SELECT id FROM bookings WHERE id = ${id} FOR UPDATE`).length === 1
-    : await lockBookingForStaff(tx, id, actorId);
+    : await lockBookingForStaff(tx, id, actorId, ownerOrganizationId);
   if (!locked) throw new PaymentActionError("Reservasi tidak ditemukan.");
   return tx.booking.findUniqueOrThrow({
     where: { id },
@@ -41,9 +43,9 @@ function balanceStatus(received: number, price: number) {
   return received > 0 ? "PARTIAL" : "UNPAID";
 }
 
-export function recordMidtransPayment(bookingId: string, amount: number, providerTime: Date | null) {
+export function recordMidtransPayment(bookingId: string, amount: number, providerTime: Date | null, owner?: OwnerCheck) {
   return prisma.$transaction(async tx => {
-    const booking = await lockBooking(tx, bookingId, null);
+    const booking = await lockBooking(tx, bookingId, owner?.ownerId ?? null, owner?.organizationId);
     if (booking.paymentGateway !== "MIDTRANS" || !Number.isSafeInteger(amount) || amount <= 0 ||
         amount !== (booking.dpAmount || booking.totalPrice) || (providerTime !== null && !Number.isFinite(+providerTime))) {
       throw new Error("Pembayaran tidak sesuai dengan tagihan Midtrans.");
@@ -83,10 +85,10 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
   });
 }
 
-export function applyMidtransStatus(bookingId: string, event: "PENDING" | "FAILED" | "EXPIRED" | "REVIEW" | "DENIED_OR_CANCELLED") {
+export function applyMidtransStatus(bookingId: string, event: "PENDING" | "FAILED" | "EXPIRED" | "REVIEW" | "DENIED_OR_CANCELLED", owner?: OwnerCheck) {
   if (event === "PENDING") return Promise.resolve();
   return prisma.$transaction(async tx => {
-    const booking = await lockBooking(tx, bookingId, null);
+    const booking = await lockBooking(tx, bookingId, owner?.ownerId ?? null, owner?.organizationId);
     if (booking.paymentGateway !== "MIDTRANS" || booking.paymentStatus === "REFUNDED") return;
     const hasOnlineReceipt = booking.receipts.some(r => r.source === "MIDTRANS");
     if (event === "EXPIRED" && booking.status === "PENDING" && !booking.receipts.length &&

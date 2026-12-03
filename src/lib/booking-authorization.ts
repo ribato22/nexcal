@@ -9,9 +9,12 @@ export function authorizedBookingUsers(actorId: string) {
       AND (actor.id = practitioner.id OR (actor.role = 'OWNER' AND actor.organization_id = practitioner.organization_id))`;
 }
 
-export async function lockBookingForStaff(tx: Prisma.TransactionClient, bookingId: string, actorId: string) {
+export async function lockBookingForStaff(tx: Prisma.TransactionClient, bookingId: string, actorId: string, ownerOrganizationId?: string | null) {
+  // A manual gateway lookup is bound to the owner and merchant who requested it.
+  const ownerCheck = ownerOrganizationId === undefined ? Prisma.empty : Prisma.sql`
+    AND actor.role = 'OWNER' AND actor.organization_id IS NOT DISTINCT FROM ${ownerOrganizationId}::text`;
   const rows = await tx.$queryRaw<{ id: string }[]>`
     SELECT b.id FROM bookings b ${authorizedBookingUsers(actorId)}
-    WHERE b.id = ${bookingId} FOR SHARE OF actor, practitioner FOR UPDATE OF b`;
+    WHERE b.id = ${bookingId} ${ownerCheck} FOR SHARE OF actor, practitioner FOR UPDATE OF b`;
   return rows.length === 1;
 }
