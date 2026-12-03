@@ -121,6 +121,7 @@ export interface BookingInfo {
   patientName: string;
   patientPhone: string;
   serviceName: string;
+  providerName?: string;
   date: Date;
   startTime: string;
   duration: number;
@@ -167,6 +168,7 @@ function buildBookingConfirmedMessage(info: BookingInfo): string {
     ``,
     `📋 *Detail Booking:*`,
     `• Layanan: ${info.serviceName}`,
+    ...(info.providerName ? [`• Praktisi: ${info.providerName}`] : []),
     `• Tanggal: ${formatDate(info.date)}`,
     `• Jam: ${info.startTime} (${info.duration} menit)`,
     ``,
@@ -201,6 +203,7 @@ function buildRescheduledMessage(info: BookingInfo): string {
   return [
     "*Jadwal reservasi berubah*", "", `Halo *${info.patientName}*,`,
     `Jadwal baru untuk ${info.serviceName} ialah ${formatDate(info.date)}, pukul ${info.startTime} (${info.duration} menit).`,
+    ...(info.providerName ? [`Praktisi: ${info.providerName}.`] : []),
     ...(info.status === "CONFIRMED" ? ["Reservasi Anda sudah dikonfirmasi."]
       : info.status === "PENDING" ? ["Reservasi Anda menunggu konfirmasi."] : []),
     ...(info.manageUrl ? ["", `Kelola reservasi: ${info.manageUrl}`] : []),

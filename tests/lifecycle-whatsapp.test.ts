@@ -18,7 +18,7 @@ test("lifecycle messages use the latest schedule and distinguish an unknown deli
   process.env.MULTIWA_SESSION_ID = "appointment desk";
   const { sendLifecycleWhatsApp, WhatsAppDeliveryUncertainError } = await import("../src/lib/whatsapp");
   const info = {
-    patientName: "Fixture", patientPhone: "081234567890", serviceName: "Consultation",
+    patientName: "Fixture", patientPhone: "081234567890", serviceName: "Consultation", providerName: "Intan",
     date: new Date(2035, 0, 9, 0, 15), startTime: "00:15", duration: 30, isVirtual: true,
     manageUrl: "https://appointments.example.invalid/booking/manage/fixture",
   };
@@ -34,10 +34,12 @@ test("lifecycle messages use the latest schedule and distinguish an unknown deli
   });
   await sendLifecycleWhatsApp("confirmed", info);
   assert.match(sent[0], /Google Meet/);
+  assert.match(sent[0], /Praktisi: Intan/);
   assert.match(sent[0], /\/booking\/manage\/fixture/);
   assert.doesNotMatch(sent[0], /datang/i);
   await sendLifecycleWhatsApp("rescheduled", info);
   assert.match(sent[1], /00:15/);
+  assert.match(sent[1], /Praktisi: Intan/);
   assert.doesNotMatch(sent[1], /dikonfirmasi/i);
   await sendLifecycleWhatsApp("cancelled", info, "Permintaan pasien");
   assert.match(sent[2], /Permintaan pasien/);

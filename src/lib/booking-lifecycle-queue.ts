@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { reconcileBookingCalendar } from "./gcal";
 import { sendLifecycleWhatsApp, WhatsAppDeliveryUncertainError } from "./whatsapp";
-import { totalReceived } from "./payment/receipts";
+import { paymentAllowsMeeting } from "./payment/receipts";
 import { lockBookingForStaff } from "./booking-authorization";
 
 type Channel = "calendar" | "whatsapp";
@@ -93,17 +93,14 @@ const details = {
     receipts: { select: { amount: true } }, confirmationRequested: true,
     startTime: true, endTime: true, patientName: true, patientPhone: true, managementToken: true,
     meetingUrl: true, googleEventGrantId: true, googleEventId: true, cancelReason: true,
-    userId: true, user: { select: { organizationId: true, clinicName: true, googleCalendarGrantId: true } },
+    userId: true, user: { select: { name: true, organizationId: true, clinicName: true, googleCalendarGrantId: true } },
     serviceType: { select: { name: true } },
   },
 } satisfies Prisma.BookingDefaultArgs;
 type Booking = Prisma.BookingGetPayload<typeof details>;
 
 function mayConfirm(booking: Booking) {
-  if (booking.status !== "PENDING" || !booking.confirmationRequested ||
-      booking.paymentStatus === "REVIEW" || booking.paymentStatus === "REFUNDED") return false;
-  return booking.totalPrice === 0 || booking.paymentStatus === "PAID" ||
-    (booking.paymentStatus === "PARTIAL" && booking.dpAmount > 0 && totalReceived(booking.receipts) >= booking.dpAmount);
+  return booking.status === "PENDING" && booking.confirmationRequested && paymentAllowsMeeting(booking);
 }
 
 async function deliverCalendar(job: Job, booking: Booking, send: typeof reconcileBookingCalendar) {
@@ -176,6 +173,7 @@ async function deliverWhatsApp(job: Job, booking: Booking, send: typeof sendLife
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
   const info = {
     patientName: booking.patientName, patientPhone: booking.patientPhone, serviceName: booking.serviceType.name,
+    providerName: booking.user.name,
     date: booking.startTime, startTime: format(booking.startTime, "HH:mm"), status: booking.status,
     duration: Math.round((+booking.endTime - +booking.startTime) / 60_000),
     clinicName: booking.user.clinicName ?? undefined, organizationId: booking.user.organizationId,

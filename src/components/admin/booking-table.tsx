@@ -10,6 +10,7 @@ import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
 import { id as idLocale } from "date-fns/locale";
 import { ReceptionReschedule } from "./reception-reschedule";
 import { OperationsDialog } from "./operations-dialog";
+import { BookingTransferDialog } from "./booking-transfer-dialog";
 import type { CashierMethod } from "@prisma/client";
 
 // ============================================================
@@ -79,7 +80,9 @@ function WhatsAppReminder({ booking, timeZone }: { booking: BookingWithService; 
   return <strong>{booking.status === "PENDING" ? "Menunggu konfirmasi" : "Tidak terjadwal"}</strong>;
 }
 
-function BookingDetail({ booking, timeZone, onClose, onRescheduled }: { booking: BookingWithService; timeZone: string; onClose: () => void; onRescheduled?: () => void }) {
+function BookingDetail({ booking, timeZone, onClose, onRescheduled, onTransfer }: {
+  booking: BookingWithService; timeZone: string; onClose: () => void; onRescheduled?: () => void; onTransfer?: () => void;
+}) {
   const visitDay = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone });
   const reminder = booking.whatsappReminder;
   return <OperationsDialog label="Detail reservasi" onClose={onClose}>
@@ -94,10 +97,20 @@ function BookingDetail({ booking, timeZone, onClose, onRescheduled }: { booking:
         <h3>Jadwal kunjungan</h3><strong>{visitDay.format(booking.startTime)}</strong>
         <p>{formatBookingTime(booking.startTime, timeZone)} – {formatBookingTime(booking.endTime, timeZone)} {timeZone}</p>
         <StatusBadge status={booking.status} />
+        {onTransfer && <div><button type="button" className="ops-detail-trigger" onClick={onTransfer}>Alihkan kunjungan</button></div>}
       </section>
       {onRescheduled && booking.canRescheduleAtDesk &&
         <section><h3>Jadwalkan ulang</h3><ReceptionReschedule key={booking.startTime.toISOString()} id={booking.id} startTime={booking.startTime} timeZone={timeZone} onSaved={onRescheduled} /></section>}
       <section><h3>Pembayaran</h3><PaymentDetails booking={booking} /></section>
+      {booking.transfers.length > 0 && <section><h3>Riwayat pengalihan</h3>
+        <ul className="ops-transfer-history">{booking.transfers.map((transfer, index) => <li key={index}>
+          <strong>{transfer.fromProviderName} → {transfer.toProviderName}</strong>
+          <p>Jadwal asal · {reminderTimestamp(transfer.oldStart, timeZone)}</p>
+          <p>Jadwal pengganti · {reminderTimestamp(transfer.newStart, timeZone)}</p>
+          <p>{transfer.recordedByName} · {reminderTimestamp(transfer.recordedAt, timeZone)}</p>
+          {transfer.patientAgreed && <p>Persetujuan pasien tercatat.</p>}
+          {transfer.previousCalendarNeedsReview && <p>Periksa acara pada kalender praktisi sebelumnya.</p>}
+        </li>)}</ul></section>}
       <section><h3>Pengingat WhatsApp</h3><WhatsAppReminder booking={booking} timeZone={timeZone} />
         {reminder?.lastSentAt && reminder.lastSentFor && +reminder.lastSentFor !== +booking.startTime &&
           <p className="ops-reminder-history">Pengingat sudah terkirim untuk jadwal sebelumnya ({reminderTimestamp(reminder.lastSentFor, timeZone)}).</p>}
@@ -478,7 +491,13 @@ export function BookingTable({ bookings, reception, showProvider, timeZone }: { 
   const router = useRouter();
   const [notice, setNotice] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [transferId, setTransferId] = useState<string | null>(null);
   const selected = bookings.find(b => b.id === selectedId);
+  const transfer = showProvider && bookings.find(b => b.id === transferId && b.canTransferAtDesk);
+  function transferButton(booking: BookingWithService) {
+    return showProvider && booking.canTransferAtDesk && <button type="button" className="ops-detail-trigger"
+      aria-label={`Alihkan kunjungan ${booking.patientName}`} aria-haspopup="dialog" onClick={() => setTransferId(booking.id)}>Alihkan kunjungan</button>;
+  }
   const waiting = bookings.some(b => b.lifecycleJobs.some(j => j.state === "pending"))
     || selected?.whatsappReminder?.status === "SENDING" || selected?.whatsappReminder?.status === "SCHEDULED";
   useEffect(() => {
@@ -489,6 +508,7 @@ export function BookingTable({ bookings, reception, showProvider, timeZone }: { 
   if (bookings.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 py-16 dark:border-slate-700">
+        {notice && <p role="status" className="ops-notice">{notice}</p>}
         <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-50 dark:bg-slate-800">
           <svg className="h-7 w-7 text-slate-400" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" d="M20.25 7.5l-.625 10.632a2.25 2.25 0 01-2.247 2.118H6.622a2.25 2.25 0 01-2.247-2.118L3.75 7.5m6 4.125l2.25 2.25m0 0l2.25 2.25M12 13.875l2.25-2.25M12 13.875l-2.25 2.25M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z" />
@@ -526,7 +546,7 @@ export function BookingTable({ bookings, reception, showProvider, timeZone }: { 
               </td>
               <td>{reception ? <StatusBadge status={b.status} /> : <BookingStatus booking={b} />}{b.cancelReason && <p className="text-red-600">{b.cancelReason}</p>}</td>
               <td className="text-xs"><PaymentDetails booking={b} /></td>
-              <td>{reception
+              <td>{transferButton(b)}{reception
                   ? b.canRescheduleAtDesk && <button type="button" className="ops-detail-trigger" aria-label={`Jadwalkan ulang ${b.patientName}`} onClick={() => setSelectedId(b.id)}>Jadwalkan ulang</button>
                   : <ActionMenu booking={b} />}</td>
             </tr>
@@ -552,6 +572,7 @@ export function BookingTable({ bookings, reception, showProvider, timeZone }: { 
                   : <ActionMenu booking={b} />}
               </div>
             </div>
+            {transferButton(b)}
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
               <div className="flex items-center gap-1">
                 <span
@@ -580,7 +601,11 @@ export function BookingTable({ bookings, reception, showProvider, timeZone }: { 
           </div>
         ))}
       </div>
-      {selected && <BookingDetail booking={selected} timeZone={timeZone} onClose={() => setSelectedId(null)} onRescheduled={reception ? () => {
+      {transfer && <BookingTransferDialog key={transfer.id} booking={transfer} timeZone={timeZone} onClose={() => setTransferId(null)} onSaved={providerName => {
+        setNotice(`Kunjungan ${transfer.patientName} dialihkan ke ${providerName}.`); setTransferId(null); router.refresh();
+      }} />}
+      {selected && <BookingDetail booking={selected} timeZone={timeZone} onClose={() => setSelectedId(null)}
+        onTransfer={showProvider && selected.canTransferAtDesk ? () => { setTransferId(selected.id); setSelectedId(null); } : undefined} onRescheduled={reception ? () => {
         setNotice(`Jadwal kunjungan ${selected.patientName} telah diperbarui.`); setSelectedId(null); router.refresh();
       } : undefined} />}
     </div>

@@ -2,6 +2,10 @@ import type { CashierMethod, Prisma } from "@prisma/client";
 import { addDays, addMonths, format, isValid, parseISO, startOfMonth } from "date-fns";
 import type { DataScope } from "@/lib/rbac";
 
+export function receiptScope(scope: DataScope): Prisma.PaymentReceiptWhereInput {
+  return { providerId: scope.userFilter.userId, booking: { user: { organizationId: scope.organizationId } } };
+}
+
 /** Both the ledger and its download use the server's local calendar and receipt dates. */
 export function receiptReportQuery(periodInput: string, bookingId: string, scope: DataScope) {
   const now = new Date();
@@ -13,13 +17,13 @@ export function receiptReportQuery(periodInput: string, bookingId: string, scope
   const until = daily ? addDays(start, 1) : addMonths(start, 1);
   const dates = { gte: start, lt: until, lte: now };
   const where = {
-    booking: scope.userFilter,
+    ...receiptScope(scope),
     ...(bookingId && { bookingId }),
     receivedAt: dates,
   } satisfies Prisma.PaymentReceiptWhereInput;
   const orderBy = [{ receivedAt: "desc" }, { id: "desc" }] satisfies Prisma.PaymentReceiptOrderByWithRelationInput[];
   const refundWhere = {
-    receipt: { booking: scope.userFilter, ...(bookingId && { bookingId }) }, refundedAt: dates,
+    receipt: { ...receiptScope(scope), ...(bookingId && { bookingId }) }, refundedAt: dates,
   } satisfies Prisma.PaymentRefundWhereInput;
   const refundOrderBy = [{ refundedAt: "desc" }, { id: "desc" }] satisfies Prisma.PaymentRefundOrderByWithRelationInput[];
   return { where, orderBy, refundWhere, refundOrderBy, start, daily, period };

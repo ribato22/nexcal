@@ -92,7 +92,7 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
         </dl>
       </section>
       {selected && <section className={styles.panel} aria-labelledby="saldo-reservasi">
-        <div className={styles.sectionHead}><div><h2 id="saldo-reservasi">Saldo reservasi</h2><p>Seluruh tanggal pembayaran dan pengembalian untuk {selected.patientName}.</p></div></div>
+        <div className={styles.sectionHead}><div><h2 id="saldo-reservasi">Saldo reservasi</h2><p>Penerimaan dan pengembalian di laporan Anda untuk {selected.patientName}, dari seluruh tanggal.</p></div></div>
         <dl className={styles.bookingBalance}>
           <div><dt>Bruto</dt><dd>{currency.format(bookingGross)}</dd></div>
           <div><dt>Dikembalikan</dt><dd>{currency.format(bookingRefunds)}</dd></div>
@@ -117,7 +117,7 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
             <thead role="rowgroup"><tr role="row"><th scope="col">Waktu diterima</th><th scope="col">Reservasi</th><th scope="col">Sumber</th><th scope="col">Nominal</th></tr></thead>
             <tbody role="rowgroup">{report.rows.map(r => <tr role="row" key={r.id}>
               <td role="cell">{r.receivedAt && <time dateTime={r.receivedAt.toISOString()}>{date.format(r.receivedAt)} <small>{clock.format(r.receivedAt)}</small></time>}</td>
-              <td role="cell"><strong>{r.booking.patientName}</strong><small>{r.booking.serviceType.name}</small>
+              <td role="cell"><strong>{r.booking.patientName}</strong><small>{r.serviceType.name}</small>
                 <Link href={reportUrl(report.period, r.bookingId)} title={`Lihat penerimaan reservasi ${r.bookingId}`} aria-label={`Lihat penerimaan reservasi ${r.bookingId}`}>#{r.bookingId.slice(-9)} <span aria-hidden="true">↗</span></Link></td>
               <td role="cell"><span className={styles.sourceName}><span className={styles.sourceMark} data-source={r.source} aria-hidden="true" />{receiptSourceLabel(r.source)}</span>
                 {r.source === "MANUAL" && <small>{cashierMethodLabel(r.cashierMethod)}</small>}</td>

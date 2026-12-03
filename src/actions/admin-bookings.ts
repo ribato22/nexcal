@@ -27,6 +27,7 @@ export interface BookingFilters {
 
 export interface BookingWithService {
   canRescheduleAtDesk: boolean;
+  canTransferAtDesk: boolean;
   id: string;
   status: string;
   confirmationRequested: boolean;
@@ -53,10 +54,15 @@ export interface BookingWithService {
     duration: number;
     color: string | null;
   };
-  user?: {
+  user: {
+    id: string;
     name: string;
     deactivatedAt: Date | null;
   };
+  transfers: {
+    recordedAt: Date; recordedByName: string; fromProviderName: string; toProviderName: string;
+    oldStart: Date; newStart: Date; patientAgreed: boolean; previousCalendarNeedsReview: boolean;
+  }[];
 }
 
 // ============================================================
@@ -130,22 +136,27 @@ async function findBookingRows(
       dpAmount: true,
       legacyPaymentReview: true,
       receipts: { select: { amount: true } },
+      transfers: { orderBy: [{ recordedAt: "desc" }, { requestId: "desc" }],
+        select: { recordedAt: true, recordedByName: true, fromProviderName: true, toProviderName: true,
+          oldStart: true, newStart: true, patientAgreed: true, previousCalendarNeedsReview: true } },
       serviceType: {
         select: { name: true, duration: true, color: true },
       },
       // OWNER sees provider name per booking
       user: {
-        select: { name: true, deactivatedAt: true },
+        select: { id: true, name: true, deactivatedAt: true },
       },
     },
     orderBy: [{ startTime: order }, { id: "asc" }],
   });
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
-  return bookings.map(({ receipts, ...booking }) => ({
-    ...booking, canRescheduleAtDesk: !booking.user.deactivatedAt && ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now(),
-    date: toDatabaseDate(booking.startTime), amountReceived: totalReceived(receipts),
-  }));
+  return bookings.map(({ receipts, ...booking }) => {
+    const upcoming = ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now();
+    return { ...booking, canRescheduleAtDesk: upcoming && !booking.user.deactivatedAt,
+      canTransferAtDesk: upcoming && Boolean(booking.user.deactivatedAt),
+      date: toDatabaseDate(booking.startTime), amountReceived: totalReceived(receipts) };
+  });
 }
 
 export async function retryDeliveryAction(id: string, channel: string) {

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { readRecordedRefundAction, recordRefundAction } from "@/actions/refunds";
+import { newRequestId } from "@/lib/client-request-id";
 import styles from "./finance.module.css";
 
 type Receipt = { id: string; label: string; available: number; earliest: string };
@@ -14,16 +15,6 @@ function clinicTime(timezone: string) {
     day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
   const p = Object.fromEntries(parts.map(part => [part.type, part.value]));
   return p.year + "-" + p.month + "-" + p.day + "T" + p.hour + ":" + p.minute;
-}
-
-function newRequestId() {
-  if (crypto.randomUUID) return crypto.randomUUID();
-  // randomUUID is HTTPS-only, but clinics can also run a local HTTP demo.
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
 export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
