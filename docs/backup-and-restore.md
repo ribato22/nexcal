@@ -12,7 +12,7 @@ Untuk instalasi standar yang memakai `docker-compose.prod.yml` dan `.env` di dir
 sh scripts/backup.sh "$HOME/nexcal-backups"
 ```
 
-Jika instalasi masih memakai checkout tag `v2.9.0`, [unduh skrip backup dari main](https://github.com/ribato22/nexcal/raw/refs/heads/main/scripts/backup.sh) dan simpan sebagai `scripts/backup.sh` di checkout tersebut. Skrip dapat dipakai dengan image v2.9.0.
+Jika instalasi masih memakai checkout tag `v2.9.0`, [unduh skrip backup dari tag v2.10.0](https://github.com/ribato22/nexcal/raw/refs/tags/v2.10.0/scripts/backup.sh) dan simpan di luar checkout. Jalankan skrip dari direktori instalasi dengan path lengkap ke salinan tersebut. Skrip dapat dipakai dengan image v2.9.0.
 
 Untuk instalasi dengan nama proyek, file lingkungan, atau file Compose khusus, teruskan opsi yang sama seperti saat menjalankan klinik. Contoh ini mencadangkan proyek demo bernama `nexcal-demo`.
 

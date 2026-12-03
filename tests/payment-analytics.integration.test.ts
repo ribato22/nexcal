@@ -284,7 +284,7 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     const awaitingReview = await makeBooking(owner.id, owner.serviceTypes[0].id, oldDate, "COMPLETED", "REVIEW");
     await prisma.booking.update({ where: { id: awaitingReview.id }, data: { legacyPaymentReview: true, patientName: "Owner review" } });
     await makeBooking(other.id, other.serviceTypes[0].id, oldDate, "CANCELLED", "REVIEW");
-    const ids = (rows: { id: string }[]) => rows.map(row => row.id).sort();
+    const ids = ({ rows }: { rows: { id: string }[] }) => rows.map(row => row.id).sort();
     try {
       signedIn = { id: staff.id, role: "STAFF", organizationId: org.id };
       assert.deepEqual(ids(await getBookings({ reviewOnly: true })), [cancelled.id]);

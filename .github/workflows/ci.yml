@@ -97,26 +97,27 @@ jobs:
             --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}" .
       - name: Exercise the tagged image with Compose
         run: sh tests/docker-smoke.sh
-      - name: Set up Node for the 2.8.0 upgrade rehearsal
-        if: github.ref_name == 'v2.9.0'
+      - name: Set up Node for the upgrade rehearsal
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-      - name: Verify the 2.8.0 clinic against the release image
-        if: github.ref_name == 'v2.9.0'
+      - name: Upgrade a clinic from the verified previous release
+        env:
+          PREVIOUS_VERSION: '2.9.0'
+          PREVIOUS_ARCHIVE_SHA256: 6e4bf8bcc7ee852d1cf769d335ef9e8c3f15a86a3bc2fca98d7ddd74d8bcd1f3
         run: |
           npm ci --ignore-scripts
-          previous="$RUNNER_TEMP/nexcal-upgrade-from-2.8.0"
+          previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"
           mkdir -p "$previous"
           (
             cd "$previous"
-            release="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v2.8.0"
-            curl --fail --location --retry 3 --remote-name "$release/nexcal-2.8.0-linux-amd64.tar.gz"
-            curl --fail --location --retry 3 --remote-name "$release/SHA256SUMS"
-            sha256sum --check SHA256SUMS
-            docker load --input nexcal-2.8.0-linux-amd64.tar.gz
+            archive="nexcal-$PREVIOUS_VERSION-linux-amd64.tar.gz"
+            release="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$PREVIOUS_VERSION"
+            curl --fail --location --retry 3 --remote-name "$release/$archive"
+            printf '%s  %s\n' "$PREVIOUS_ARCHIVE_SHA256" "$archive" | sha256sum --check --strict -
+            docker load --input "$archive"
           )
-          node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.8.0 "$NEXCAL_SMOKE_IMAGE"
+          node tests/release-upgrade.mjs "ghcr.io/${GITHUB_REPOSITORY,,}:$PREVIOUS_VERSION" "$NEXCAL_SMOKE_IMAGE"
       - name: Publish the verified image
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,12 +1,13 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import type { CashierMethod, Prisma } from "@prisma/client";
+import { BookingStatus, type CashierMethod, type Prisma } from "@prisma/client";
 import { retryBookingLifecycle } from "@/lib/booking-lifecycle-queue";
 import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
+import { pageWindow } from "@/lib/pagination";
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
-import { startOfWeek, endOfWeek } from "date-fns";
+import { addDays, startOfWeek, endOfWeek } from "date-fns";
 import { getDashboardScope, getDataScope, getReceptionBookingFilter } from "@/lib/rbac";
 import { PaymentActionError, recordCashBalance, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
@@ -18,6 +19,8 @@ export interface BookingFilters {
   status?: string;
   search?: string;
   reviewOnly?: boolean;
+  day?: "all" | "today" | "tomorrow";
+  page?: number;
 }
 
 export interface BookingWithService {
@@ -57,21 +60,19 @@ export interface BookingWithService {
 // getBookings — Ambil daftar reservasi dengan filter (RBAC)
 // ============================================================
 
-export async function getBookings(
-  filters?: BookingFilters
-): Promise<BookingWithService[]> {
+export async function getBookings(filters?: BookingFilters) {
   const scope = await getDataScope();
   const bookingFilter = scope?.userFilter ?? await getReceptionBookingFilter();
   if (!bookingFilter) throw new Error("Unauthorized");
 
-  const where: Record<string, unknown> = {
-    ...bookingFilter,
-  };
+  const where: Prisma.BookingWhereInput = { ...bookingFilter };
   if (filters?.reviewOnly === true) where.paymentStatus = "REVIEW";
-
-  // Filter status
-  if (filters?.status && filters.status !== "ALL") {
-    where.status = filters.status;
+  const status = z.enum(BookingStatus).safeParse(filters?.status);
+  if (status.success) where.status = status.data;
+  const singleDay = filters?.day === "today" || filters?.day === "tomorrow";
+  if (singleDay) {
+    const now = new Date();
+    where.startTime = bookingDayRange(filters.day === "tomorrow" ? addDays(now, 1) : now);
   }
 
   // Filter pencarian (nama / nomor WA)
@@ -83,12 +84,23 @@ export async function getBookings(
     ];
   }
 
-  return findBookingRows(where, "desc");
+  return prisma.$transaction(async tx => {
+    const total = await tx.booking.count({ where });
+    const { page, pageCount, skip, take } = pageWindow(total, filters?.page ?? 1);
+    const rows = await findBookingRows(where, singleDay ? "asc" : "desc", tx, { skip, take });
+    return { rows, total, page, pageCount };
+  }, { isolationLevel: "RepeatableRead" });
 }
 
-async function findBookingRows(where: Prisma.BookingWhereInput, order: "asc" | "desc"): Promise<BookingWithService[]> {
-  const bookings = await prisma.booking.findMany({
+async function findBookingRows(
+  where: Prisma.BookingWhereInput,
+  order: "asc" | "desc",
+  db: Pick<Prisma.TransactionClient, "booking"> = prisma,
+  pagination?: { skip: number; take: number },
+): Promise<BookingWithService[]> {
+  const bookings = await db.booking.findMany({
     where,
+    ...pagination,
     select: {
       id: true,
       status: true,
@@ -116,7 +128,7 @@ async function findBookingRows(where: Prisma.BookingWhereInput, order: "asc" | "
         select: { name: true },
       },
     },
-    orderBy: { startTime: order },
+    orderBy: [{ startTime: order }, { id: "asc" }],
   });
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.

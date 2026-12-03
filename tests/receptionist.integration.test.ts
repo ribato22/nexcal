@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import Module, { createRequire } from "node:module";
 import test from "node:test";
-import { addWeeks, format, nextMonday, parse } from "date-fns";
+import { addDays, addMinutes, addWeeks, format, nextMonday, parse, startOfDay } from "date-fns";
+import type { Prisma } from "@prisma/client";
 import nextCache from "next/cache";
 
 test("a clinic receptionist searches and moves visits across practitioners with booking-only access", async t => {
@@ -67,11 +68,69 @@ test("a clinic receptionist searches and moves visits across practitioners with 
   actor = desk;
 
   await t.test("two practitioners are searchable and another clinic is excluded", async () => {
-    const rows = await getBookings({ search: fixture });
+    const { rows } = await getBookings({ search: fixture });
     assert.deepEqual(rows.map(row => row.id).sort(), [a.id, b.id].sort());
     assert.ok(rows.every(row => !("managementToken" in row)));
     assert.equal((await getReceptionTimes(foreign.id, foreign.startTime.toISOString(), day)).times.length, 0);
     assert.equal((await rescheduleBookingAtDesk(foreign.id, foreign.startTime.toISOString(), day, "11:00")).success, false);
+  });
+
+  await t.test("1,000 visits paginate in clinic time with stable ties and scoped search, status and payment filters", async t => {
+    const previousZone = process.env.TZ;
+    process.env.TZ = "Asia/Jakarta";
+    t.after(() => {
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+      actor = desk;
+    });
+    const now = new Date(2032, 11, 31, 12);
+    t.mock.timers.enable({ apis: ["Date"], now: now.getTime() });
+    const today = startOfDay(now);
+    const tomorrow = addDays(today, 1);
+    const batch = randomUUID();
+    const records = Array.from({ length: 1000 }, (_, i) => {
+      const provider = providers[i % 2];
+      const startTime = addMinutes(i < 500 ? today : tomorrow, Math.floor((i % 500) / 2));
+      const suffix = String(i).padStart(4, "0");
+      return {
+        id: batch + suffix, userId: provider.id, serviceTypeId: provider.serviceTypes[0].id,
+        patientName: batch + " " + suffix, patientPhone: "0800" + suffix,
+        startTime, endTime: addMinutes(startTime, 1), date: today,
+        status: i % 10 === 0 ? "CANCELLED" : "COMPLETED",
+        paymentStatus: i % 20 === 0 ? "REVIEW" : "UNPAID",
+      } satisfies Prisma.BookingCreateManyInput;
+    });
+    await prisma.booking.createMany({ data: records });
+    await prisma.booking.create({ data: { ...records[0], id: batch + "foreign",
+      userId: foreign.userId, serviceTypeId: foreign.serviceTypeId } });
+    const byTimeDescending = [...records].sort((a, b) =>
+      +b.startTime - +a.startTime || a.id.localeCompare(b.id));
+    const allIds: string[] = [];
+    for (let page = 1; page <= 40; page++) {
+      const result = await getBookings({ search: batch, page });
+      assert.deepEqual([result.total, result.pageCount, result.page, result.rows.length], [1000, 40, page, 25]);
+      allIds.push(...result.rows.map(row => row.id));
+    }
+    assert.deepEqual(allIds, byTimeDescending.map(row => row.id));
+    for (const [dateFilter, offset] of [["today", 0], ["tomorrow", 500]] as const) {
+      const result = await getBookings({ day: dateFilter, search: batch, page: 0 });
+      assert.deepEqual([result.total, result.page, result.pageCount], [500, 1, 20]);
+      assert.deepEqual(result.rows.map(row => row.id), records.slice(offset, offset + 25).map(row => row.id));
+    }
+    const reviewed = await getBookings({ day: "tomorrow", search: batch, status: "CANCELLED", reviewOnly: true });
+    assert.deepEqual(reviewed.rows.map(row => row.id),
+      records.slice(500).filter(r => r.paymentStatus === "REVIEW").map(r => r.id));
+    const last = await getBookings({ search: records[0].patientPhone, page: 40 });
+    assert.deepEqual([last.page, last.total, last.rows[0].id], [1, 1, records[0].id]);
+    const empty = await getBookings({ search: records[0].patientName, day: "tomorrow" });
+    assert.deepEqual(empty, { rows: [], total: 0, page: 1, pageCount: 1 });
+    actor = providers[0];
+    const personal = await getBookings({ search: batch, page: 1001 });
+    assert.deepEqual([personal.total, personal.pageCount, personal.page], [500, 20, 20]);
+    assert.deepEqual(personal.rows.map(row => row.id),
+      byTimeDescending.filter(row => row.userId === providers[0].id).slice(-25).map(row => row.id));
+    actor = owner;
+    assert.equal((await getBookings({ search: batch })).total, 1000);
   });
 
   await t.test("slot conflicts, retries and the patient's change allowance are preserved", async () => {
@@ -150,7 +209,7 @@ test("a clinic receptionist searches and moves visits across practitioners with 
   });
 
   actor = providers[0];
-  assert.deepEqual((await getBookings({ search: fixture })).map(row => row.id), [a.id]);
+  assert.deepEqual((await getBookings({ search: fixture })).rows.map(row => row.id), [a.id]);
   assert.equal((await getReceptionTimes(b.id, b.startTime.toISOString(), day)).times.length, 0);
   actor = desk;
   await prisma.user.update({ where: { id: desk.id }, data: { organizationId: null } });

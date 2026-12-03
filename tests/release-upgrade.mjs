@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,11 +92,15 @@ async function waitForPublicWebhook() {
   throw Error("The host could not reach the restarted webhook");
 }
 
+function receiptDay(receipt) {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Jakarta", day: "2-digit", month: "2-digit", year: "numeric",
+  }).format(new Date(receipt.received_at + "Z"));
+}
+
 async function reports(page, ledger) {
   // Payments may cross midnight in Jakarta. Verify every affected day's actual export.
-  const periods = [...new Set(ledger.receipts.map(r => new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Jakarta", day: "2-digit", month: "2-digit", year: "numeric",
-  }).format(new Date(r.received_at + "Z"))))];
+  const periods = [...new Set(ledger.receipts.map(receiptDay))];
   const result = [];
   for (const period of periods) {
     const query = new URLSearchParams({ period, booking: bookingId });
@@ -112,13 +116,46 @@ async function reports(page, ledger) {
   return result.sort();
 }
 
+async function checkCashierMigration(page, baseline) {
+  assert.equal(sql("SELECT count(*) FROM payment_receipts WHERE cashier_method IS NOT NULL"), "0");
+  assert.equal(sql("SELECT desk_reschedule_count FROM bookings"), "0");
+  const manual = baseline.receipts.find(receipt => receipt.source === "MANUAL");
+  const query = new URLSearchParams({ booking: bookingId, period: receiptDay(manual) });
+  await page.goto(origin + "/admin/reports?" + query);
+  await page.getByText("Metode belum tercatat", { exact: true }).waitFor();
+  const amount = async label => (await page.getByLabel("Rincian penerimaan bruto kasir")
+    .locator("div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd").innerText()).replace(/\s/g, "");
+  const cashier = { unknown: await amount("Metode kasir belum tercatat"), cash: await amount("Tunai masuk laci"),
+    transfer: await amount("Transfer bank di kasir") };
+  assert.deepEqual(cashier, { unknown: "Rp175.000", cash: "Rp0", transfer: "Rp0" });
+  const download = await page.getByRole("link", { name: "Unduh CSV reservasi" }).getAttribute("href");
+  assert.ok(download);
+  const csv = await page.request.get(origin + download, { maxRedirects: 0 });
+  assert.equal(csv.status(), 200);
+  const [header, ...rows] = (await csv.text()).trim().split(/\r?\n/);
+  assert.ok(header.endsWith(",Metode kasir"));
+  const dailyReceipts = baseline.receipts.filter(receipt => receiptDay(receipt) === receiptDay(manual));
+  assert.equal(rows.length, dailyReceipts.length);
+  for (const receipt of dailyReceipts) {
+    const sourceAndMethod = receipt.source === "MANUAL" ? '"Kasir",175000,"Metode belum tercatat"' : '"Midtrans",175000,""';
+    assert.ok(rows.some(row => row.startsWith('"' + receipt.id + '","' + bookingId + '"') && row.endsWith(sourceAndMethod)));
+  }
+  const ready = await fetch(origin + "/api/health/ready", { signal: AbortSignal.timeout(4000) });
+  assert.equal(ready.status, 200);
+  assert.match(ready.headers.get("cache-control") ?? "", /no-store/);
+  assert.equal(await ready.text(), "");
+  return { cashier, cashierReport: rows, readiness: ready.status };
+}
+
 try {
-  docker(["image", "inspect", fromImage, "--format", "{{.Id}}"]);
-  docker(["image", "inspect", toImage, "--format", "{{.Id}}"]);
+  const fromId = docker(["image", "inspect", fromImage, "--format", "{{.Id}}"]);
+  const toId = docker(["image", "inspect", toImage, "--format", "{{.Id}}"]);
+  assert.notEqual(fromId, toId);
   const boot = () => compose(["up", "-d", "--no-build", "--pull", "never", "--wait"]);
   boot();
   const before = deployment();
-  assert.equal(before.version, "2.8.0");
+  assert.ok(["2.8.0", "2.9.0"].includes(before.version), "Unsupported fixture release " + before.version);
+  assert.equal(before.imageId, fromId);
   assert.ok(before.volume.startsWith(project));
   // Insert only an unpaid synthetic appointment. Both receipts must come from NexCal.
   appNode(`
@@ -137,11 +174,13 @@ try {
         startTime:start,endTime:new Date(+start+1800000),totalPrice:350000,dpAmount:175000,paymentGateway:"MIDTRANS"}});
     })().finally(()=>db.$disconnect());
   `, ["-e", "FIXTURE_PASSWORD=" + password]);
+  await waitForPublicWebhook();
   await callback();
   assert.equal(sql("SELECT payment_status FROM bookings"), "PARTIAL");
   browser = await chromium.launch(process.env.NEXCAL_BROWSER_EXECUTABLE
     ? { executablePath: process.env.NEXCAL_BROWSER_EXECUTABLE } : { channel: "chrome" });
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   await page.goto(origin + "/login");
   await page.getByLabel("Email", { exact: true }).fill(login);
   await page.getByLabel("Kata sandi", { exact: true }).fill(password);
@@ -154,20 +193,35 @@ try {
   assert.equal((await settled).status(), 200);
   const baseline = snapshot();
   const grossExport = await reports(page, baseline);
+  // Keep the authenticated session, while releasing the old build's pending client navigations.
+  await page.close();
   console.log(JSON.stringify({ phase: "before", ...before, ...baseline }));
   env.NEXCAL_IMAGE = toImage;
   boot();
   const after = deployment();
-  assert.equal(after.version, "2.9.0");
-  assert.equal(after.imageId, docker(["image", "inspect", toImage, "--format", "{{.Id}}"]));
+  const candidateVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+  assert.equal(after.version, before.version === "2.8.0" ? "2.9.0" : candidateVersion);
+  assert.notEqual(after.version, before.version);
+  assert.equal(after.imageId, toId);
   assert.equal(after.volume, before.volume);
-  assert.deepEqual(after.migrations.filter(m => !before.migrations.includes(m)),
-    ["20261202100000_booking_reminders", "20261202100000_payment_refunds"]);
   assert.ok(before.migrations.every(m => after.migrations.includes(m)));
+  const migrationsInImage = JSON.parse(appNode(`
+    const dirs = require("node:fs").readdirSync("prisma/migrations", {withFileTypes: true});
+    console.log(JSON.stringify(dirs.filter(entry => entry.isDirectory()).map(entry => entry.name).sort()));
+  `));
+  assert.deepEqual(after.migrations, migrationsInImage);
+  const added = after.migrations.filter(m => !before.migrations.includes(m));
+  const expected = before.version === "2.8.0"
+    ? ["20261202100000_booking_reminders", "20261202100000_payment_refunds"]
+    : ["20261202120100_cashier_method", "20261203090000_receptionist_role"];
+  for (const migration of expected) assert.ok(added.includes(migration), "Missing new migration: " + migration);
   const defaults = () => assert.equal(sql("SELECT (SELECT count(*) FROM booking_reminders),(SELECT count(*) FROM payment_refunds),(SELECT count(*) FROM bookings WHERE whatsapp_reminder_opt_in)"), "0|0|0");
   defaults();
   assert.deepEqual(snapshot(), baseline);
-  assert.deepEqual(await reports(page, baseline), grossExport);
+  await waitForPublicWebhook();
+  const reportPage = await context.newPage();
+  assert.deepEqual(await reports(reportPage, baseline), grossExport);
+  if (before.version === "2.9.0") await checkCashierMigration(reportPage, baseline);
   console.log(JSON.stringify({ phase: "upgraded", ...after, ...snapshot() }));
   await Promise.all([callback(), callback()]);
   compose(["restart", "app"]);
@@ -176,8 +230,9 @@ try {
   await callback();
   defaults();
   assert.deepEqual(snapshot(), baseline);
-  assert.deepEqual(await reports(page, baseline), grossExport);
-  console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(), reports: grossExport }));
+  assert.deepEqual(await reports(reportPage, baseline), grossExport);
+  const migrated = before.version === "2.9.0" ? await checkCashierMigration(reportPage, baseline) : {};
+  console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(), reports: grossExport, addedMigrations: added, ...migrated }));
 } finally {
   try { await browser?.close(); }
   finally {
