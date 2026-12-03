@@ -3,6 +3,7 @@
 import { prisma } from "@/lib/prisma";
 import { BookingStatus, type CashierMethod, type Prisma } from "@prisma/client";
 import { retryBookingLifecycle } from "@/lib/booking-lifecycle-queue";
+import { lockBookingForStaff } from "@/lib/booking-authorization";
 import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
 import { pageWindow } from "@/lib/pagination";
 import { z } from "zod";
@@ -19,6 +20,7 @@ export interface BookingFilters {
   status?: string;
   search?: string;
   reviewOnly?: boolean;
+  inactiveUpcoming?: boolean;
   day?: "all" | "today" | "tomorrow";
   page?: number;
 }
@@ -53,6 +55,7 @@ export interface BookingWithService {
   };
   user?: {
     name: string;
+    deactivatedAt: Date | null;
   };
 }
 
@@ -74,6 +77,10 @@ export async function getBookings(filters?: BookingFilters) {
     const now = new Date();
     where.startTime = bookingDayRange(filters.day === "tomorrow" ? addDays(now, 1) : now);
   }
+  const upcomingWithInactiveProvider: Prisma.BookingWhereInput = {
+    user: { deactivatedAt: { not: null } }, startTime: { gt: new Date() }, status: { in: ["PENDING", "CONFIRMED"] },
+  };
+  if (filters?.inactiveUpcoming) where.AND = [upcomingWithInactiveProvider];
 
   // Filter pencarian (nama / nomor WA)
   if (filters?.search && filters.search.trim() !== "") {
@@ -87,8 +94,11 @@ export async function getBookings(filters?: BookingFilters) {
   return prisma.$transaction(async tx => {
     const total = await tx.booking.count({ where });
     const { page, pageCount, skip, take } = pageWindow(total, filters?.page ?? 1);
-    const rows = await findBookingRows(where, singleDay ? "asc" : "desc", tx, { skip, take });
-    return { rows, total, page, pageCount };
+    const rows = await findBookingRows(where, singleDay || filters?.inactiveUpcoming ? "asc" : "desc", tx, { skip, take });
+    const hasInactiveUpcoming = scope?.role === "STAFF" ? false : Boolean(await tx.booking.findFirst({
+      where: { AND: [bookingFilter, upcomingWithInactiveProvider] }, select: { id: true },
+    }));
+    return { rows, total, page, pageCount, hasInactiveUpcoming };
   }, { isolationLevel: "RepeatableRead" });
 }
 
@@ -125,7 +135,7 @@ async function findBookingRows(
       },
       // OWNER sees provider name per booking
       user: {
-        select: { name: true },
+        select: { name: true, deactivatedAt: true },
       },
     },
     orderBy: [{ startTime: order }, { id: "asc" }],
@@ -133,7 +143,7 @@ async function findBookingRows(
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
   return bookings.map(({ receipts, ...booking }) => ({
-    ...booking, canRescheduleAtDesk: ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now(),
+    ...booking, canRescheduleAtDesk: !booking.user.deactivatedAt && ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now(),
     date: toDatabaseDate(booking.startTime), amountReceived: totalReceived(receipts),
   }));
 }
@@ -141,7 +151,7 @@ async function findBookingRows(
 export async function retryDeliveryAction(id: string, channel: string) {
   const scope = await getDataScope();
   if (!scope || (channel !== "calendar" && channel !== "whatsapp")) return false;
-  const retried = await retryBookingLifecycle(id, channel, scope.userFilter);
+  const retried = await retryBookingLifecycle(id, channel, scope.currentUserId);
   revalidatePath("/admin/bookings");
   return retried;
 }
@@ -221,19 +231,23 @@ export async function updateBookingStatus(
     }
 
     const requiresMeet = status === "CONFIRMED" && booking.serviceType.isVirtual;
-    const updated = await prisma.booking.updateMany({
-      where: {
-        id: bookingId, ...scope.userFilter, status: booking.status,
-        ...(status === "CONFIRMED" && { paymentStatus: booking.paymentStatus, serviceType: { isVirtual: booking.serviceType.isVirtual } }),
-      },
-      data: {
-        status: requiresMeet ? "PENDING" : status,
-        confirmationRequested: requiresMeet,
-        ...((status === "CONFIRMED" || status === "CANCELLED") && { meetingUrl: null }),
-        cancelReason: status === "CANCELLED" ? (cancelReason || null) : null,
-      },
+    const changed = await prisma.$transaction(async tx => {
+      if (!(await lockBookingForStaff(tx, bookingId, scope.currentUserId))) return false;
+      const updated = await tx.booking.updateMany({
+        where: {
+          id: bookingId, status: booking.status,
+          ...(status === "CONFIRMED" && { paymentStatus: booking.paymentStatus, serviceType: { isVirtual: booking.serviceType.isVirtual } }),
+        },
+        data: {
+          status: requiresMeet ? "PENDING" : status,
+          confirmationRequested: requiresMeet,
+          ...((status === "CONFIRMED" || status === "CANCELLED") && { meetingUrl: null }),
+          cancelReason: status === "CANCELLED" ? (cancelReason || null) : null,
+        },
+      });
+      return updated.count === 1;
     });
-    if (!updated.count) return { success: false, error: "Status reservasi telah berubah. Muat ulang daftar reservasi." };
+    if (!changed) return { success: false, error: "Status reservasi atau akses telah berubah. Muat ulang daftar reservasi." };
 
     revalidatePath("/admin/bookings");
     revalidatePath("/admin/dashboard");
@@ -261,8 +275,8 @@ async function applyCashierAction(bookingId: string, action: { kind: "collect"; 
     const scope = await getDataScope();
     if (!scope) return { success: false, error: "Unauthorized" };
 
-    if (action.kind === "collect") await recordCashBalance(bookingId, scope.userFilter, action.amount, action.method);
-    else await reconcileLegacyPayment(bookingId, scope.userFilter, action.decision, action.amount);
+    if (action.kind === "collect") await recordCashBalance(bookingId, scope.currentUserId, action.amount, action.method);
+    else await reconcileLegacyPayment(bookingId, scope.currentUserId, action.decision, action.amount);
     revalidatePath("/admin/reports");
     revalidatePath("/admin/bookings");
     revalidatePath("/admin/dashboard");

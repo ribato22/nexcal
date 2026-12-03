@@ -4,7 +4,7 @@ import { prisma } from "./prisma";
 import { reconcileBookingCalendar } from "./gcal";
 import { sendLifecycleWhatsApp, WhatsAppDeliveryUncertainError } from "./whatsapp";
 import { totalReceived } from "./payment/receipts";
-import type { DataScope } from "./rbac";
+import { lockBookingForStaff } from "./booking-authorization";
 
 type Channel = "calendar" | "whatsapp";
 type Job = {
@@ -25,12 +25,15 @@ export async function queueBookingReceived(tx: Prisma.TransactionClient, booking
   await tx.bookingLifecycleJob.create({ data: { bookingId, channel: "whatsapp", kind: "received" } });
 }
 
-export async function retryBookingLifecycle(bookingId: string, channel: Channel, scope: DataScope["userFilter"]) {
-  const changed = await prisma.bookingLifecycleJob.updateMany({
-    where: { bookingId, channel, state: "failed", booking: scope },
-    data: { state: "pending", attempts: 0, nextAttemptAt: new Date(), reason: null },
+export async function retryBookingLifecycle(bookingId: string, channel: Channel, actorId: string) {
+  return prisma.$transaction(async tx => {
+    if (!(await lockBookingForStaff(tx, bookingId, actorId))) return false;
+    const changed = await tx.bookingLifecycleJob.updateMany({
+      where: { bookingId, channel, state: "failed" },
+      data: { state: "pending", attempts: 0, nextAttemptAt: new Date(), reason: null },
+    });
+    return changed.count === 1;
   });
-  return changed.count === 1;
 }
 
 async function claim(bookingId?: string) {

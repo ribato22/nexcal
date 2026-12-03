@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## Unreleased
+
+- Owners can deactivate a practitioner or receptionist in **Tim Staf**. Former staff lose account access. Owners and receptionists can find upcoming visits with a deactivated practitioner, and the clinic keeps appointment history, balances and receipts. Existing accounts stay active when the database migration runs.
+- Operators can run `sh scripts/check-backup.sh BACKUP_DIRECTORY` on a recovery host to verify the latest completed backup's age and checksums. The default maximum age is 26 hours.
+- The return-visit study now runs with a receptionist account. Its Chrome rehearsal checks both booking flows at desktop and phone widths when the requested appointment time is already taken.
+
 ## 2.10.0
 
 - An owner can create a receptionist account in **Tim Staf**. A receptionist can find and reschedule appointments across the clinic's practitioners. Desk changes preserve the patient's own rescheduling allowance.

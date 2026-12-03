@@ -89,7 +89,7 @@ export async function createBookingAction(
 
     // Ambil data layanan
     const service = await prisma.serviceType.findUnique({
-      where: { id: serviceTypeId, isActive: true, user: { role: { not: "RECEPTIONIST" } } },
+      where: { id: serviceTypeId, isActive: true, user: { role: { not: "RECEPTIONIST" }, deactivatedAt: null } },
       select: { duration: true, bufferTime: true, userId: true, name: true, price: true, dpPercentage: true },
     });
 
@@ -152,7 +152,7 @@ export async function createBookingAction(
         const active = await tx.$queryRaw<{ price: number; dp_percentage: number; duration: number; buffer_time: number }[]>`
           SELECT s.price, s.dp_percentage, s.duration, s.buffer_time FROM service_types s
           JOIN users u ON u.id = s.user_id
-          WHERE s.id = ${serviceTypeId} AND s.is_active AND u.role <> 'RECEPTIONIST' FOR SHARE OF s
+          WHERE s.id = ${serviceTypeId} AND s.is_active AND u.role <> 'RECEPTIONIST' AND u.deactivated_at IS NULL FOR SHARE OF s
         `;
         if (!active.length) return { error: serviceUnavailable };
         const current = active[0];

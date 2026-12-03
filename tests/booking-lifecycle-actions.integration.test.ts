@@ -4,6 +4,7 @@ import Module, { createRequire } from "node:module";
 import test from "node:test";
 import { addWeeks, format, nextMonday } from "date-fns";
 import nextCache from "next/cache";
+import { duringStaffDeactivation } from "./fixtures/during-staff-deactivation";
 
 test("patient and admin actions keep virtual bookings pending until Meet is ready", async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Use a migrated, disposable PostgreSQL database");
@@ -34,7 +35,7 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   t.mock.method(nextCache, "revalidatePath", () => {});
   const outbound = t.mock.method(globalThis, "fetch", async () => { throw Error("Unexpected outbound request"); });
   const { createBookingAction } = await import("../src/actions/booking");
-  const { updateBookingStatus } = await import("../src/actions/admin-bookings");
+  const { updateBookingStatus, retryDeliveryAction } = await import("../src/actions/admin-bookings");
   const { getBookingByToken, cancelBookingByPatient, rescheduleBookingByPatient } = await import("../src/actions/booking-manage");
 
   const form = new FormData();
@@ -107,5 +108,15 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
     status: "CONFIRMED", meetingUrl: meet, patientName: "Legacy patient", patientPhone: "0000000000",
   } });
   assert.equal((await getBookingByToken(legacy.managementToken))?.meetingUrl, null);
+  command.set("bookingId", legacy.id);
+  command.set("status", "CANCELLED");
+  const raced = await duringStaffDeactivation(prisma, provider.id, () => updateBookingStatus(command));
+  assert.equal(raced.success, false);
+  assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: legacy.id } })).status, "CONFIRMED");
+  await prisma.user.update({ where: { id: provider.id }, data: { deactivatedAt: null } });
+  const job = { bookingId_channel: { bookingId, channel: "whatsapp" } };
+  await prisma.bookingLifecycleJob.update({ where: job, data: { state: "failed" } });
+  assert.equal(await duringStaffDeactivation(prisma, provider.id, () => retryDeliveryAction(bookingId, "whatsapp")), false);
+  assert.equal((await prisma.bookingLifecycleJob.findUniqueOrThrow({ where: job })).state, "failed");
   assert.equal(outbound.mock.callCount(), 0);
 });

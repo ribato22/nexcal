@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { addDays, addWeeks, format, nextMonday } from "date-fns";
 import nextCache from "next/cache";
 
@@ -155,7 +156,7 @@ test("booking and rescheduling preserve the selected calendar date in PostgreSQL
   }
 });
 
-test("deactivating a service closes new bookings and keeps an existing patient's appointment manageable", async (t) => {
+test("booking and rescheduling check the current availability of the service and practitioner", async (t) => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide NEXCAL_TEST_DATABASE_URL for a disposable, migrated database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   const { prisma } = await import("../src/lib/prisma");
@@ -196,6 +197,40 @@ test("deactivating a service closes new bookings and keeps an existing patient's
 
   const open = await getAvailableSlotsAction(day, serviceId);
   assert.ok(open.slots.some(slot => slot.startTime === "10:00" && slot.available));
+  await t.test("an in-flight booking and patient reschedule recheck the practitioner after deactivation commits", async () => {
+    const { requests, waiting } = await prisma.$transaction(async tx => {
+      await tx.user.update({ where: { id: provider.id }, data: { deactivatedAt: new Date() } });
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      // Other transactions still see the active practitioner while this update is uncommitted.
+      const requests = Promise.all([
+        createBookingAction({ success: false, error: null, bookingId: null, summary: null }, form),
+        rescheduleBookingByPatient(existing.managementToken, day, "10:30"),
+      ]);
+      let waiting = 0;
+      const deadline = Date.now() + 3000;
+      while (waiting < 2 && Date.now() < deadline) {
+        // PostgreSQL may queue the second request behind the first lock waiter.
+        const [row] = await prisma.$queryRaw<{ count: number }[]>`
+          WITH RECURSIVE queue(pid) AS (
+            SELECT ${pid}::integer
+            UNION
+            SELECT a.pid FROM pg_stat_activity a JOIN queue q ON q.pid = ANY(pg_blocking_pids(a.pid))
+          )
+          SELECT count(*)::integer AS count FROM queue WHERE pid <> ${pid}::integer`;
+        waiting = row.count;
+        if (waiting < 2) await delay(10);
+      }
+      return { requests, waiting };
+    }, { timeout: 10000 });
+    const [created, moved] = await requests;
+    assert.equal(waiting, 2, "Both requests must be waiting on the practitioner's uncommitted deactivation");
+    assert.equal(created.success, false);
+    assert.match(created.error ?? "", /layanan sudah tidak tersedia/i);
+    assert.equal(moved.success, false);
+    assert.match(moved.error ?? "", /praktisi sudah nonaktif/i);
+    assert.deepEqual(await prisma.booking.findMany({ where: { userId: provider.id } }), [existing]);
+    await prisma.user.update({ where: { id: provider.id }, data: { deactivatedAt: null } });
+  });
   await prisma.serviceType.update({ where: { id: serviceId }, data: { isActive: false } });
   const attempt = await createBookingAction({ success: false, error: null, bookingId: null, summary: null }, form);
   assert.equal(attempt.success, false);

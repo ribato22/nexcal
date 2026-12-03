@@ -41,7 +41,7 @@ export async function saveCalendarFeed(
 
   try {
     await prisma.user.update({
-      where: { id: session.user.id },
+      where: { id: session.user.id, deactivatedAt: null },
       data: { calendarFeedUrl: url },
     });
   } catch {

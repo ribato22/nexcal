@@ -403,11 +403,13 @@ export function BookingFilters({
   currentSearch,
   reviewOnly,
   currentDay,
+  inactiveUpcoming,
 }: {
   currentStatus: string;
   currentSearch: string;
   reviewOnly: boolean;
   currentDay: "all" | "today" | "tomorrow";
+  inactiveUpcoming: boolean;
 }) {
   const statuses = [
     { value: "ALL", label: "Semua status" },
@@ -420,6 +422,7 @@ export function BookingFilters({
 
   return (
     <form method="GET" className="ops-search" role="search">
+      {inactiveUpcoming && <input type="hidden" name="provider" value="inactive" />}
       {/* Search */}
       <div className="relative flex-1">
         <svg className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
@@ -519,7 +522,7 @@ export function BookingTable({ bookings, reception, showProvider, timeZone }: { 
               <td>
                 <strong>{format(fromDatabaseDate(b.date), "EEE, d MMM yyyy", {locale: idLocale})}</strong>
                 <p>{formatBookingTime(b.startTime, timeZone)} – {formatBookingTime(b.endTime, timeZone)} {timeZone}</p>
-                {showProvider && b.user?.name && <p>{b.user.name}</p>}
+                {showProvider && b.user?.name && <p>{b.user.name}{b.user.deactivatedAt && " · Nonaktif"}</p>}
               </td>
               <td>{reception ? <StatusBadge status={b.status} /> : <BookingStatus booking={b} />}{b.cancelReason && <p className="text-red-600">{b.cancelReason}</p>}</td>
               <td className="text-xs"><PaymentDetails booking={b} /></td>
@@ -560,7 +563,7 @@ export function BookingTable({ bookings, reception, showProvider, timeZone }: { 
               <span className="text-slate-300">•</span>
               {showProvider && b.user?.name && (
                 <>
-                  <span className="text-blue-600 font-medium">{b.user.name}</span>
+                  <span className="text-blue-600 font-medium">{b.user.name}{b.user.deactivatedAt && " · Nonaktif"}</span>
                   <span className="text-slate-300">•</span>
                 </>
               )}

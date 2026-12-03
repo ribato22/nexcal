@@ -147,8 +147,8 @@ test("durable booking lifecycle coalesces changes, recovers leases and separates
     const failed = await job(b.id, "calendar");
     assert.equal(failed.state, "failed");
     assert.equal(failed.reason, "calendar_unavailable");
-    assert.equal(await retry(b.id, "calendar", { userId: "unrelated" }), false);
-    assert.equal(await retry(b.id, "calendar", scope), true);
+    assert.equal(await retry(b.id, "calendar", "unrelated"), false);
+    assert.equal(await retry(b.id, "calendar", user.id), true);
     await drain(delivery, b.id);
     assert.equal((await job(b.id, "calendar")).state, "done");
     assert.equal(messages.length, 1);
@@ -195,7 +195,7 @@ test("durable booking lifecycle coalesces changes, recovers leases and separates
       if (mode === "crash" || mode === "unknown") {
         assert.equal(msg.state, "attention");
         assert.equal(msg.reason, "delivery_unknown");
-        assert.equal(await retry(b.id, "whatsapp", scope), false);
+        assert.equal(await retry(b.id, "whatsapp", user.id), false);
       } else assert.equal(msg.state, "done");
       assert.equal(await dispatch(sender, b.id), false);
     }
@@ -231,7 +231,7 @@ test("durable booking lifecycle coalesces changes, recovers leases and separates
     await drain(delivery, unlinked.id);
     assert.equal((await job(unlinked.id, "calendar")).reason, "calendar_unlinked");
     await prisma.user.update({ where: { id: user.id }, data: { googleCalendarGrantId: grantId } });
-    assert.equal(await retry(unlinked.id, "calendar", scope), true);
+    assert.equal(await retry(unlinked.id, "calendar", user.id), true);
     await drain(delivery, unlinked.id);
     assert.equal((await read(unlinked.id)).status, "CONFIRMED");
   });

@@ -1,0 +1,20 @@
+import type { PrismaClient } from "@prisma/client";
+
+/** Commit deactivation only once the concurrent action is waiting for this transaction. */
+export async function duringStaffDeactivation<T>(db: PrismaClient, staffId: string, action: () => Promise<T>) {
+  const { inFlight } = await db.$transaction(async tx => {
+    await tx.user.update({ where: { id: staffId }, data: { deactivatedAt: new Date() } });
+    const inFlight = Promise.allSettled([action()]);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const [{ waiting }] = await tx.$queryRaw<{ waiting: boolean }[]>`
+        SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+          AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`;
+      if (waiting) return { inFlight };
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    throw new Error("The staff action did not wait for the deactivation row lock");
+  });
+  const [result] = await inFlight;
+  if (result.status === "rejected") throw result.reason;
+  return result.value;
+}

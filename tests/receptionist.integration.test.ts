@@ -123,7 +123,7 @@ test("a clinic receptionist searches and moves visits across practitioners with 
     const last = await getBookings({ search: records[0].patientPhone, page: 40 });
     assert.deepEqual([last.page, last.total, last.rows[0].id], [1, 1, records[0].id]);
     const empty = await getBookings({ search: records[0].patientName, day: "tomorrow" });
-    assert.deepEqual(empty, { rows: [], total: 0, page: 1, pageCount: 1 });
+    assert.deepEqual(empty, { rows: [], total: 0, page: 1, pageCount: 1, hasInactiveUpcoming: false });
     actor = providers[0];
     const personal = await getBookings({ search: batch, page: 1001 });
     assert.deepEqual([personal.total, personal.pageCount, personal.page], [500, 20, 20]);

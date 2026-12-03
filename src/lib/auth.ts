@@ -12,6 +12,20 @@ import { authConfig } from "@/lib/auth.config";
  */
 const { handlers, auth: readLogin, signIn, signOut } = NextAuth({
   ...authConfig,
+  callbacks: {
+    ...authConfig.callbacks,
+    async jwt(params) {
+      const token = await authConfig.callbacks.jwt(params);
+      if (!token.id) return null;
+      // Check every session read, including /api/auth/session and existing login cookies.
+      const member = await prisma.user.findUnique({
+        where: { id: token.id, deactivatedAt: null },
+        select: { role: true, organizationId: true, clinicName: true },
+      });
+      if (!member) return null;
+      return { ...token, ...member, clinicName: member.clinicName ?? "" };
+    },
+  },
   providers: [
     Credentials({
       name: "credentials",
@@ -28,7 +42,7 @@ const { handlers, auth: readLogin, signIn, signOut } = NextAuth({
         const password = credentials.password as string;
 
         const user = await prisma.user.findUnique({
-          where: { email },
+          where: { email, deactivatedAt: null },
         });
 
         if (!user) {
@@ -56,14 +70,4 @@ const { handlers, auth: readLogin, signIn, signOut } = NextAuth({
 
 export { handlers, signIn, signOut };
 
-// A login may outlive a role change or a transfer to another clinic.
-export const auth = cache(async () => {
-  const session = await readLogin();
-  if (!session?.user?.id) return null;
-  const member = await prisma.user.findUnique({
-    where: { id: session.user.id },
-    select: { role: true, organizationId: true, clinicName: true },
-  });
-  if (!member) return null;
-  return { ...session, user: { ...session.user, ...member, clinicName: member.clinicName ?? "" } };
-});
+export const auth = cache(async () => readLogin());

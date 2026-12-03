@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { duringStaffDeactivation } from "./fixtures/during-staff-deactivation";
 import { addDays, format, set, startOfDay, subDays } from "date-fns";
 
 test("refunds keep gross cash history, use the actual return day, and serialize retries and partial returns", async t => {
@@ -8,7 +9,7 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   const { prisma } = await import("../src/lib/prisma");
   const { recordRefund, readRecordedRefund } = await import("../src/lib/payment/refunds");
-  const { applyMidtransStatus, recordCashBalance, recordMidtransPayment } = await import("../src/lib/payment/receipts");
+  const { applyMidtransStatus, recordCashBalance, reconcileLegacyPayment, recordMidtransPayment } = await import("../src/lib/payment/receipts");
   const { receiptReportQuery } = await import("../src/lib/payment/receipt-report");
   const account = (name: string) => ({ name, email: randomUUID() + "@example.invalid", hashedPassword: "unused" });
   const clinic = await prisma.organization.create({ data: { name: "Refund fixture", slug: randomUUID() } });
@@ -68,8 +69,8 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   await assert.rejects(() => recordRefund(owner.id, { ...request, requestId: randomUUID() }), /melebihi/);
 
   await Promise.all([1, 2].map(() => recordMidtransPayment(booking.id, 175000, receivedAt)));
-  await recordCashBalance(booking.id, scope, 175000, "CASH");
-  await assert.rejects(() => recordCashBalance(booking.id, scope, 10000, "CASH"), /berubah/);
+  await recordCashBalance(booking.id, owner.id, 175000, "CASH");
+  await assert.rejects(() => recordCashBalance(booking.id, owner.id, 10000, "CASH"), /berubah/);
   assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: booking.id } })).paymentStatus, "PAID");
   const dayAmounts = async (day: Date) => {
     const query = receiptReportQuery(format(day, "yyyy-MM-dd"), booking.id, {
@@ -112,6 +113,27 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
     receipts: { create: { source: "LEGACY", amount: 50000, receivedAt: null } },
   }, include: { receipts: true } });
   const legacyRequest = { ...request, requestId: randomUUID(), receiptId: legacyBooking.receipts[0].id, amount: 25000 };
+  const legacyReview = await prisma.booking.create({ data: {
+    userId: staff.id, serviceTypeId: staff.serviceTypes[0].id, status: "COMPLETED", paymentStatus: "REVIEW",
+    legacyPaymentReview: true, patientName: "Simulasi", patientPhone: "000", totalPrice: 350000, dpAmount: 175000,
+    date: receivedAt, startTime: receivedAt, endTime: new Date(+receivedAt + 1800000),
+    receipts: { create: { source: "MIDTRANS", amount: 175000, receivedAt } },
+  } });
+  // A cashier request already in flight must observe the deactivation when its lock is released.
+  await assert.rejects(() => duringStaffDeactivation(prisma, staff.id,
+    () => reconcileLegacyPayment(legacyReview.id, staff.id, "RECORDED_ONLY", 175000)), /tidak ditemukan/);
+  assert.deepEqual(await readRecordedRefund(staff.id, { ...lookup, requestId: second }), { state: "unavailable" });
+  await assert.rejects(() => recordRefund(staff.id, legacyRequest), /tidak ditemukan/);
+  await assert.rejects(() => reconcileLegacyPayment(legacyReview.id, staff.id, "RECORDED_ONLY", 175000), /tidak ditemukan/);
+  await reconcileLegacyPayment(legacyReview.id, owner.id, "RECORDED_ONLY", 175000);
+  await assert.rejects(() => recordCashBalance(legacyReview.id, staff.id, 175000, "CASH"), /tidak ditemukan/);
+  assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: legacyReview.id } }), 1);
+  await recordCashBalance(legacyReview.id, owner.id, 175000, "CASH");
+  await recordRefund(owner.id, { ...legacyRequest, requestId: randomUUID(), amount: 12500 });
+  assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: legacyReview.id } })).paymentStatus, "PAID");
+  assert.deepEqual(await prisma.paymentReceipt.aggregate({ where: { bookingId: legacyReview.id }, _count: true, _sum: { amount: true } }),
+    { _count: 2, _sum: { amount: 350000 } });
+  await prisma.user.update({ where: { id: staff.id }, data: { deactivatedAt: null } });
   assert.deepEqual(await readRecordedRefund(owner.id, { ...lookup, bookingId: legacyBooking.id }), { state: "missing" });
   await prisma.user.update({ where: { id: owner.id }, data: { role: "STAFF" } });
   assert.deepEqual(await readRecordedRefund(owner.id, lookup), { state: "unavailable" });

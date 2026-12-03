@@ -1,7 +1,7 @@
 import { format, isValid, parseISO } from "date-fns";
-import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { authorizedBookingUsers } from "@/lib/booking-authorization";
 import { PaymentActionError } from "./receipts";
 
 const refundInput = z.object({
@@ -13,13 +13,6 @@ const refundInput = z.object({
 });
 
 export type RefundInput = z.infer<typeof refundInput>;
-
-function authorizedBookingUsers(actorId: string) {
-  return Prisma.sql`
-    JOIN users practitioner ON practitioner.id = b.user_id
-    JOIN users actor ON actor.id = ${actorId} AND actor.role <> 'RECEPTIONIST' AND (actor.id = practitioner.id
-      OR (actor.role = 'OWNER' AND actor.organization_id = practitioner.organization_id))`;
-}
 
 const lookupInput = refundInput.pick({ requestId: true }).extend({ bookingId: z.string().min(1).max(128) });
 export type RefundLookup = z.infer<typeof lookupInput>;

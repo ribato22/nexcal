@@ -5,7 +5,7 @@ import type { NextAuthConfig } from "next-auth";
  * File ini TIDAK boleh mengimpor modul Node.js (bcryptjs, prisma, dll).
  * Digunakan oleh middleware.ts untuk route protection.
  */
-export const authConfig: NextAuthConfig = {
+export const authConfig = {
   pages: {
     signIn: "/login",
   },
@@ -49,4 +49,4 @@ export const authConfig: NextAuthConfig = {
     },
   },
   providers: [], // Providers ditambahkan di auth.ts (full runtime)
-};
+} satisfies NextAuthConfig;

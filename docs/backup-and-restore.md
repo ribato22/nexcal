@@ -30,6 +30,18 @@ Untuk menjadwalkan backup harian pukul 02.00 menurut waktu server, sesuaikan pat
 
 Keep the archive, UTC timestamp and checksums together in encrypted storage with access restricted to your recovery operators. The archive contains private patient details, management links, password hashes and integration credentials stored in the database. Keep a separate protected copy of the deployment environment file, secret-manager entries and the deployed NexCal revision or image digest. Custom PostgreSQL roles and grants managed outside the stock Compose installation also need their own recovery record.
 
+## Pantau usia salinan di host pemulihan
+
+Jalankan pemeriksaan ini dari Linux atau WSL pada host yang menyimpan salinan cadangan. Berikan direktori induk untuk satu klinik dan pertahankan nama direktori buatan `backup.sh` saat menyalin. Selama transfer, gunakan nama sementara berawalan `.partial-` lalu ganti ke nama asli ketika salinan selesai.
+
+```sh
+sh scripts/check-backup.sh /srv/cadangan/klinik
+```
+
+Perintah membaca cadangan selesai paling baru, mencocokkan checksum arsip dan waktu UTC, lalu mengembalikan kode `0` jika usianya paling lama 26 jam. Batas ini memberi kelonggaran dua jam untuk jadwal harian. Berikan jumlah jam sebagai argumen kedua untuk jadwal lain. Waktu mulai pencadangan tetap menjadi acuan meski salinan baru tiba hari ini.
+
+Atur pemantau operator untuk menjalankan perintah secara berkala dan memberi peringatan saat kode keluarnya selain nol. Periksa jadwal backup dan transfer jika salinan hilang atau terlambat. Untuk salinan rusak, buat atau kirim ulang cadangan yang lengkap. Pemantau dapat menutup peringatan sesudah pemeriksaan berikutnya berhasil. Uji pemulihan di bawah membuktikan isi arsip dapat dipakai oleh PostgreSQL.
+
 ## Uji pulih cadangan dengan satu perintah
 
 Dari checkout NexCal di Linux atau WSL, berikan direktori cadangan klinik kepada skrip berikut. Siapkan Docker dengan ruang kosong untuk arsip dan satu salinan basis data yang dipulihkan.

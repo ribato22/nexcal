@@ -205,7 +205,7 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     await prisma.booking.update({ where: { id: booked.id }, data: { totalPrice: 350000, dpAmount: 175000, paymentGateway: "MIDTRANS" } });
     const paymentDay = new Date();
     await recordMidtransPayment(booked.id, 175000, paymentDay);
-    await Promise.all([1, 2].map(() => recordCashBalance(booked.id, { userId: owner.id }, 175000, "CASH")));
+    await Promise.all([1, 2].map(() => recordCashBalance(booked.id, owner.id, 175000, "CASH")));
     const report = await getReceiptReport(format(paymentDay, "yyyy-MM-dd"), booked.id);
     assert.deepEqual([report.count, report.total, report.cashier], [2, 350000, { cash: 175000, transfer: 0, unknown: 0 }]);
   });
@@ -300,25 +300,49 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     }
   });
 
-  await t.test("payment history survives booking and staff deletion attempts", async () => {
+  await t.test("deactivation closes public booking and keeps future visits, unpaid balances and both paid receipts", async () => {
     t.mock.method(nextCache, "revalidatePath", () => {});
-    const { deleteStaffAction } = await import("../src/actions/staff");
-    const receiptFreeStaff = await makeProvider("receipt-free", org.id);
-    const unpaid = await makeBooking(receiptFreeStaff.id, receiptFreeStaff.serviceTypes[0].id, now, "COMPLETED", "UNPAID");
-    assert.equal((await deleteStaffAction(receiptFreeStaff.id)).success, true);
-    assert.equal(await prisma.booking.count({ where: { id: unpaid.id } }), 0);
-
-    const reviewStaff = await makeProvider("review", org.id);
-    const review = await makeBooking(reviewStaff.id, reviewStaff.serviceTypes[0].id, now, "COMPLETED", "REVIEW");
-    const blocked = await deleteStaffAction(reviewStaff.id);
-    assert.equal(blocked.success, false);
-    assert.match(blocked.error ?? "", /pembayaran/i);
-    assert.equal(await prisma.booking.count({ where: { id: review.id, paymentStatus: "REVIEW" } }), 1);
-
+    const { deactivateStaffAction } = await import("../src/actions/staff");
+    const { getBookings } = await import("../src/actions/admin-bookings");
+    const { getProviders, getActiveServices, getAvailableSlotsAction, getNearestSlotsAction } = await import("../src/actions/slots");
+    const { getBookingByToken, getRescheduleTimes } = await import("../src/actions/booking-manage");
+    const { createBookingAction } = await import("../src/actions/booking");
+    const unpaid = await makeBooking(staff.id, serviceId, oldDate, "COMPLETED", "UNPAID");
+    const paid = await makeBooking(staff.id, serviceId, lastMonth, "COMPLETED", "PAID");
+    await prisma.booking.update({ where: { id: paid.id }, data: { totalPrice: 350000, dpAmount: 175000 } });
+    await prisma.paymentReceipt.createMany({ data: [
+      { bookingId: paid.id, source: "MIDTRANS", amount: 175000, receivedAt: now },
+      { bookingId: paid.id, source: "MANUAL", cashierMethod: "CASH", amount: 175000, receivedAt: now },
+    ] });
+    const original = await getReceiptReport("2026-01", paid.id);
+    assert.deepEqual([original.count, original.total], [2, 350000]);
+    assert.ok((await getProviders()).some(p => p.id === staff.id));
+    assert.equal((await deactivateStaffAction(other.id)).success, false);
+    assert.equal((await deactivateStaffAction(owner.id)).success, false);
+    signedIn = { id: staff.id, organizationId: org.id, role: "STAFF" };
+    assert.equal((await deactivateStaffAction(staff.id)).success, false);
+    signedIn = { id: owner.id, organizationId: org.id, role: "OWNER" };
+    assert.equal((await deactivateStaffAction(staff.id)).success, true);
+    assert.equal((await deactivateStaffAction(staff.id)).success, true);
+    assert.ok(!(await getProviders()).some(p => p.id === staff.id));
+    assert.deepEqual(await getActiveServices(staff.id), []);
+    assert.ok((await getAvailableSlotsAction("2026-02-02", serviceId)).error);
+    assert.ok((await getNearestSlotsAction(serviceId)).error);
+    const request = new FormData();
+    for (const [field, value] of Object.entries({ serviceTypeId: serviceId, date: "2026-02-02", startTime: "09:00",
+      patientName: "Pasien Simulasi", patientPhone: "0000000000" })) request.set(field, value);
+    const creation = await createBookingAction({ success: false, error: null, bookingId: null, summary: null }, request);
+    assert.match(creation.error ?? "", /layanan.*tidak tersedia/i);
+    const unpaidPortal = await getBookingByToken(unpaid.managementToken);
+    assert.deepEqual([unpaidPortal?.paymentStatus, unpaidPortal?.totalPrice, unpaidPortal?.amountReceived], ["UNPAID", 100000, 0]);
+    const paidPortal = await getBookingByToken(paid.managementToken);
+    assert.deepEqual([paidPortal?.paymentStatus, paidPortal?.amountReceived], ["PAID", 350000]);
+    assert.deepEqual(await getReceiptReport("2026-01", paid.id), original);
+    const future = await getBookings({ inactiveUpcoming: true });
+    assert.deepEqual(future.rows.map(row => row.id), [deposit.id]);
+    assert.equal(future.rows[0].canRescheduleAtDesk, false);
+    assert.match((await getRescheduleTimes(deposit.managementToken, "2026-02-04")).error ?? "", /nonaktif/i);
+    assert.ok((await getBookings({ reviewOnly: true })).rows.some(row => row.id === cancelled.id));
     await assert.rejects(prisma.booking.delete({ where: { id: deposit.id } }), { code: "P2003" });
-    const result = await deleteStaffAction(staff.id);
-    assert.equal(result.success, false);
-    assert.match(result.error ?? "", /pembayaran/i);
-    assert.equal(await prisma.paymentReceipt.count({ where: { booking: { userId: staff.id } } }), 4);
   });
 });

@@ -53,7 +53,7 @@ export async function getDataScope(): Promise<DataScope | null> {
 
   // The login can outlive a role change or a move to another practice.
   const user = await prisma.user.findUnique({
-    where: { id: session.user.id },
+    where: { id: session.user.id, deactivatedAt: null },
     select: { id: true, role: true, organizationId: true },
   });
   if (!user || user.role === "RECEPTIONIST") return null;
@@ -98,11 +98,11 @@ export async function getReceptionBookingFilter(): Promise<Prisma.BookingWhereIn
   const id = (await auth())?.user?.id;
   if (!id) return null;
   const desk = await prisma.user.findFirst({
-    where: { id, role: "RECEPTIONIST", organizationId: { not: null } },
+    where: { id, role: "RECEPTIONIST", deactivatedAt: null, organizationId: { not: null } },
     select: { organizationId: true },
   });
   if (!desk?.organizationId) return null;
-  return { user: { organizationId: desk.organizationId, organization: { members: { some: { id, role: "RECEPTIONIST" } } } } };
+  return { user: { organizationId: desk.organizationId, organization: { members: { some: { id, role: "RECEPTIONIST", deactivatedAt: null } } } } };
 }
 
 /**

@@ -19,6 +19,7 @@ export async function getProviders(): Promise<
   return prisma.user.findMany({
     where: {
       role: { not: "RECEPTIONIST" },
+      deactivatedAt: null,
       serviceTypes: { some: { isActive: true } },
     },
     select: {
@@ -36,7 +37,7 @@ export async function getProviders(): Promise<
  */
 function findActiveService(serviceTypeId: string) {
   return prisma.serviceType.findUnique({
-    where: { id: serviceTypeId, isActive: true, user: { role: { not: "RECEPTIONIST" } } },
+    where: { id: serviceTypeId, isActive: true, user: { role: { not: "RECEPTIONIST" }, deactivatedAt: null } },
     select: { duration: true, bufferTime: true, userId: true, user: { select: { calendarFeedUrl: true } } },
   });
 }
@@ -86,7 +87,7 @@ export async function getActiveServices(providerId?: string) {
   const services = await prisma.serviceType.findMany({
     where: {
       isActive: true,
-      user: { role: { not: "RECEPTIONIST" } },
+      user: { role: { not: "RECEPTIONIST" }, deactivatedAt: null },
       ...(providerId ? { userId: providerId } : {}),
     },
     select: {

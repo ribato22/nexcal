@@ -1,9 +1,9 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { lockProviderSchedule } from "@/lib/provider-slots";
-import { clearCalendarLink } from "@/lib/gcal-link";
+import { clearCalendarConnection, clearCalendarLink } from "@/lib/gcal-link";
 import { auth } from "@/lib/auth";
 import { hash } from "bcryptjs";
 import { z } from "zod";
@@ -26,6 +26,7 @@ export async function getStaffMembers() {
       name: true,
       email: true,
       role: true,
+      deactivatedAt: true,
       createdAt: true,
       _count: { select: { serviceTypes: true, bookings: true } },
     },
@@ -146,7 +147,7 @@ export async function updateStaffAction(
 
   // Verify staff belongs to this org
   const staff = await prisma.user.findFirst({
-    where: { id: staffId, organizationId: orgId },
+    where: { id: staffId, organizationId: orgId, deactivatedAt: null },
   });
   if (!staff) return { success: false, error: "Staf tidak ditemukan." };
 
@@ -183,7 +184,7 @@ export async function updateStaffAction(
       // Booking creation holds this same practitioner lock before checking eligibility.
       await lockProviderSchedule(tx, staffId);
       return tx.user.updateMany({
-        where: { id: staffId, organizationId: orgId, bookings: { none: {
+        where: { id: staffId, organizationId: orgId, deactivatedAt: null, bookings: { none: {
           status: { in: ["PENDING", "CONFIRMED"] }, endTime: { gt: new Date() },
         } } },
         data: { ...updateData, ...clearCalendarLink, calendarSubscriptionHash: null },
@@ -191,7 +192,8 @@ export async function updateStaffAction(
     });
     if (!changed.count) return { success: false, error: "Selesaikan kunjungan aktif praktisi sebelum mengubah perannya menjadi resepsionis." };
   } else {
-    await prisma.user.update({ where: { id: staffId, organizationId: orgId }, data: updateData });
+    const changed = await prisma.user.updateMany({ where: { id: staffId, organizationId: orgId, deactivatedAt: null }, data: updateData });
+    if (!changed.count) return { success: false, error: "Staf sudah tidak aktif." };
   }
 
   revalidatePath("/admin/staff");
@@ -199,10 +201,10 @@ export async function updateStaffAction(
 }
 
 // ============================================================
-// Delete Staff (OWNER only)
+// Deactivate staff while preserving the practitioner and their booking history.
 // ============================================================
 
-export async function deleteStaffAction(staffId: string): Promise<CreateStaffResult> {
+export async function deactivateStaffAction(staffId: string): Promise<CreateStaffResult> {
   const session = await auth();
   if (!session?.user?.id || session.user.role !== "OWNER") {
     return { success: false, error: "Unauthorized" };
@@ -211,45 +213,22 @@ export async function deleteStaffAction(staffId: string): Promise<CreateStaffRes
   const orgId = session.user.organizationId;
   if (!orgId) return { success: false, error: "Organisasi tidak ditemukan." };
 
-  // Verify staff belongs to this org + not self
-  const staff = await prisma.user.findFirst({
-    where: { id: staffId, organizationId: orgId },
-  });
-  if (!staff) return { success: false, error: "Staf tidak ditemukan." };
-
   if (staffId === session.user.id) {
-    return { success: false, error: "Anda tidak dapat menghapus akun sendiri." };
+    return { success: false, error: "Anda tidak dapat menonaktifkan akun sendiri." };
   }
-
-  if (staff.role === "OWNER") {
-    return { success: false, error: "Tidak dapat menghapus akun OWNER." };
-  }
-
-  try {
-    const { count } = await prisma.user.deleteMany({
-      where: {
-        id: staffId,
-        organizationId: orgId,
-        role: { in: ["STAFF", "RECEPTIONIST"] },
-        bookings: { none: { paymentStatus: "REVIEW" } },
-      },
-    });
-    if (count === 0) {
-      return {
-        success: false,
-        error: "Staf tidak dapat dihapus. Periksa status akun dan reservasi yang pembayarannya masih perlu ditinjau.",
-      };
-    }
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") {
-      return {
-        success: false,
-        error: "Staf tidak dapat dihapus karena akun ini memiliki riwayat reservasi atau pembayaran yang harus disimpan.",
-      };
-    }
-    throw error;
+  const target = { id: staffId, organizationId: orgId, role: { in: ["STAFF", "RECEPTIONIST"] } } satisfies Prisma.UserWhereInput;
+  // An UPDATE takes the same row lock as booking allocation. Repeating this action
+  // preserves the original deactivation time, including when two owners submit it.
+  const changed = await prisma.user.updateMany({
+    where: { ...target, deactivatedAt: null },
+    data: { deactivatedAt: new Date(), ...clearCalendarConnection, calendarSubscriptionHash: null, calendarFeedUrl: null },
+  });
+  if (!changed.count && !(await prisma.user.count({ where: { ...target, deactivatedAt: { not: null } } }))) {
+    return { success: false, error: "Pilih akun staf atau resepsionis di klinik ini." };
   }
 
   revalidatePath("/admin/staff");
+  revalidatePath("/admin/bookings");
+  revalidatePath("/");
   return { success: true, error: null };
 }
