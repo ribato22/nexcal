@@ -11,6 +11,7 @@ import { id as idLocale } from "date-fns/locale";
 import { ReceptionReschedule } from "./reception-reschedule";
 import { OperationsDialog } from "./operations-dialog";
 import { BookingTransferDialog } from "./booking-transfer-dialog";
+import { MidtransCheckoutLink } from "./midtrans-checkout-link";
 import type { CashierMethod } from "@prisma/client";
 import type { VisitDayFilter } from "@/actions/admin-bookings";
 
@@ -157,8 +158,10 @@ function BookingDetail({ booking, timeZone, onClose, onRescheduled, onTransfer, 
       {onRescheduled && booking.canRescheduleAtDesk &&
         <section><h3>Jadwalkan ulang</h3><ReceptionReschedule key={booking.startTime.toISOString()} id={booking.id} startTime={booking.startTime} timeZone={timeZone} onSaved={onRescheduled} /></section>}
       <section><h3>Pembayaran</h3><PaymentDetails booking={booking} />
-        {keepCheckedInDetail && booking.paymentGateway === "MIDTRANS" &&
-          <MidtransStatusCheck booking={booking} keepInDetail={keepCheckedInDetail} />}
+        {keepCheckedInDetail && booking.paymentGateway === "MIDTRANS" && <>
+          <MidtransCheckoutLink booking={booking} keepInDetail={keepCheckedInDetail} />
+          <MidtransStatusCheck booking={booking} keepInDetail={keepCheckedInDetail} />
+        </>}
       </section>
       {booking.transfers.length > 0 && <section><h3>Riwayat pengalihan</h3>
         <ul className="ops-transfer-history">{booking.transfers.map((transfer, index) => <li key={index}>

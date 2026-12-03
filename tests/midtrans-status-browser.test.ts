@@ -50,12 +50,15 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
     paymentDueAt: new Date(Date.now() - 60_000) } });
   assert.equal((await expireDepositHolds(prisma, { userId: practitioner.id })).count, 1);
   const replacement = await prisma.booking.create({ data: { ...laterSlot, patientName: "Citra Simulasi", status: "CONFIRMED", totalPrice: 350000 } });
+  const missing = await prisma.booking.create({ data: { ...slot(new Date(+day + 2 * 60 * 60_000)), ...deposit,
+    patientName: "Sinta Checkout", paymentDueAt: new Date(Date.now() + 30 * 60_000) } });
   const snapshot = (id: string) => prisma.paymentReceipt.findMany({ where: { bookingId: id }, orderBy: { source: "asc" },
     select: { id: true, source: true, amount: true, receivedAt: true, cashierMethod: true } });
   const server = fork(join(__dirname, "fixtures", "booking-browser-server.mjs"), [], {
     execArgv: ["--require", join(__dirname, "fixtures", "upgrade-midtrans.cjs")],
     env: { ...process.env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1", AUTH_SECRET: randomUUID(),
       NEXCAL_TEST_MIDTRANS_BOOKING: normal.id, NEXCAL_TEST_MIDTRANS_DANA_BOOKING: expired.id,
+      NEXCAL_TEST_MIDTRANS_CHECKOUT: "1", NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT: missing.id,
       NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true", NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true", NEXCAL_REMINDER_DELIVERY_DISABLED: "true" },
   });
   t.after(() => { if (server.connected) server.disconnect(); });
@@ -84,6 +87,21 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
     return dialog;
   }
   const page = await login(owner.email);
+  const missingDetail = await detail(page, missing.patientName);
+  await missingDetail.getByRole("button", { name: "Buat ulang tautan pembayaran" }).click();
+  const patientPayUrl = url + "/booking/manage/" + missing.managementToken + "/pay";
+  const openLink = missingDetail.getByRole("link", { name: "Buka tautan pembayaran" });
+  assert.equal(await openLink.getAttribute("href"), patientPayUrl);
+  assert.equal(await missingDetail.getByLabel("Tautan pembayaran pasien").inputValue(), patientPayUrl);
+  assert.equal(await missingDetail.getByRole("button", { name: "Salin tautan pembayaran" }).isVisible(), true);
+  await missingDetail.getByRole("button", { name: "Tutup detail reservasi" }).click();
+  const reopened = await detail(page, missing.patientName);
+  await reopened.getByRole("button", { name: "Tampilkan tautan pembayaran" }).click();
+  assert.equal(await reopened.getByRole("link", { name: "Buka tautan pembayaran" }).getAttribute("href"), patientPayUrl);
+  const payRedirect = await page.request.get(patientPayUrl, { maxRedirects: 0 });
+  assert.equal(payRedirect.status(), 303);
+  assert.equal(payRedirect.headers().location, "https://app.sandbox.midtrans.com/snap/v4/redirection/upgrade-checkout-" + missing.id);
+  assert.deepEqual(await snapshot(missing.id), []);
   const saveEvidence = async (filename: string, fullPage = false) => {
     const dir = process.env.NEXCAL_BROWSER_SCREENSHOT_DIR;
     if (dir) {
@@ -126,6 +144,7 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
   await cashier.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Detail reservasi " + normal.patientName }).click();
   const paid = page.getByRole("dialog", { name: "Detail reservasi" });
+  assert.equal(await paid.getByRole("group", { name: "Tautan pembayaran Midtrans" }).count(), 0);
   await paid.getByText("Lunas", { exact: true }).waitFor();
   assert.match(await paid.innerText(), /Sisa pembayaran\s*Rp\s*0\b/);
   const settled = await snapshot(normal.id);
@@ -183,6 +202,8 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
     const staffPage = await login(user.email);
     const staffDetail = await detail(staffPage, expired.patientName);
     assert.equal(await staffDetail.getByRole("button", { name: "Cek status Midtrans" }).count(), 0);
+    const activeCheckout = await detail(staffPage, missing.patientName);
+    assert.equal(await activeCheckout.getByRole("group", { name: "Tautan pembayaran Midtrans" }).count(), 0);
     await staffPage.context().close();
   }
 });

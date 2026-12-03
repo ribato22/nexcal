@@ -8,7 +8,8 @@ import { z } from "zod";
 import { lockProviderSchedule, readProviderSlots } from "@/lib/provider-slots";
 import { parse, startOfDay, addMinutes } from "date-fns";
 import { queueBookingReceived } from "@/lib/booking-lifecycle-queue";
-import { getPaymentProvider, isPaymentEnabled, calculatePaymentAmount } from "@/lib/payment/core";
+import { isPaymentEnabled, calculatePaymentAmount } from "@/lib/payment/core";
+import { openBookingCheckout } from "@/lib/payment/booking-checkout";
 import { isWhatsAppReminderEnabled } from "@/lib/whatsapp";
 import { reminderScheduledFor } from "@/lib/booking-reminder-time";
 import { normalizeReminderPhone } from "@/lib/reminder-phone";
@@ -189,31 +190,10 @@ export async function createBookingAction(
       let paymentUrl: string | undefined;
       if (online && booking.paymentDueAt) {
         try {
-          const provider = getPaymentProvider(owner?.organizationId);
-          const txResult = await provider.createTransaction({
-            bookingId: booking.id,
-            amount: paymentAmount,
-            customerName: patientName,
-            customerPhone: patientPhone,
-            serviceName: service.name,
-            merchantName: owner?.clinicName || undefined,
-            hold: { minutes: holdMinutes, dueAt: booking.paymentDueAt },
-          });
-
-          if (txResult.success && txResult.paymentRefId) {
-            const saved = await prisma.booking.updateMany({
-              where: { id: booking.id, status: "PENDING", paymentStatus: "UNPAID",
-                paymentDueAt: { gt: new Date() }, receipts: { none: {} } },
-              data: {
-                paymentRefId: txResult.paymentRefId,
-                paymentUrl: txResult.paymentUrl || null,
-              },
-            });
-            if (saved.count) paymentUrl = txResult.paymentUrl;
-          }
-        } catch (paymentErr) {
+          paymentUrl = await openBookingCheckout(booking.id);
+        } catch {
           // Payment gateway error tidak membatalkan booking
-          console.error("[Payment] Gateway error (booking tetap dibuat):", paymentErr);
+          console.error("[Payment] Checkout belum tersedia untuk reservasi baru.");
         }
       }
 
@@ -229,7 +209,7 @@ export async function createBookingAction(
           date,
           time: startTime,
           patientName,
-          paymentUrl: paymentUrl ? `${manageUrl}/pay` : undefined,
+          paymentUrl: paymentUrl ? appUrl + paymentUrl : undefined,
           totalPrice: isPaid ? service.price : undefined,
           paymentAmount: online ? paymentAmount : 0,
           paymentDueAt: booking.paymentDueAt?.toISOString(),

@@ -2,6 +2,7 @@ interface PaymentDetailsProps {
   booking: {
     status: string;
     paymentStatus: string;
+    paymentGateway?: string | null;
     totalPrice: number;
     amountReceived: number;
     dpAmount: number;
@@ -13,6 +14,8 @@ interface PaymentDetailsProps {
 const rupiah = new Intl.NumberFormat("id-ID", {
   style: "currency", currency: "IDR", maximumFractionDigits: 0, minimumFractionDigits: 0,
 });
+
+export const missingCheckoutMessage = "Hubungi klinik untuk meminta tautan pembayaran reservasi ini.";
 
 export function formatRupiah(amount: number) {
   return rupiah.format(amount);
@@ -82,7 +85,8 @@ export function PaymentDetails({ booking, showCheckout = false }: PaymentDetails
             {isDeposit ? "Bayar DP" : "Bayar sekarang"} {formatRupiah(initialCharge)}
           </a>
         ) : (
-          <p className="text-sm text-[var(--nc-muted)]">Hubungi pengelola untuk membayar langsung.</p>
+          <p className="text-sm text-[var(--nc-muted)]">{booking.paymentGateway === "MIDTRANS"
+            ? missingCheckoutMessage : "Hubungi pengelola untuk membayar langsung."}</p>
         )
       )}
       {showCheckout && collectible && paymentStatus === "PARTIAL" && remaining > 0 && (

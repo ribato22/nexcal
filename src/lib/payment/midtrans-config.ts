@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@prisma/client";
 import { midtransKeyError, midtransSignatureInputError } from "./midtrans-key";
 
 function validateConfig(server: string, client: string, signingSecret: string, isProduction: boolean) {
@@ -15,9 +16,11 @@ function validateConfig(server: string, client: string, signingSecret: string, i
   };
 }
 
-export async function getMidtransConfig(organizationId?: string | null) {
+export type MidtransConfig = NonNullable<ReturnType<typeof validateConfig>>;
+
+export async function getMidtransConfig(organizationId?: string | null, db: Pick<Prisma.TransactionClient, "organization"> = prisma) {
   if (organizationId) {
-    const org = await prisma.organization.findUnique({
+    const org = await db.organization.findUnique({
       where: { id: organizationId },
       select: {
         midtransServerKey: true, midtransClientKey: true,

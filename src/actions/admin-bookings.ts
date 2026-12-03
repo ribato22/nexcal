@@ -12,6 +12,9 @@ import { addDays, startOfWeek, endOfWeek } from "date-fns";
 import { getDashboardScope, getDataScope, getDeskBookingFilter } from "@/lib/rbac";
 import { auth } from "@/lib/auth";
 import { MidtransProvider } from "@/lib/payment/midtrans";
+import { checkoutOptions, openBookingCheckout, ownerMidtransBookingFilter } from "@/lib/payment/booking-checkout";
+import { CalendarFeedError } from "@/lib/calendar-feed";
+import { isBookingSlotConflict } from "@/lib/booking-conflict";
 import { applyMidtransStatus, PaymentActionError, recordCashBalance, recordMidtransPayment, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
 // ============================================================
@@ -31,6 +34,8 @@ export interface BookingFilters {
 }
 
 export interface BookingWithService {
+  canRetryMidtransCheckout?: boolean;
+  hasActiveMidtransCheckout?: boolean;
   canRescheduleAtDesk: boolean;
   canTransferAtDesk: boolean;
   id: string;
@@ -141,6 +146,9 @@ async function findBookingRows(
       createdAt: true,
       paymentStatus: true,
       paymentGateway: true,
+      paymentDueAt: true,
+      paymentRefId: true,
+      paymentUrl: true,
       totalPrice: true,
       dpAmount: true,
       legacyPaymentReview: true,
@@ -149,20 +157,21 @@ async function findBookingRows(
         select: { recordedAt: true, recordedByName: true, fromProviderName: true, toProviderName: true,
           oldStart: true, newStart: true, patientAgreed: true, previousCalendarNeedsReview: true } },
       serviceType: {
-        select: { name: true, duration: true, color: true },
+        select: { name: true, duration: true, color: true, isActive: true },
       },
       // OWNER sees provider name per booking
       user: {
-        select: { id: true, name: true, deactivatedAt: true },
+        select: { id: true, name: true, deactivatedAt: true, role: true },
       },
     },
     orderBy: [{ startTime: order }, { id: "asc" }],
   });
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
-  return bookings.map(({ receipts, ...booking }) => {
+  return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentRefId, ...booking }) => {
     const upcoming = ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now();
-    return { ...booking, canRescheduleAtDesk: upcoming && !booking.user.deactivatedAt,
+    return { ...booking, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
+      canRescheduleAtDesk: upcoming && !booking.user.deactivatedAt,
       canTransferAtDesk: upcoming && Boolean(booking.user.deactivatedAt),
       date: toDatabaseDate(booking.startTime), amountReceived: totalReceived(receipts) };
   });
@@ -180,16 +189,33 @@ type MidtransCheckResult =
   | { success: true; message: string; booking: BookingWithService }
   | { success: false; error: string; canCheckDana?: boolean };
 
+export async function retryMidtransCheckoutAction(bookingId: string): Promise<
+  { success: true; booking: BookingWithService; paymentPath: string; message: string } | { success: false; error: string }
+> {
+  try {
+    const ownerId = (await auth())?.user?.id;
+    if (!ownerId || typeof bookingId !== "string" || !bookingId || bookingId.length > 128) {
+      return { success: false, error: "Reservasi Midtrans tidak ditemukan atau akses pemilik diperlukan." };
+    }
+    const paymentPath = await openBookingCheckout(bookingId, ownerId);
+    const [booking] = await findBookingRows(ownerMidtransBookingFilter(bookingId, ownerId), "asc");
+    if (!booking?.hasActiveMidtransCheckout) return { success: false, error: "Status reservasi berubah. Muat ulang detail pembayaran." };
+    revalidatePath("/admin/bookings");
+    return { success: true, booking, paymentPath, message: "Tautan pembayaran siap dibagikan kepada pasien." };
+  } catch (error) {
+    if (isBookingSlotConflict(error)) return { success: false, error: "Jadwal semula sudah terisi." };
+    return { success: false, error: error instanceof PaymentActionError || error instanceof CalendarFeedError ? error.message :
+      "Pembuatan tautan belum selesai. Periksa status Midtrans sebelum mencoba kembali." };
+  }
+}
+
 export async function checkMidtransStatusAction(bookingId: string, danaTransactionId?: string): Promise<MidtransCheckResult> {
   try {
     const ownerId = (await auth())?.user?.id;
     if (!ownerId || typeof bookingId !== "string" || !bookingId || bookingId.length > 128) {
       return { success: false, error: "Reservasi Midtrans tidak ditemukan atau akses pemilik diperlukan." };
     }
-    const owner = { id: ownerId, role: "OWNER" as const, deactivatedAt: null };
-    const where: Prisma.BookingWhereInput = { id: bookingId, paymentGateway: "MIDTRANS", user: {
-      OR: [owner, { organization: { members: { some: owner } } }],
-    } };
+    const where = ownerMidtransBookingFilter(bookingId, ownerId);
     const booking = await prisma.booking.findFirst({ where,
       select: { totalPrice: true, dpAmount: true, user: { select: { organizationId: true } } },
     });
