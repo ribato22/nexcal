@@ -39,9 +39,11 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npm run lint
       - run: npm run test:calendar
+      - run: node --test tests/public-https.test.mjs
       - run: npx prisma generate
       - run: DATABASE_URL="$NEXCAL_TEST_DATABASE_URL" npx prisma migrate deploy
       - run: npm run test:first-owner
+      - run: node --test tests/owner-recovery.integration.test.mjs
       - run: npm run test:gcal
       - run: npm run test:integrations
       - run: npm run test:lifecycle

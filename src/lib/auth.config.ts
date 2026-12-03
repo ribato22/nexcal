@@ -16,6 +16,7 @@ export const authConfig = {
   callbacks: {
     async jwt({ token, user }) {
       if (user) {
+        token.sessionVersion = user.sessionVersion;
         token.loginId = crypto.randomUUID();
         token.id = user.id ?? "";
         token.role = user.role ?? "STAFF";
@@ -25,6 +26,8 @@ export const authConfig = {
         // Keep an existing login usable across the upgrade and subsequent JWT rotations.
         token.loginId = token.jti;
       }
+      // Logins issued before account recovery was introduced have version zero.
+      token.sessionVersion ??= 0;
       return token;
     },
     async session({ session, token }) {

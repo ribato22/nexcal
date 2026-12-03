@@ -169,8 +169,8 @@ async function deskTarget(id: string, displayedStart: string): Promise<Reschedul
   if (typeof id !== "string" || !id || typeof displayedStart !== "string") return null;
   const startTime = new Date(displayedStart);
   if (!Number.isFinite(+startTime)) return null;
-  const { getReceptionBookingFilter } = await import("@/lib/rbac");
-  const filter = await getReceptionBookingFilter();
+  const { getDeskBookingFilter } = await import("@/lib/rbac");
+  const filter = await getDeskBookingFilter();
   return filter ? { where: { ...filter, id, startTime }, desk: true } : null;
 }
 

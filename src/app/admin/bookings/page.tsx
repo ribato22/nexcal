@@ -49,7 +49,7 @@ export default async function BookingsPage({ searchParams }: PageProps) {
           <span className="ops-count">{total} reservasi</span></div>
         {inactiveUpcoming && <p className="ops-notice">Hubungi pasien untuk menyepakati praktisi dan jadwal pengganti. <Link className="ops-detail-trigger" href="/admin/bookings">Semua reservasi</Link></p>}
         <BookingFilters key={JSON.stringify([status, search, reviewOnly, day, inactiveUpcoming])} currentStatus={status} currentSearch={search} reviewOnly={reviewOnly} currentDay={day} inactiveUpcoming={inactiveUpcoming} />
-        <BookingTable bookings={rows} reception={reception} showProvider={reception || session?.user?.role === "OWNER"} timeZone={Intl.DateTimeFormat().resolvedOptions().timeZone} />
+        <BookingTable bookings={rows} role={session.user.role} timeZone={Intl.DateTimeFormat().resolvedOptions().timeZone} />
         {pageCount > 1 && <nav className="ops-booking-pages" aria-label="Halaman reservasi">
           <span>Halaman {page} dari {pageCount}</span>
           {page > 1 && <Link rel="prev" href={pageHref(page - 1)}>Sebelumnya</Link>}

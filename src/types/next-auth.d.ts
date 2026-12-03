@@ -13,6 +13,7 @@ declare module "next-auth" {
   }
 
   interface User extends DefaultUser {
+    sessionVersion: number;
     role: string;
     clinicName: string | null;
     organizationId: string | null;
@@ -21,6 +22,7 @@ declare module "next-auth" {
 
 declare module "next-auth/jwt" {
   interface JWT extends DefaultJWT {
+    sessionVersion?: number;
     loginId?: string;
     id: string;
     role: string;

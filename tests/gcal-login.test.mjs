@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { authConfig } from "../src/lib/auth.config.ts";
 
+test("login carries the account version checked with the password and preserves it across JWT rotations", async () => {
+  const { jwt } = authConfig.callbacks;
+  const first = await jwt({ token: {}, user: { id: "owner", sessionVersion: 1 } });
+  assert.equal(first.sessionVersion, 1);
+  assert.equal((await jwt({ token: { ...first } })).sessionVersion, 1);
+  const legacy = await jwt({ token: { id: "owner", jti: "pre-upgrade-login" } });
+  assert.equal(legacy.sessionVersion, 0);
+});
+
 test("the calendar binding follows the login through JWT rotations and changes on sign-in", async () => {
   const { jwt, session } = authConfig.callbacks;
   const user = { id: "staff", organizationId: "clinic" };
