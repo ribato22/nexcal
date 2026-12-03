@@ -1,0 +1,74 @@
+#!/bin/sh
+set -eu
+
+script=$(CDPATH= cd -P "$(dirname "$0")/../scripts" && pwd)/check-backup.sh
+work=$(mktemp -d)
+cd "$work"
+root='cadangan klinik'
+mkdir "$root" "$root/.partial-nexcal-test"
+cleanup() {
+  for dir in "$root"/nexcal-*; do
+    [ -d "$dir" ] || continue
+    rm -f "$dir/clinic.dump" "$dir/backup-started-at.utc" "$dir/SHA256SUMS"
+    rmdir "$dir"
+  done
+  rmdir "$root/.partial-nexcal-test" "$root"
+  rm -f output
+  cd /
+  rmdir "$work"
+}
+trap cleanup 0
+
+check() { sh "$script" "$@"; }
+reject() {
+  reason=$1
+  shift
+  if check "$@" >output 2>&1; then
+    echo "Pemeriksaan seharusnya gagal: $*" >&2
+    exit 1
+  fi
+  grep -Fq "$reason" output || { cat output >&2; exit 1; }
+}
+seal() { (cd "$1" && sha256sum clinic.dump backup-started-at.utc > SHA256SUMS); }
+snapshot() {
+  day=$(date -u -d "$1" +%Y-%m-%dT%H:%M:%SZ)
+  name=$(date -u -d "$day" +%Y%m%dT%H%M%SZ)
+  dir="$root/nexcal-$name-abcdefgh"
+  mkdir "$dir"
+  printf '%s\n' "$day" > "$dir/backup-started-at.utc"
+  printf '%s\n' 'synthetic archive' > "$dir/clinic.dump"
+  seal "$dir"
+  printf '%s\n' "$dir"
+}
+
+reject 'tidak ditemukan' 'lokasi kosong'
+reject 'cadangan selesai' "$root"
+old=$(snapshot '27 hours ago')
+touch "$old/clinic.dump"
+reject '26 jam' "$root"
+check "$root" 28
+reject 'bilangan bulat positif' "$root" 0
+
+recent=$(snapshot '2 hours ago')
+check "$root"
+reject '1 jam' "$root" 1
+printf 'changed\n' >> "$recent/clinic.dump"
+reject 'Checksum' "$root"
+seal "$recent"
+check "$root"
+
+# Fresh files or a recently copied archive cannot cover a missing/altered timestamp.
+printf '2001-01-01T00:00:00Z\n' > "$recent/backup-started-at.utc"
+reject 'Checksum' "$root"
+(cd "$recent" && sha256sum clinic.dump > SHA256SUMS)
+reject 'manifest' "$root"
+printf '2001-02-31T00:00:00Z\n' > "$recent/backup-started-at.utc"
+seal "$recent"
+reject 'waktu UTC' "$root"
+date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ > "$recent/backup-started-at.utc"
+seal "$recent"
+reject 'masa depan' "$root"
+
+newest=$(snapshot 'now')
+check "$root" | grep -Fq "${newest##*/}"
+printf '%s\n' 'Usia cadangan, checksum, salinan parsial, dan pemulihan status lulus.'

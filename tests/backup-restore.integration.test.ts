@@ -115,6 +115,8 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     assert.notEqual(secondName, basename(dir));
     const successful = [basename(dir), secondName].sort();
     assert.deepEqual(readdirSync(backupRoot).sort(), successful);
+    const health = execFileSync("sh", ["scripts/check-backup.sh", backupRoot.replaceAll("\\", "/")], { encoding: "utf8" });
+    assert.ok(health.includes(successful[1]));
     assert.equal(readFileSync(join(dir, "SHA256SUMS"), "utf8"), manifest);
     const failed = backup(["-p", `nexcal-drill-absent-${randomUUID()}`, "-f", source.file]);
     assert.ok(failed.status !== null && failed.status !== 0, failed.stderr);
