@@ -1,15 +1,15 @@
 # NexCal roadmap
 
-## 2.10.0 — self-hosted clinics
+## 2.11.0 — self-hosted clinics
 
 One installation serves one independent practice. The patient chooses a practitioner and time. Staff follow the appointment and collect its balance. The owner reviews individual receipts and gross receipts for the practice.
 
-| Available in the 2.10 release line | What a clinic can do |
+| Available in the 2.11 release line | What a clinic can do |
 |---|---|
-| Scheduling and Buku Janji | Manage practitioners, services, local appointment times, buffer times, rescheduling and cancellation. Receptionists can find and move visits across the practice. Import busy times from an external ICS calendar. Owners can test the first available appointment from the dashboard. |
+| Scheduling and Buku Janji | Manage practitioners, services, local appointment times, buffer times, rescheduling and cancellation. Owners and receptionists can transfer an upcoming appointment from a deactivated practitioner after the patient agrees. The visit keeps its booking ID and payment history. Import busy times from an external ICS calendar. Owners can test the first available appointment from the dashboard. |
 | Payments | Collect a Midtrans deposit, settle the remaining balance in cash or by bank transfer, and review the two receipts on one booking. Record a refund against a receipt and review gross receipts, cash intake and refunds for the day. |
 | Integrations | Link a practitioner's Google Calendar, generate Google Meet for virtual services, offer opt-in WhatsApp reminders through MultiWA and send signed booking webhooks. |
-| Operations | Install the tagged container or build from source, create the first owner, check database readiness, and run the backup and restore-drill commands. |
+| Operations | Install the tagged container or build from source, create the first owner, check database readiness, and run the backup, freshness check and restore-drill commands. |
 
 See the [changelog](CHANGELOG.md) for the release history and the [installation guide](README.md#self-hosting-guide) for supported deployment paths.
 

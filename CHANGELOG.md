@@ -1,8 +1,10 @@
 # NexCal changelog
 
-## Unreleased
+## 2.11.0
 
 - Owners can deactivate a practitioner or receptionist in **Tim Staf**. Former staff lose account access. Owners and receptionists can find upcoming visits with a deactivated practitioner, and the clinic keeps appointment history, balances and receipts. Existing accounts stay active when the database migration runs.
+- After a patient agrees, an owner or receptionist can use **Alihkan kunjungan** to move an upcoming visit to an available practitioner offering a matching service. The booking link, deposit and outstanding balance follow the visit. A slot conflict leaves the original appointment in place. The clinic can see who recorded the transfer.
+- Receipt reports preserve the practitioner and service assigned when each payment was collected. Upgrading from v2.10.0 assigns existing receipts to the practitioner and service on their booking and preserves both payment IDs and the cashier method. [Upgrade and rollback guide](docs/upgrades.md)
 - Operators can run `sh scripts/check-backup.sh BACKUP_DIRECTORY` on a recovery host to verify the latest completed backup's age and checksums. The default maximum age is 26 hours.
 - The return-visit study now runs with a receptionist account. Its Chrome rehearsal checks both booking flows at desktop and phone widths when the requested appointment time is already taken.
 
