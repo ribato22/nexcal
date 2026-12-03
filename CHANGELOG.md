@@ -1,5 +1,10 @@
 # NexCal changelog
 
+## 2.13.2
+
+- Clinic owners can choose **Buat ulang tautan pembayaran** in reservation details when v2.13.0 saved a booking without a Midtrans checkout link. NexCal checks the original order and quoted deposit before issuing a link. Reopening the details lets the owner retrieve that link again.
+- If a payment hold expired, NexCal checks that the original appointment is still available before reopening it. Existing receipts and the booking ID stay with the reservation. This release keeps the v2.13.1 database schema. [Upgrade guide](https://github.com/ribato22/nexcal/blob/v2.13.2/docs/upgrades.md)
+
 ## 2.13.1
 
 - Fix Midtrans Snap checkout in the Docker build. In v2.13.0 the patient form could save a paid service reservation and fail before creating its payment link. New reservations now receive their checkout link.
