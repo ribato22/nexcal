@@ -10,7 +10,9 @@ import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { addDays, startOfWeek, endOfWeek } from "date-fns";
 import { getDashboardScope, getDataScope, getDeskBookingFilter } from "@/lib/rbac";
-import { PaymentActionError, recordCashBalance, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
+import { auth } from "@/lib/auth";
+import { MidtransProvider } from "@/lib/payment/midtrans";
+import { applyMidtransStatus, PaymentActionError, recordCashBalance, recordMidtransPayment, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
 // ============================================================
 // Tipe & Interface
@@ -48,6 +50,7 @@ export interface BookingWithService {
   cancelReason: string | null;
   createdAt: Date;
   paymentStatus: string;
+  paymentGateway: string | null;
   totalPrice: number;
   dpAmount: number;
   amountReceived: number;
@@ -137,6 +140,7 @@ async function findBookingRows(
       cancelReason: true,
       createdAt: true,
       paymentStatus: true,
+      paymentGateway: true,
       totalPrice: true,
       dpAmount: true,
       legacyPaymentReview: true,
@@ -170,6 +174,70 @@ export async function retryDeliveryAction(id: string, channel: string) {
   const retried = await retryBookingLifecycle(id, channel, scope.currentUserId);
   revalidatePath("/admin/bookings");
   return retried;
+}
+
+type MidtransCheckResult =
+  | { success: true; message: string; booking: BookingWithService }
+  | { success: false; error: string; canCheckDana?: boolean };
+
+export async function checkMidtransStatusAction(bookingId: string, danaTransactionId?: string): Promise<MidtransCheckResult> {
+  try {
+    const ownerId = (await auth())?.user?.id;
+    if (!ownerId || typeof bookingId !== "string" || !bookingId || bookingId.length > 128) {
+      return { success: false, error: "Reservasi Midtrans tidak ditemukan atau akses pemilik diperlukan." };
+    }
+    const owner = { id: ownerId, role: "OWNER" as const, deactivatedAt: null };
+    const where: Prisma.BookingWhereInput = { id: bookingId, paymentGateway: "MIDTRANS", user: {
+      OR: [owner, { organization: { members: { some: owner } } }],
+    } };
+    const booking = await prisma.booking.findFirst({ where,
+      select: { totalPrice: true, dpAmount: true, user: { select: { organizationId: true } } },
+    });
+    if (!booking) return { success: false, error: "Reservasi Midtrans tidak ditemukan atau akses pemilik diperlukan." };
+    const organizationId = booking.user.organizationId;
+    const checked = await new MidtransProvider(organizationId).checkStatus(
+      bookingId, booking.dpAmount || booking.totalPrice, danaTransactionId,
+    );
+    const actor = { ownerId, organizationId };
+    let message: string;
+    switch (checked.status) {
+      case "NOT_FOUND":
+        return { success: false, canCheckDana: true, error: "Transaksi belum ditemukan di Midtrans. Periksa riwayat transaksi atau coba lagi setelah pasien membayar." };
+      case "REJECTED":
+      case "IGNORED":
+      case "UNAVAILABLE":
+        return { success: false, error: "Status pembayaran belum dapat diverifikasi. Periksa detail transaksi di Midtrans, lalu coba lagi." };
+      case "PAID":
+        await recordMidtransPayment(bookingId, checked.amount, checked.receivedAt, actor);
+        message = "Pembayaran Midtrans terverifikasi.";
+        break;
+      case "PENDING":
+        message = "Midtrans masih menunggu penyelesaian pembayaran.";
+        break;
+      default: {
+        const messages = {
+          EXPIRED: "Transaksi di Midtrans sudah kedaluwarsa.",
+          DENIED_OR_CANCELLED: "Midtrans melaporkan transaksi ditolak atau dibatalkan.",
+          FAILED: "Midtrans melaporkan transaksi gagal.",
+          REVIEW: "Transaksi Midtrans memerlukan peninjauan.",
+        };
+        message = messages[checked.status];
+        await applyMidtransStatus(bookingId, checked.status, actor);
+      }
+    }
+    const [fresh] = await findBookingRows({ AND: [where, { user: { organizationId } }] }, "asc");
+    if (!fresh) return { success: false, error: "Reservasi atau akses pemilik telah berubah. Muat ulang daftar reservasi." };
+    if (checked.status === "PAID" && fresh.status === "CANCELLED") {
+      message = "Pembayaran Midtrans tercatat pada reservasi yang dibatalkan. Tinjau penerimaan ini sebelum menyepakati jadwal baru.";
+    }
+    revalidatePath("/admin/bookings");
+    revalidatePath("/admin/dashboard");
+    revalidatePath("/admin/reports");
+    return { success: true, message, booking: fresh };
+  } catch (error) {
+    return { success: false, error: error instanceof PaymentActionError ? error.message :
+      "Pemeriksaan belum selesai. Silakan cek status Midtrans kembali." };
+  }
 }
 
 // ============================================================

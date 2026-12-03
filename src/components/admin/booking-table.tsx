@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
+import { checkMidtransStatusAction, updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
 import { PaymentDetails, formatRupiah } from "@/components/booking/payment-details";
 import { format } from "date-fns";
 import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
@@ -81,8 +81,62 @@ function WhatsAppReminder({ booking, timeZone }: { booking: BookingWithService; 
   return <strong>{booking.status === "PENDING" ? "Menunggu konfirmasi" : "Tidak terjadwal"}</strong>;
 }
 
-function BookingDetail({ booking, timeZone, onClose, onRescheduled, onTransfer }: {
+function MidtransStatusCheck({ booking, keepInDetail }: {
+  booking: BookingWithService; keepInDetail: (row: BookingWithService) => void;
+}) {
+  const [checking, startCheck] = useTransition();
+  const [feedback, setFeedback] = useState<{ message?: string; error?: string }>({});
+  const [showDanaInput, setShowDanaInput] = useState(false);
+  const [danaTransactionId, setDanaTransactionId] = useState("");
+  const danaId = useId();
+
+  function check() {
+    if (checking) return;
+    keepInDetail(booking);
+    setFeedback({});
+    startCheck(async () => {
+      try {
+        const result = await checkMidtransStatusAction(booking.id, showDanaInput ? danaTransactionId.trim() || undefined : undefined);
+        if (!result.success) {
+          if (result.canCheckDana) setShowDanaInput(true);
+          setFeedback({ error: result.error });
+          return;
+        }
+        keepInDetail(result.booking);
+        setFeedback({ message: result.message });
+      } catch {
+        setFeedback({ error: "Hasil pemeriksaan belum diterima. Coba cek status Midtrans lagi." });
+      }
+    });
+  }
+
+  return <form className="mt-1" onSubmit={event => { event.preventDefault(); check(); }}>
+    <div className="flex flex-wrap items-center gap-x-4">
+      <button type="submit" className="ops-detail-trigger disabled:opacity-60" disabled={checking}>
+        Cek status Midtrans
+      </button>
+      <button type="button" className="text-sm text-[var(--nc-muted)] underline underline-offset-2"
+        aria-controls={danaId} aria-expanded={showDanaInput} disabled={checking} onClick={() => setShowDanaInput(!showDanaInput)}>
+        Bayar dengan DANA?
+      </button>
+    </div>
+    <div id={danaId} hidden={!showDanaInput} className="mt-2">
+      <label className="block">
+        ID transaksi DANA (opsional)
+        <input className="mt-1 block w-full rounded-lg border border-[var(--nc-line)] px-3 py-2"
+          value={danaTransactionId} onChange={event => setDanaTransactionId(event.target.value)} maxLength={128}
+          aria-describedby={`${danaId}-hint`} autoComplete="off" autoCapitalize="none" spellCheck={false} enterKeyHint="go" disabled={checking} />
+      </label>
+      <p id={`${danaId}-hint`}>Salin Transaction ID dari detail transaksi di dasbor Midtrans.</p>
+    </div>
+    <p role="status">{checking ? "Memeriksa pembayaran di Midtrans…" : feedback.message}</p>
+    {feedback.error && <p role="alert">{feedback.error}</p>}
+  </form>;
+}
+
+function BookingDetail({ booking, timeZone, onClose, onRescheduled, onTransfer, keepCheckedInDetail }: {
   booking: BookingWithService; timeZone: string; onClose: () => void; onRescheduled?: () => void; onTransfer?: () => void;
+  keepCheckedInDetail?: (row: BookingWithService) => void;
 }) {
   const visitDay = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone });
   const reminder = booking.whatsappReminder;
@@ -102,7 +156,10 @@ function BookingDetail({ booking, timeZone, onClose, onRescheduled, onTransfer }
       </section>
       {onRescheduled && booking.canRescheduleAtDesk &&
         <section><h3>Jadwalkan ulang</h3><ReceptionReschedule key={booking.startTime.toISOString()} id={booking.id} startTime={booking.startTime} timeZone={timeZone} onSaved={onRescheduled} /></section>}
-      <section><h3>Pembayaran</h3><PaymentDetails booking={booking} /></section>
+      <section><h3>Pembayaran</h3><PaymentDetails booking={booking} />
+        {keepCheckedInDetail && booking.paymentGateway === "MIDTRANS" &&
+          <MidtransStatusCheck booking={booking} keepInDetail={keepCheckedInDetail} />}
+      </section>
       {booking.transfers.length > 0 && <section><h3>Riwayat pengalihan</h3>
         <ul className="ops-transfer-history">{booking.transfers.map((transfer, index) => <li key={index}>
           <strong>{transfer.fromProviderName} → {transfer.toProviderName}</strong>
@@ -288,7 +345,7 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
             <h2 id={reviewTitleId} className="font-semibold">Rekonsiliasi pembayaran lama</h2>
             <p className="mt-2">{booking.patientName} · {booking.serviceType.name}</p>
             <div className="mt-3"><PaymentDetails booking={booking} /></div>
-            <p className="mt-3 text-slate-600 dark:text-slate-400">Periksa bukti kasir dan riwayat Midtrans. Jika transaksi online belum tercatat, kirim ulang notifikasi dari Midtrans sebelum melanjutkan.</p>
+            <p className="mt-3 text-slate-600 dark:text-slate-400">Periksa bukti kasir dan riwayat Midtrans. Jika transaksi online belum tercatat, pemilik dapat memilih Cek status Midtrans di detail reservasi atau mengirim ulang notifikasi dari Midtrans.</p>
             <fieldset className="mt-4 space-y-2" disabled={isPending}>
               <legend className="mb-2 font-medium">Hasil pemeriksaan bukti</legend>
               <label className="flex items-start gap-2">
@@ -504,14 +561,15 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention }: {
   const reception = role === "RECEPTIONIST";
   const canManageSchedule = reception || role === "OWNER";
   const [notice, setNotice] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<{ id: string; checked?: BookingWithService } | null>(null);
   const [transferId, setTransferId] = useState<string | null>(null);
-  const selected = bookings.find(b => b.id === selectedId);
+  // A verified payment may move the open booking out of the current status filter.
+  const selected = detail && (bookings.find(b => b.id === detail.id) ?? (role === "OWNER" ? detail.checked : undefined));
   const transfer = canManageSchedule && bookings.find(b => b.id === transferId && b.canTransferAtDesk);
   function scheduleAction(booking: BookingWithService) {
     if (!canManageSchedule) return null;
     if (booking.canRescheduleAtDesk) return <button type="button" className="ops-detail-trigger" aria-haspopup="dialog"
-      aria-label={`Jadwalkan ulang ${booking.patientName}`} onClick={() => setSelectedId(booking.id)}>Jadwalkan ulang</button>;
+      aria-label={`Jadwalkan ulang ${booking.patientName}`} onClick={() => setDetail({ id: booking.id })}>Jadwalkan ulang</button>;
     return booking.canTransferAtDesk && <button type="button" className="ops-detail-trigger"
       aria-label={`Alihkan kunjungan ${booking.patientName}`} aria-haspopup="dialog" onClick={() => setTransferId(booking.id)}>Alihkan kunjungan</button>;
   }
@@ -522,7 +580,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention }: {
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") router.refresh(); }, 15000);
     return () => window.clearInterval(timer);
   }, [waiting, router]);
-  if (bookings.length === 0) {
+  if (bookings.length === 0 && !selected) {
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 py-16 dark:border-slate-700">
         {notice && <p role="status" className="ops-notice">{notice}</p>}
@@ -553,7 +611,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention }: {
             <tr key={b.id}>
               <td>
                 <button className="ops-detail-trigger" aria-label={`Detail reservasi ${b.patientName}`} aria-haspopup="dialog"
-                  onClick={() => setSelectedId(b.id)}>{b.patientName}</button><p>{b.patientPhone}</p>
+                  onClick={() => setDetail({ id: b.id })}>{b.patientName}</button><p>{b.patientPhone}</p>
                 <span className="ops-service-mark"><i aria-hidden="true" style={{backgroundColor: b.serviceType.color || "var(--nc-accent)"}} />{b.serviceType.name}</span>
               </td>
               <td>
@@ -579,7 +637,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention }: {
           <div key={b.id} className="p-4">
             <div className="flex items-start justify-between">
               <div>
-                <button type="button" className="ops-detail-trigger" aria-label={`Detail reservasi ${b.patientName}`} aria-haspopup="dialog" onClick={() => setSelectedId(b.id)}>
+                <button type="button" className="ops-detail-trigger" aria-label={`Detail reservasi ${b.patientName}`} aria-haspopup="dialog" onClick={() => setDetail({ id: b.id })}>
                   {b.patientName}
                 </button>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{b.patientPhone}</p>
@@ -622,9 +680,10 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention }: {
       {transfer && <BookingTransferDialog key={transfer.id} booking={transfer} timeZone={timeZone} onClose={() => setTransferId(null)} onSaved={providerName => {
         setNotice(`Kunjungan ${transfer.patientName} dialihkan ke ${providerName}.`); setTransferId(null); router.refresh();
       }} />}
-      {selected && <BookingDetail booking={selected} timeZone={timeZone} onClose={() => setSelectedId(null)}
-        onTransfer={canManageSchedule && selected.canTransferAtDesk ? () => { setTransferId(selected.id); setSelectedId(null); } : undefined} onRescheduled={canManageSchedule ? () => {
-        setNotice(`Jadwal kunjungan ${selected.patientName} telah diperbarui.`); setSelectedId(null); router.refresh();
+      {selected && <BookingDetail key={selected.id} booking={selected} timeZone={timeZone} onClose={() => setDetail(null)}
+        keepCheckedInDetail={role === "OWNER" ? row => setDetail(current => current?.id === row.id ? { id: row.id, checked: row } : current) : undefined}
+        onTransfer={canManageSchedule && selected.canTransferAtDesk ? () => { setTransferId(selected.id); setDetail(null); } : undefined} onRescheduled={canManageSchedule ? () => {
+        setNotice(`Jadwal kunjungan ${selected.patientName} telah diperbarui.`); setDetail(null); router.refresh();
       } : undefined} />}
     </div>
   );

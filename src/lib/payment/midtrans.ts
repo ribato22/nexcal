@@ -18,6 +18,9 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
 const rupiah = /^\d{1,16}(?:\.0{1,2})?$/;
+function isDanaTransactionId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
 const signedNotification = z.object({
   order_id: z.string().max(50).regex(/^NEXCAL-[A-Za-z0-9_-]+$/),
   status_code: z.string().regex(/^\d{3}$/),
@@ -25,7 +28,7 @@ const signedNotification = z.object({
   signature_key: z.string().regex(/^[0-9a-fA-F]{128}$/),
   payment_type: z.string().optional(),
   transaction_id: z.string().optional(),
-}).refine(data => data.payment_type !== "dana" || /^[A-Za-z0-9_-]{1,128}$/.test(data.transaction_id ?? ""));
+}).refine(data => data.payment_type !== "dana" || isDanaTransactionId(data.transaction_id));
 type MidtransNotification = z.infer<typeof signedNotification>;
 
 export function parseMidtransNotification(input: unknown): MidtransNotification | null {
@@ -33,9 +36,11 @@ export function parseMidtransNotification(input: unknown): MidtransNotification 
   return result.success ? result.data : null;
 }
 
-type VerifiedNotification =
+type VerifiedMidtransStatus =
   | { status: "PAID"; amount: number; receivedAt: Date | null }
   | { status: "PENDING" | "FAILED" | "EXPIRED" | "DENIED_OR_CANCELLED" | "REVIEW" | "IGNORED" | "REJECTED" | "UNAVAILABLE" };
+
+type MidtransLookup = VerifiedMidtransStatus | { status: "NOT_FOUND" };
 
 function orderIdForBooking(bookingId: string) {
   return `NEXCAL-${bookingId}`;
@@ -50,7 +55,7 @@ function receiptTime(timestamp: unknown): Date | null {
   return new Date(wallTime + "+07:00");
 }
 
-function readVerifiedStatus(data: Record<string, unknown>, amount: number): VerifiedNotification {
+function readVerifiedStatus(data: Record<string, unknown>, amount: number): VerifiedMidtransStatus {
   if (typeof data.transaction_status !== "string" || typeof data.status_code !== "string" ||
       !/^2\d\d$/.test(data.status_code)) return { status: "UNAVAILABLE" };
   const status = data.transaction_status.toLowerCase();
@@ -91,6 +96,39 @@ function readVerifiedStatus(data: Record<string, unknown>, amount: number): Veri
     default:
       return { status: "IGNORED" };
   }
+}
+
+async function getOrderStatus(
+  config: { serverKey: string; isProduction: boolean },
+  orderId: string,
+  expectedAmount: number,
+  danaTransactionId?: string,
+): Promise<MidtransLookup> {
+  const authString = Buffer.from(`${config.serverKey}:`).toString("base64");
+  const apiBase = config.isProduction ? "https://api.midtrans.com" : "https://api.sandbox.midtrans.com";
+  const lookupId = danaTransactionId ?? orderId;
+  const response = await fetch(`${apiBase}/v2/${encodeURIComponent(lookupId)}/status`, {
+    headers: {
+      Accept: "application/json", Authorization: `Basic ${authString}`,
+      ...(danaTransactionId && { "transaction-source": "SNAP_API" }),
+    },
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (response.status === 404) return { status: "NOT_FOUND" };
+  if (!response.ok) return { status: "UNAVAILABLE" };
+
+  const data = await response.json();
+  if (data?.status_code === "404") return { status: "NOT_FOUND" };
+  if (!data || data.order_id !== orderId || data.currency !== "IDR" ||
+      Boolean(danaTransactionId) !== (data.payment_type === "dana") ||
+      (danaTransactionId && data.transaction_id !== danaTransactionId) ||
+      typeof data.gross_amount !== "string" || !rupiah.test(data.gross_amount) ||
+      Number(data.gross_amount) !== expectedAmount) {
+    return { status: "UNAVAILABLE" };
+  }
+  return readVerifiedStatus(data, expectedAmount);
 }
 
 // ============================================================
@@ -195,16 +233,29 @@ export class MidtransProvider implements PaymentProvider {
     }
   }
 
+  async checkStatus(bookingId: string, expectedAmount: number, danaTransactionId?: string): Promise<MidtransLookup> {
+    if (!Number.isSafeInteger(expectedAmount) || expectedAmount <= 0 ||
+        (danaTransactionId !== undefined && !isDanaTransactionId(danaTransactionId))) {
+      return { status: "REJECTED" };
+    }
+    try {
+      const config = await getMidtransConfig(this.organizationId);
+      if (!config) return { status: "UNAVAILABLE" };
+      return await getOrderStatus(config, orderIdForBooking(bookingId), expectedAmount, danaTransactionId);
+    } catch {
+      return { status: "UNAVAILABLE" };
+    }
+  }
+
   async verifyNotification(
     notification: MidtransNotification,
     bookingId: string,
     expectedAmount: number,
-  ): Promise<VerifiedNotification> {
+  ): Promise<VerifiedMidtransStatus> {
     const orderId = orderIdForBooking(bookingId);
     // Snap DANA requires its provider transaction ID. Other methods use the current status of the order.
-    const isDana = notification.payment_type === "dana";
-    const lookupId = isDana ? notification.transaction_id : orderId;
-    if (!lookupId || notification.order_id !== orderId || !Number.isSafeInteger(expectedAmount) ||
+    const danaId = notification.payment_type === "dana" ? notification.transaction_id : undefined;
+    if ((notification.payment_type === "dana" && !danaId) || notification.order_id !== orderId || !Number.isSafeInteger(expectedAmount) ||
         expectedAmount <= 0 || Number(notification.gross_amount) !== expectedAmount) {
       return { status: "REJECTED" };
     }
@@ -221,30 +272,8 @@ export class MidtransProvider implements PaymentProvider {
         return { status: "REJECTED" };
       }
 
-      const authString = Buffer.from(`${config.serverKey}:`).toString("base64");
-      const apiBase = config.isProduction
-        ? "https://api.midtrans.com"
-        : "https://api.sandbox.midtrans.com";
-
-      const response = await fetch(`${apiBase}/v2/${encodeURIComponent(lookupId)}/status`, {
-        headers: {
-          Accept: "application/json", Authorization: `Basic ${authString}`,
-          ...(isDana && { "transaction-source": "SNAP_API" }),
-        },
-        cache: "no-store",
-        redirect: "error",
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!response.ok) return { status: "UNAVAILABLE" };
-
-      const data = await response.json();
-      if (!data || data.order_id !== orderId || data.currency !== "IDR" ||
-          isDana !== (data.payment_type === "dana") || (isDana && data.transaction_id !== lookupId) ||
-          typeof data.gross_amount !== "string" || !rupiah.test(data.gross_amount) ||
-          Number(data.gross_amount) !== expectedAmount) {
-        return { status: "UNAVAILABLE" };
-      }
-      return readVerifiedStatus(data, expectedAmount);
+      const result = await getOrderStatus(config, orderId, expectedAmount, danaId);
+      return result.status === "NOT_FOUND" ? { status: "UNAVAILABLE" } : result;
     } catch {
       return { status: "UNAVAILABLE" };
     }

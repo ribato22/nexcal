@@ -56,6 +56,7 @@ jobs:
       - run: node --import tsx --test tests/booking-reminder-browser.test.ts
       - run: node --import tsx --test tests/backup-restore.integration.test.ts
       - run: npm run test:payments
+      - run: node --import tsx --test tests/midtrans-status-browser.test.ts
       - run: node --import tsx --test tests/integration-settings-privacy.integration.test.ts
       - run: |
           for timezone in UTC Asia/Jakarta America/Los_Angeles; do
