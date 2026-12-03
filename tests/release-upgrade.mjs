@@ -179,7 +179,8 @@ try {
   assert.equal(sql("SELECT payment_status FROM bookings"), "PARTIAL");
   browser = await chromium.launch(process.env.NEXCAL_BROWSER_EXECUTABLE
     ? { executablePath: process.env.NEXCAL_BROWSER_EXECUTABLE } : { channel: "chrome" });
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   await page.goto(origin + "/login");
   await page.getByLabel("Email", { exact: true }).fill(login);
   await page.getByLabel("Kata sandi", { exact: true }).fill(password);
@@ -192,6 +193,8 @@ try {
   assert.equal((await settled).status(), 200);
   const baseline = snapshot();
   const grossExport = await reports(page, baseline);
+  // Keep the authenticated session, while releasing the old build's pending client navigations.
+  await page.close();
   console.log(JSON.stringify({ phase: "before", ...before, ...baseline }));
   env.NEXCAL_IMAGE = toImage;
   boot();
@@ -216,8 +219,9 @@ try {
   defaults();
   assert.deepEqual(snapshot(), baseline);
   await waitForPublicWebhook();
-  assert.deepEqual(await reports(page, baseline), grossExport);
-  if (before.version === "2.9.0") await checkCashierMigration(page, baseline);
+  const reportPage = await context.newPage();
+  assert.deepEqual(await reports(reportPage, baseline), grossExport);
+  if (before.version === "2.9.0") await checkCashierMigration(reportPage, baseline);
   console.log(JSON.stringify({ phase: "upgraded", ...after, ...snapshot() }));
   await Promise.all([callback(), callback()]);
   compose(["restart", "app"]);
@@ -226,8 +230,8 @@ try {
   await callback();
   defaults();
   assert.deepEqual(snapshot(), baseline);
-  assert.deepEqual(await reports(page, baseline), grossExport);
-  const migrated = before.version === "2.9.0" ? await checkCashierMigration(page, baseline) : {};
+  assert.deepEqual(await reports(reportPage, baseline), grossExport);
+  const migrated = before.version === "2.9.0" ? await checkCashierMigration(reportPage, baseline) : {};
   console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(), reports: grossExport, addedMigrations: added, ...migrated }));
 } finally {
   try { await browser?.close(); }
