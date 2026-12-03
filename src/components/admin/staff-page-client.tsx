@@ -3,7 +3,7 @@
 import { OperationsDialog } from "./operations-dialog";
 
 import { useState, useActionState, useTransition } from "react";
-import { createStaffAction, updateStaffAction, deleteStaffAction, type CreateStaffResult } from "@/actions/staff";
+import { createStaffAction, updateStaffAction, deactivateStaffAction, type CreateStaffResult } from "@/actions/staff";
 import { format } from "date-fns";
 import { id as idLocale } from "date-fns/locale";
 
@@ -13,6 +13,7 @@ interface StaffMember {
   email: string;
   role: string;
   createdAt: Date;
+  deactivatedAt: Date | null;
   _count: { serviceTypes: number; bookings: number };
 }
 
@@ -28,10 +29,9 @@ function RoleBadge({ role }: { role: string }) {
 function StaffCardActions({ member }: { member: StaffMember }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deactivateOpen, setDeactivateOpen] = useState(false);
 
-  // Don't show actions for OWNER
-  if (member.role === "OWNER") return null;
+  if (member.role === "OWNER" || member.deactivatedAt) return null;
 
   return (
     <div data-dialog-host className="ops-person-action relative" onKeyDown={event => { if (event.key === "Escape") { setMenuOpen(false); event.currentTarget.querySelector("button")?.focus(); } }}>
@@ -59,20 +59,20 @@ function StaffCardActions({ member }: { member: StaffMember }) {
               Edit Staf
             </button>
             <button
-              onClick={() => { setMenuOpen(false); setDeleteOpen(true); }}
+              onClick={() => { setMenuOpen(false); setDeactivateOpen(true); }}
               className="flex w-full items-center gap-2 px-4 py-2 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/30"
             >
               <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
+                <circle cx="12" cy="12" r="8.5" /><path strokeLinecap="round" d="M6 6l12 12" />
               </svg>
-              Hapus Staf
+              Nonaktifkan staf
             </button>
           </div>
         </>
       )}
 
       {editOpen && <EditStaffModal member={member} onClose={() => setEditOpen(false)} />}
-      {deleteOpen && <DeleteStaffDialog member={member} onClose={() => setDeleteOpen(false)} />}
+      {deactivateOpen && <DeactivateStaffDialog member={member} onClose={() => setDeactivateOpen(false)} />}
     </div>
   );
 }
@@ -188,16 +188,16 @@ function EditStaffModal({ member, onClose }: { member: StaffMember; onClose: () 
 }
 
 // ============================================================
-// Delete Staff Dialog
+// Deactivate staff
 // ============================================================
 
-function DeleteStaffDialog({ member, onClose }: { member: StaffMember; onClose: () => void }) {
+function DeactivateStaffDialog({ member, onClose }: { member: StaffMember; onClose: () => void }) {
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
-  function handleDelete() {
+  function handleDeactivate() {
     startTransition(async () => {
-      const result = await deleteStaffAction(member.id);
+      const result = await deactivateStaffAction(member.id);
       if (result.success) {
         onClose();
       } else {
@@ -207,11 +207,13 @@ function DeleteStaffDialog({ member, onClose }: { member: StaffMember; onClose: 
   }
 
   return (
-    <OperationsDialog label="Hapus Staf?" onClose={onClose}>
+    <OperationsDialog label="Nonaktifkan staf?" onClose={onClose}>
       <div className="mx-4 w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
-        <h3 className="text-lg font-bold text-slate-900 dark:text-white">Hapus Staf?</h3>
+        <h3 className="text-lg font-bold text-slate-900 dark:text-white">Nonaktifkan staf?</h3>
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-          Apakah Anda yakin ingin menghapus <strong>{member.name}</strong> ({member.email})? Semua layanan dan data terkait staf ini akan dihapus.
+          <strong>{member.name}</strong> akan kehilangan akses ke NexCal.
+          {member.role === "STAFF" && " Pasien tidak dapat membuat janji baru dengan praktisi ini. Periksa kunjungan mendatang di halaman Reservasi."}
+          {" "}Riwayat kunjungan dan pembayaran tetap tersimpan.
         </p>
         {error && (
           <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-400">
@@ -224,10 +226,10 @@ function DeleteStaffDialog({ member, onClose }: { member: StaffMember; onClose: 
           >
             Batal
           </button>
-          <button onClick={handleDelete} disabled={isPending}
+          <button onClick={handleDeactivate} disabled={isPending}
             className="flex-1 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
           >
-            {isPending ? "Menghapus..." : "Hapus"}
+            {isPending ? "Menonaktifkan..." : "Nonaktifkan"}
           </button>
         </div>
       </div>
@@ -357,7 +359,7 @@ export function StaffPageClient({ members }: { members: StaffMember[] }) {
             <li key={member.id} className="ops-person">
               <div className="ops-person-identity">
                 <span className="ops-avatar" aria-hidden="true">{member.name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase()}</span>
-                <div><h3>{member.name}</h3><p>{member.email}</p></div>
+                <div><h3>{member.name}</h3><p>{member.email}</p>{member.deactivatedAt && <span className="ops-pill">Nonaktif</span>}</div>
               </div>
               <RoleBadge role={member.role} />
               <dl className="ops-person-facts">

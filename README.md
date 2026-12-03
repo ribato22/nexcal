@@ -75,6 +75,8 @@ Open **Dashboard → Tinjau pembayaran** to find bookings with a payment that ne
 
 **Front desk.** An owner can open **Tim Staf → Tambah Staf** and choose **Resepsionis**. Under **Reservasi**, the receptionist can choose **Hari ini** or **Besok** in the clinic's time zone and search appointments across practitioners. Results show up to 25 visits per page. Open a visit to save a new date and time. The patient keeps their own rescheduling allowance. Cash collection, financial reports and integration settings require a separate authorized account.
 
+In source builds after v2.10.0, choose **Tim Staf → Nonaktifkan staf** when a team member leaves. This ends account access and removes the practitioner from public booking. Existing visits, outstanding balances and receipts stay with the original practitioner. Owners and receptionists can open **Reservasi → Kunjungan praktisi nonaktif** to contact patients with upcoming appointments. The clinic decides how to handle each visit.
+
 **Recording refunds.** After the clinic has returned money to a patient, select the booking in **Laporan penerimaan** and choose **Catat pengembalian dana**. Select the original receipt, enter the amount, the time the money was returned in the clinic’s time zone, and the reason. NexCal records the staff member and keeps the original receipt. A repeated Midtrans notification does not create a refund entry. For daily closing, compare the gross receipts and refund totals for that day. For example, two receipts of Rp175,000 on Monday produce Monday gross receipts of Rp350,000. Returning Rp175,000 on Tuesday appears in Tuesday’s refund column and leaves Rp175,000 across the booking before fees.
 
 ### 💻 Virtual Consultations (Google Meet)

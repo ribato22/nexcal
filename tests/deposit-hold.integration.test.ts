@@ -24,7 +24,7 @@ test("an expired online reservation releases its slot and late settlement never 
     endTime: new Date(+startTime + 1800000), patientName: "QA", patientPhone: "0000000000",
     totalPrice: 350000, dpAmount: 175000, paymentGateway: "MIDTRANS" };
   const old = await prisma.booking.create({ data: { ...visit, paymentDueAt: new Date(Date.now() - 60000) } });
-  await assert.rejects(recordCashBalance(old.id, scope, 350000, "CASH"), /batas|berakhir/i);
+  await assert.rejects(recordCashBalance(old.id, provider.id, 350000, "CASH"), /batas|berakhir/i);
   await expireDepositHolds(prisma, { userId: provider.id });
   const expired = await prisma.booking.findUniqueOrThrow({ where: { id: old.id } });
   assert.deepEqual([expired.status, expired.paymentStatus], ["CANCELLED", "FAILED"]);

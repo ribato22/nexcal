@@ -2,7 +2,7 @@
 
 import { auth } from "@/lib/auth";
 import { getGCalConfig } from "@/lib/gcal";
-import { clearCalendarLink } from "@/lib/gcal-link";
+import { clearCalendarConnection } from "@/lib/gcal-link";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 
@@ -38,13 +38,7 @@ export async function disconnectGCal(): Promise<{ success: boolean }> {
 
   const result = await prisma.user.updateMany({
     where: { id: session.user.id, organizationId: session.user.organizationId },
-    data: {
-      ...clearCalendarLink,
-      googleAccessToken: null,
-      googleCalendarGrantId: null,
-      googleRefreshToken: null,
-      googleTokenExpiry: null,
-    },
+    data: clearCalendarConnection,
   });
 
   revalidatePath("/admin/settings");

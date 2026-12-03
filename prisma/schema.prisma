@@ -58,6 +58,7 @@ model User {
   hashedPassword String   @map("hashed_password")
   name           String
   role           Role     @default(STAFF)
+  deactivatedAt  DateTime? @map("deactivated_at")
   clinicName     String?  @map("clinic_name")
   clinicAddress  String?  @map("clinic_address")
   phone          String?

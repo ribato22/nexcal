@@ -9,7 +9,7 @@ import { hash } from "bcryptjs";
 import { addDays, addMinutes, format, setHours, startOfDay } from "date-fns";
 import { chromium, type Page } from "playwright-core";
 
-test("an owner creates a receptionist who reschedules two practitioners' visits", { timeout: 180_000 }, async t => {
+test("a receptionist reschedules visits and the owner deactivates staff without losing those visits", { timeout: 180_000 }, async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a migrated, disposable PostgreSQL database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   const { prisma } = await import("../src/lib/prisma");
@@ -17,6 +17,7 @@ test("an owner creates a receptionist who reschedules two practitioners' visits"
   const password = randomUUID();
   const ownerEmail = `owner-${key}@example.invalid`;
   const deskEmail = `desk-${key}@example.invalid`;
+  const practitionerEmail = `practitioner-${key}@example.invalid`;
   const day = addDays(startOfDay(new Date()), 3);
   const targetDay = addDays(day, 1);
   const dateKey = (date: Date) => format(date, "yyyy-MM-dd");
@@ -32,8 +33,8 @@ test("an owner creates a receptionist who reschedules two practitioners' visits"
     role: "OWNER", organizationId: clinic.id } });
   const visits: Booking[] = [];
   for (const [provider, patient] of [["Dr. Intan", "Ayu Simulasi"], ["Dr. Budi", "Bima Simulasi"]]) {
-    const member = await prisma.user.create({ data: { email: randomUUID() + "@example.invalid", name: provider,
-      hashedPassword: "unused", role: "STAFF", organizationId: clinic.id,
+    const member = await prisma.user.create({ data: { email: provider === "Dr. Intan" ? practitionerEmail : randomUUID() + "@example.invalid", name: provider,
+      hashedPassword: await hash(password, 4), role: "STAFF", organizationId: clinic.id,
       dateOverrides: { create: { date: new Date(dateKey(targetDay)), isBlocked: false, startTime: "09:00", endTime: "12:00" } },
       serviceTypes: { create: { name: "Konsultasi", duration: 30 } } }, include: { serviceTypes: true } });
     const startTime = setHours(day, 9);
@@ -66,6 +67,7 @@ test("an owner creates a receptionist who reschedules two practitioners' visits"
     ? { executablePath: process.env.NEXCAL_BROWSER_EXECUTABLE } : { channel: "chrome" });
   t.after(() => browser.close());
   async function login(page: Page, email: string) {
+    page.setDefaultTimeout(20_000);
     await page.goto(origin + "/login");
     await page.getByLabel("Email", { exact: true }).fill(email);
     await page.getByLabel("Kata sandi", { exact: true }).fill(password);
@@ -82,6 +84,7 @@ test("an owner creates a receptionist who reschedules two practitioners' visits"
   await form.getByLabel(/Kata sandi/).fill(password);
   await form.getByRole("button", { name: "Tambah Staf", exact: true }).click();
   await form.waitFor({ state: "hidden" });
+  await owner.getByRole("dialog", { name: "Staf berhasil ditambahkan" }).getByRole("button", { name: "Tutup" }).click();
 
   const desk = await browser.newPage({ viewport: { width: 1280, height: 850 }, locale: "id-ID", reducedMotion: "reduce" });
   await login(desk, deskEmail);
@@ -152,4 +155,47 @@ test("an owner creates a receptionist who reschedules two practitioners' visits"
   }
   await desk.goto(origin + "/admin/settings");
   await desk.waitForURL("**/admin/bookings");
+
+  const practitioner = await browser.newPage();
+  await login(practitioner, practitionerEmail);
+  await practitioner.waitForURL("**/admin/dashboard");
+  async function currentSession(page: Page) {
+    const response = await page.request.get(origin + "/api/auth/session");
+    assert.equal(response.status(), 200);
+    return response.json();
+  }
+  assert.equal((await currentSession(practitioner)).user.email, practitionerEmail);
+  assert.equal((await currentSession(desk)).user.email, deskEmail);
+
+  async function deactivate(name: string) {
+    await owner.getByRole("button", { name: "Aksi staf " + name, exact: true }).click();
+    await owner.getByRole("button", { name: "Nonaktifkan staf", exact: true }).click();
+    const confirmation = owner.getByRole("dialog");
+    await confirmation.getByRole("button", { name: "Nonaktifkan", exact: true }).click();
+    await confirmation.waitFor({ state: "hidden" });
+    await owner.getByRole("listitem").filter({ has: owner.getByRole("heading", { name, exact: true }) })
+      .getByText("Nonaktif", { exact: true }).waitFor();
+  }
+  async function verifyRevoked(page: Page, email: string) {
+    await page.goto(origin + "/admin/bookings");
+    await page.waitForURL(url => url.pathname === "/login");
+    assert.equal(await currentSession(page), null);
+    await login(page, email);
+    await page.getByText("Email atau password salah. Silakan coba lagi.", { exact: true }).waitFor();
+    assert.equal(await currentSession(page), null);
+  }
+
+  await deactivate("Dr. Intan");
+  await verifyRevoked(practitioner, practitionerEmail);
+  await desk.goto(origin + "/admin/bookings");
+  await desk.getByRole("link", { name: /Kunjungan praktisi nonaktif/i }).click();
+  await desk.getByRole("heading", { name: "Kunjungan praktisi nonaktif", exact: true }).waitFor();
+  await desk.getByRole("button", { name: "Detail reservasi Ayu Simulasi", exact: true }).waitFor();
+  assert.equal(await desk.getByRole("button", { name: "Detail reservasi Bima Simulasi", exact: true }).count(), 0);
+  if (evidence) await desk.screenshot({ path: join(evidence, "kunjungan-praktisi-nonaktif-hp.png"), animations: "disabled",
+    style: "nextjs-portal { display:none }" });
+  await deactivate("Rani Resepsionis");
+  if (evidence) await owner.screenshot({ path: join(evidence, "staf-nonaktif-desktop.png"), animations: "disabled",
+    style: "nextjs-portal { display:none }" });
+  await verifyRevoked(desk, deskEmail);
 });

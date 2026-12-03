@@ -23,11 +23,15 @@ export const clearCalendarLink = {
   googleLinkHash: null, googleLinkVerifier: null, googleLinkExpiresAt: null,
 };
 
+export const clearCalendarConnection = {
+  ...clearCalendarLink, googleAccessToken: null, googleCalendarGrantId: null, googleRefreshToken: null, googleTokenExpiry: null,
+};
+
 export async function startCalendarLink(actor: CalendarActor) {
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const result = await prisma.user.updateMany({
-    where: { id: actor.id, organizationId: actor.organizationId, role: { not: "RECEPTIONIST" } },
+    where: { id: actor.id, organizationId: actor.organizationId, deactivatedAt: null, role: { not: "RECEPTIONIST" } },
     data: {
       googleLinkHash: stateHash(actor, state), googleLinkVerifier: verifier,
       googleLinkExpiresAt: new Date(Date.now() + linkLifetimeMs),
@@ -39,7 +43,7 @@ export async function startCalendarLink(actor: CalendarActor) {
 
 export async function claimCalendarLink(actor: CalendarActor, state: string) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(state)) return null;
-  const where = { id: actor.id, organizationId: actor.organizationId, role: { not: "RECEPTIONIST" as const }, googleLinkHash: stateHash(actor, state) };
+  const where = { id: actor.id, organizationId: actor.organizationId, deactivatedAt: null, role: { not: "RECEPTIONIST" as const }, googleLinkHash: stateHash(actor, state) };
   const row = await prisma.user.findFirst({ where, select: { googleLinkVerifier: true } });
   if (!row?.googleLinkVerifier) return null;
 

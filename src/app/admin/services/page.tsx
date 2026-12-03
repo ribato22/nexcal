@@ -32,7 +32,7 @@ export default async function ServicesPage() {
   const [onlinePayment, services]: [boolean, ServiceWithProvider[]] = await Promise.all([
     isPaymentEnabled(scope.organizationId),
     prisma.serviceType.findMany({
-      where: scope.userFilter,
+      where: { ...scope.userFilter, user: { deactivatedAt: null } },
       select: {
         id: true,
         name: true,

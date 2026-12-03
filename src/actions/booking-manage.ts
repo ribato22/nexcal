@@ -60,6 +60,7 @@ export interface ManagedBooking {
     clinicName: string | null;
     phone: string | null;
   };
+  practitionerInactive: boolean;
 }
 
 // ============================================================
@@ -99,14 +100,14 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
         select: { name: true, duration: true, color: true, isVirtual: true },
       },
       user: {
-        select: { name: true, clinicName: true, phone: true },
+        select: { name: true, clinicName: true, phone: true, deactivatedAt: true },
       },
     },
   });
 
   // Older installations may have saved the preceding day in the DATE column.
   if (!booking) return null;
-  const { receipts, paymentUrl, paymentGateway, googleEventId, deskRescheduleCount, ...details } = booking;
+  const { receipts, paymentUrl, paymentGateway, googleEventId, deskRescheduleCount, user, ...details } = booking;
   // New confirmations bind the visit mode at booking time. The service catalogue can change later.
   const bound = googleEventId && (details.confirmationRequested || details.status === "CONFIRMED");
   const isVirtual = bound ? details.confirmationRequested || Boolean(details.meetingUrl) : details.serviceType.isVirtual;
@@ -114,6 +115,8 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
   const checkoutUrl = activeSnapUrl({ ...details, paymentUrl, paymentGateway }, receipts.length > 0);
   return {
     ...details,
+    practitionerInactive: Boolean(user.deactivatedAt),
+    user: { name: user.name, clinicName: user.clinicName, phone: user.deactivatedAt ? null : user.phone },
     rescheduleCount: details.rescheduleCount - deskRescheduleCount,
     serviceType: { ...details.serviceType, isVirtual },
     meetingUrl: details.status === "CONFIRMED" && isVirtual ? details.meetingUrl : null,
@@ -176,7 +179,7 @@ async function findReschedulableBooking(target: RescheduleTarget) {
     where: { ...target.where, ...withinDepositWindow() },
     select: {
       id: true, status: true, startTime: true, rescheduleCount: true, deskRescheduleCount: true, userId: true,
-      user: { select: { calendarFeedUrl: true } }, serviceType: { select: { duration: true, bufferTime: true } },
+      user: { select: { calendarFeedUrl: true, deactivatedAt: true } }, serviceType: { select: { duration: true, bufferTime: true } },
     },
   });
 }
@@ -188,8 +191,10 @@ function parsePortalDate(value: string) {
 }
 
 type RescheduleBooking = NonNullable<Awaited<ReturnType<typeof findReschedulableBooking>>>;
+const inactivePractitionerMessage = "Praktisi sudah nonaktif. Hubungi klinik untuk memilih praktisi lain.";
 function rescheduleError(booking: RescheduleBooking | null, desk: boolean) {
   if (!booking) return "Reservasi tidak ditemukan.";
+  if (booking.user.deactivatedAt) return inactivePractitionerMessage;
   if (desk) return ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now()
     ? null : "Hanya kunjungan aktif yang belum dimulai dapat dijadwalkan ulang.";
   const { canReschedule, reason } = patientBookingPermissions({
@@ -263,6 +268,8 @@ async function moveBooking(target: RescheduleTarget | null, newDate: string, new
     const busy = await getCalendarBusyPeriods(booking.user.calendarFeedUrl, day, booking.serviceType.bufferTime, true);
     const result = await prisma.$transaction(async tx => {
       await lockProviderSchedule(tx, booking.userId);
+      const provider = await tx.user.findUniqueOrThrow({ where: { id: booking.userId }, select: { deactivatedAt: true } });
+      if (provider.deactivatedAt) return { success: false, error: inactivePractitionerMessage };
       const times = await availableTimes(booking, day, busy, tx, target.desk);
       if (!times.includes(newTime)) return { success: false, error: "Waktu tersebut sudah tidak tersedia. Silakan pilih waktu lain." };
       const updated = await tx.booking.updateMany({

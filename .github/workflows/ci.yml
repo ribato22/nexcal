@@ -48,6 +48,7 @@ jobs:
       - run: node --import tsx --test tests/first-booking-browser.test.ts
       - run: npm run test:booking-browser
       - run: node --import tsx --test tests/receptionist-browser.test.ts
+      - run: node --import tsx --test tests/return-visit-study.browser.test.ts
       - run: node --import tsx --test tests/booking-reminder-browser.test.ts
       - run: node --import tsx --test tests/backup-restore.integration.test.ts
       - run: npm run test:payments
@@ -66,6 +67,7 @@ jobs:
         with:
           persist-credentials: false
       - run: sh tests/init-env.sh
+      - run: sh tests/check-backup.sh
       - run: sh tests/docker-smoke.sh
 
   publish:

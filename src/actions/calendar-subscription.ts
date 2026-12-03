@@ -19,7 +19,7 @@ export async function changeCalendarSubscription(
   const publicUrl = process.env.NEXT_PUBLIC_APP_URL;
   const link = path && publicUrl ? new URL(path, publicUrl).href : path;
   const changed = await prisma.user.updateMany({
-    where: { id: session.user.id, organizationId: session.user.organizationId, role: { not: "RECEPTIONIST" }, calendarSubscriptionHash: currentHash },
+    where: { id: session.user.id, organizationId: session.user.organizationId, deactivatedAt: null, role: { not: "RECEPTIONIST" }, calendarSubscriptionHash: currentHash },
     data: { calendarSubscriptionHash: hash },
   });
   revalidatePath("/admin/settings");
