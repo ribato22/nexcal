@@ -8,11 +8,11 @@ Tujuan sesi ini adalah mengetahui apakah resepsionis dapat menyiapkan kunjungan 
 2. Siapkan **Dr. Intan (simulasi)** dan **Dr. Budi (simulasi)**. Keduanya menawarkan **Konsultasi simulasi**, berdurasi 30 menit tanpa jeda, seharga Rp350.000. Di klinik simulasi ini bayar sekarang Rp0 dan sisa di kasir Rp350.000.
 3. Siapkan kunjungan **Ayu Simulasi** yang sudah selesai dengan Dr. Intan. Pilih satu tanggal mendatang, buka jadwal Dr. Intan pukul 10.30–11.30, lalu isi slot 10.30–11.00 dengan pasien simulasi lain. Sisakan 11.00–11.30. Gunakan tanggal dan tarif yang sama pada setiap percobaan.
 
-Di checkout dengan dependensi pengembangan NexCal dan Chrome terpasang, jalankan satu perintah untuk setiap percobaan. Sesuaikan port dengan instalasi lokal. Masuk memakai akun **Resepsionis**, pastikan halaman **Reservasi** terbuka, lalu buka **Detail reservasi Ayu Simulasi** sebelum menyerahkan layar kepada peserta. Tutup jendela pada akhir percobaan. Launcher memakai sesi browser baru, membatasi koneksi ke pilot lokal, dan mencegah pengiriman formulir akhir.
+Di checkout dengan dependensi pengembangan NexCal dan Chrome terpasang, jalankan satu perintah untuk setiap percobaan. Ganti `PORT_STUDI` dengan port aplikasi klinik simulasi yang disiapkan pada langkah 1–3. Jika menggunakan Docker Compose, lihat port aplikasi dengan `docker compose port app 3000` memakai proyek dan berkas Compose untuk klinik studi tersebut. Masuk memakai akun **Resepsionis**, pastikan halaman **Reservasi** terbuka, lalu buka **Detail reservasi Ayu Simulasi** dan periksa bahwa praktisinya Dr. Intan sebelum menyerahkan layar kepada peserta. Tutup jendela pada akhir percobaan. Launcher memakai sesi browser baru, membatasi koneksi ke pilot lokal, dan mencegah pengiriman formulir akhir.
 
 ```sh
-node scripts/research-return-visit.cjs biasa http://localhost:34723
-node scripts/research-return-visit.cjs prototipe http://localhost:34723
+node scripts/research-return-visit.cjs biasa http://127.0.0.1:PORT_STUDI
+node scripts/research-return-visit.cjs prototipe http://127.0.0.1:PORT_STUDI
 ```
 
 ## Tugas untuk peserta

@@ -67,11 +67,11 @@ function studySession({ prototype }) {
 }
 
 async function launch() {
-  const [variant, address = "http://localhost:34723"] = process.argv.slice(2);
-  const url = new URL(address);
-  if (!["biasa", "prototipe"].includes(variant) || url.protocol !== "http:" ||
+  const [variant, address] = process.argv.slice(2);
+  const url = address && URL.canParse(address) ? new URL(address) : null;
+  if (!["biasa", "prototipe"].includes(variant) || !url || url.protocol !== "http:" ||
       !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) {
-    throw Error("Gunakan: node scripts/research-return-visit.cjs biasa|prototipe http://localhost:34723");
+    throw Error("Masukkan alamat klinik simulasi yang sudah disiapkan. Gunakan: node scripts/research-return-visit.cjs biasa|prototipe http://127.0.0.1:PORT_STUDI");
   }
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({ headless: false, ...(process.env.NEXCAL_BROWSER_EXECUTABLE
