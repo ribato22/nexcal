@@ -115,6 +115,10 @@ On the full daily clinic report, the owner can download the cash summary or open
 
 Open **Riwayat tutup kas** in the monthly report and select a date to see the original count, expected balance, difference, note, owner and closing time. Each clinic can save one closing per day. A receipt or refund subsequently recorded for that date marks the daily closing **Perlu diperiksa** and keeps the original figures available for comparison.
 
+Dates marked **Perlu diperiksa** appear first in the monthly history. Open the date and check **Transaksi susulan** against the clinic’s receipts. A cash refund of Rp10,000 reduces the drawer by Rp10,000. A bank transfer refund affects the amount retained but has zero impact on cash in the drawer. Enter a **Catatan pemeriksaan** and select **Tandai sudah diperiksa**. The daily history records the reviewer, time and note. If another transaction arrives while you are reviewing, refresh the report and check the new entry before saving. A transaction recorded after review flags the day again.
+
+For a closing made in v2.16.0, NexCal can compare the original cash totals with the current totals. That version did not store which receipts and refunds were included when the owner closed the drawer. Use the original records to check historical differences. After the first review, NexCal can identify each subsequent entry.
+
 Your admin dashboard is a **command center**, not just a schedule viewer.
 
 | Component | What It Shows |

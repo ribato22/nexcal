@@ -9,7 +9,7 @@ test("the clinic keeps one original daily closing across retries, role changes a
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a migrated, disposable PostgreSQL database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   const { prisma } = await import("../src/lib/prisma");
-  const { saveDailyCashClosing } = await import("../src/lib/payment/cash-closing");
+  const { saveDailyCashClosing, reviewDailyCashClosing } = await import("../src/lib/payment/cash-closing");
   const org = await prisma.organization.create({ data: { name: "Klinik Simulasi", slug: randomUUID() } });
   const users: string[] = [];
   async function user(name: string, role: Role, organizationId: string | null = org.id) {
@@ -88,8 +88,8 @@ test("the clinic keeps one original daily closing across retries, role changes a
   await assert.rejects(() => saveDailyCashClosing(owner.id, { ...input, counted: "225000" }));
   actor = partner.id;
   assert.deepEqual((await report()).closing?.saved, original);
-  const monthHistory = [{ period, closedByName: owner.name, variance: "-5000" }];
-  assert.deepEqual((await getReceiptReport(month)).closingHistory, monthHistory);
+  const historyRow = { period, closedByName: owner.name, variance: "-5000" };
+  assert.deepEqual((await getReceiptReport(month)).closingHistory, [{ ...historyRow, status: "closed" }]);
   assert.equal((await getReceiptReport(month, booking.id)).closingHistory, null);
   const nextOwnerInput = { ...input, dayToken: (await report()).closing!.dayToken };
   await assert.rejects(() => saveDailyCashClosing(partner.id, nextOwnerInput));
@@ -109,17 +109,97 @@ test("the clinic keeps one original daily closing across retries, role changes a
   // to its own day affects the ledger even though the money in the drawer did not change.
   await prisma.paymentRefund.create({ data: { ...refundData, id: randomUUID(), method: "BANK_TRANSFER", refundedAt: addDays(receivedAt, 1) } });
   assert.equal((await report()).closing?.saved?.needsReview, false);
-  await prisma.paymentRefund.create({ data: { ...refundData, id: randomUUID(), method: "BANK_TRANSFER" } });
+  const transfer = await prisma.paymentRefund.create({ data: { ...refundData, id: randomUUID(), method: "BANK_TRANSFER" } });
   assert.deepEqual((await report()).closing?.saved, { ...original, needsReview: true });
-  assert.deepEqual((await getReceiptReport(month)).closingHistory, monthHistory);
+  assert.deepEqual((await getReceiptReport(month)).closingHistory, [{ ...historyRow, status: "needs-review" }]);
   await saveDailyCashClosing(owner.id, input);
   assert.equal(await prisma.dailyCashClosing.count({ where: { closedById: owner.id } }), 1);
   assert.equal((await report()).count, 2);
   assert.equal((await report()).total, 350000);
+  await t.test("only the changes the owner saw are acknowledged; further entries reopen the day", async () => {
+    const inspection = (await report()).closing!.inspection!;
+    assert.equal(inspection.legacyBaseline, false);
+    assert.deepEqual(inspection.entries.map(e => [e.kind, e.id, e.bookingId, e.cashImpact]), [["refund", transfer.id, booking.id, "0"]]);
+    const staleInput = { period, reviewToken: inspection.reviewToken, requestId: randomUUID(), note: "Transfer cocok dengan bukti." };
+    for (const id of [staff.id, desk.id, solo.id, partner.id]) {
+      await assert.rejects(() => reviewDailyCashClosing(id, staleInput));
+    }
+    for (const badNote of ["  ", "x".repeat(501)]) {
+      await assert.rejects(() => reviewDailyCashClosing(owner.id, { ...staleInput, note: badNote }));
+    }
+    const lateCash = await prisma.paymentRefund.create({ data: { ...refundData, id: randomUUID(), amount: 10000, method: "CASH" } });
+    await assert.rejects(() => reviewDailyCashClosing(owner.id, staleInput), /berubah/i);
+    const current = (await report()).closing!.inspection!;
+    assert.equal(current.cashChange, "-10000");
+    assert.deepEqual(current.entries.map(e => e.id).sort(), [transfer.id, lateCash.id].sort());
+    const fresh = { ...staleInput, requestId: randomUUID(), reviewToken: current.reviewToken, note: "Transfer dan kas keluar telah dicocokkan." };
+    await Promise.all([reviewDailyCashClosing(owner.id, fresh), reviewDailyCashClosing(owner.id, fresh)]);
+    const reviewed = (await report()).closing!;
+    assert.deepEqual(reviewed.saved, original);
+    assert.equal(reviewed.inspection!.reviews.length, 1);
+    const review = reviewed.inspection!.reviews[0];
+    assert.equal(review.reviewedByName, owner.name);
+    assert.equal(review.note, fresh.note);
+    assert.ok(Number.isFinite(Date.parse(review.reviewedAt)));
+    assert.deepEqual((await getReceiptReport(month)).closingHistory, [{ ...historyRow, status: "reviewed" }]);
+    await assert.rejects(() => reviewDailyCashClosing(owner.id, { ...fresh, note: "Revisi yang bertentangan" }));
+
+    const secondBooking = await prisma.booking.create({ data: {
+      userId: staff.id, serviceTypeId: service.id, date: receivedAt, startTime: receivedAt, endTime: new Date(+receivedAt + 1800000),
+      patientName: "Pasien simulasi kedua", patientPhone: "0000000000", status: "COMPLETED", paymentStatus: "PAID",
+      totalPrice: 20000, receipts: { create: { source: "MANUAL", amount: 20000, cashierMethod: "CASH", receivedAt } },
+    }, include: { receipts: true } });
+    const reopened = (await report()).closing!;
+    assert.equal(reopened.saved!.needsReview, true);
+    assert.deepEqual(reopened.inspection!.entries.map(e => [e.kind, e.id, e.cashImpact]), [["receipt", secondBooking.receipts[0].id, "20000"]]);
+    assert.deepEqual(reopened.inspection!.reviews, [review]);
+    // A lost success response retried after another transaction must not approve the new entry.
+    await reviewDailyCashClosing(owner.id, fresh);
+    assert.equal((await report()).closing!.saved!.needsReview, true);
+    actor = partner.id;
+    const partnerToken = (await report()).closing!.inspection!.reviewToken;
+    actor = owner.id;
+    const race = await Promise.allSettled([
+      reviewDailyCashClosing(owner.id, { ...fresh, requestId: randomUUID(), reviewToken: reopened.inspection!.reviewToken }),
+      reviewDailyCashClosing(partner.id, { ...fresh, requestId: randomUUID(), reviewToken: partnerToken }),
+    ]);
+    assert.equal(race.filter(r => r.status === "fulfilled").length, 1);
+    assert.equal((await report()).closing!.inspection!.reviews.length, 2);
+    assert.equal((await report()).closing!.saved!.variance, "-5000");
+    actor = solo.id;
+    assert.deepEqual((await report()).closing!.inspection?.reviews ?? [], []);
+    actor = owner.id;
+  });
   const otherDay = format(addDays(receivedAt, 1), "yyyy-MM-dd");
   await prisma.paymentRefund.create({ data: { ...refundData, id: randomUUID(), amount: 1000, refundedAt: addDays(receivedAt, 1) } });
   const unknown = await getReceiptReport(otherDay);
   await assert.rejects(() => saveDailyCashClosing(owner.id, { ...input, period: otherDay, dayToken: unknown.closing!.dayToken }), /metode/i);
+  await t.test("a historical closing reports an aggregate until its first verified baseline", async () => {
+    actor = solo.id;
+    await prisma.dailyCashClosing.updateMany({ where: { soloOwnerId: solo.id }, data: { membershipToken: null, entryKeys: [] } });
+    const soloService = await prisma.serviceType.create({ data: { userId: solo.id, name: "Kontrol", duration: 30 } });
+    const soloBooking = await prisma.booking.create({ data: {
+      userId: solo.id, serviceTypeId: soloService.id, date: receivedAt, startTime: receivedAt, endTime: new Date(+receivedAt + 1800000),
+      patientName: "Simulasi mandiri", patientPhone: "0000000000", status: "COMPLETED", paymentStatus: "PAID", totalPrice: 20000,
+      receipts: { create: { amount: 20000, source: "MANUAL", cashierMethod: "CASH", receivedAt } },
+    }, include: { receipts: true } });
+    const legacy = (await report()).closing!;
+    assert.equal(legacy.saved!.needsReview, true);
+    assert.equal(legacy.inspection!.legacyBaseline, true);
+    assert.equal(legacy.inspection!.cashChange, "20000");
+    assert.deepEqual(legacy.inspection!.entries, []);
+    await reviewDailyCashClosing(solo.id, { period, reviewToken: legacy.inspection!.reviewToken, requestId: randomUUID(),
+      note: "Selisih lama sudah dicocokkan dengan bukti kas." });
+    const later = await prisma.paymentRefund.create({ data: { ...refundData, id: randomUUID(), amount: 1000,
+      receiptId: soloBooking.receipts[0].id, recordedById: solo.id, recordedByName: solo.name } });
+    const again = (await report()).closing!;
+    assert.equal(again.saved!.needsReview, true);
+    assert.equal(again.inspection!.legacyBaseline, false);
+    assert.deepEqual(again.inspection!.entries.map(e => [e.id, e.cashImpact]), [[later.id, null]]);
+    assert.equal(again.inspection!.reviews.length, 1);
+    assert.equal(again.saved!.expected, "0");
+    actor = owner.id;
+  });
   await prisma.user.update({ where: { id: owner.id }, data: { deactivatedAt: new Date() } });
   await assert.rejects(() => saveDailyCashClosing(owner.id, input));
 });

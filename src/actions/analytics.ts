@@ -277,8 +277,8 @@ export async function getReceiptReport(periodInput = "", bookingId = "", pageInp
       operatorId: scope.currentUserId, patientName: selected.patientName, serviceName: selected.serviceType.name,
       receipts: selected.receipts.map(receipt => ({ ...receipt, refunded: refundBalances.get(receipt.id) ?? 0 })),
     };
-    const closing = daily && !bookingId ? await readDailyCashClosing(tx, scope, period, totals) : null;
-    const closingHistory = !daily && !bookingId ? await readMonthlyClosingHistory(tx, scope, start) : null;
+    const closing = daily && !bookingId ? await readDailyCashClosing(tx, scope, period, where.receivedAt.lte) : null;
+    const closingHistory = !daily && !bookingId ? await readMonthlyClosingHistory(tx, scope, start, where.receivedAt.lte) : null;
     return { period, daily, start, isOwner: scope.role === "OWNER", rows, ...totals, closing, closingHistory, page, pageCount, selectedBooking, refundRows,
       refundPage: refundPages.page, refundPageCount: refundPages.pageCount };
   }, { isolationLevel: "RepeatableRead" });

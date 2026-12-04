@@ -6,7 +6,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { hash } from "bcryptjs";
-import { format, setHours, startOfDay, subDays } from "date-fns";
+import { addDays, format, setHours, startOfMonth, subMonths } from "date-fns";
 import { chromium } from "playwright-core";
 import { toDatabaseDate } from "../src/lib/booking-date";
 
@@ -34,7 +34,7 @@ test("daily cash closing follows the actual refund method on a paid two-receipt 
     ...scope, role: "OWNER", email: randomUUID() + "@example.invalid", name: "Sari Simulasi",
     hashedPassword: await hash(password, 4), serviceTypes: { create: { name: "Konsultasi simulasi", price: 350000, duration: 30 } },
   }, include: { serviceTypes: true } });
-  const day = startOfDay(subDays(new Date(), 2));
+  const day = startOfMonth(subMonths(new Date(), 1));
   const receivedAt = setHours(day, 9);
   const refundedAt = setHours(day, 14);
   const period = format(day, "yyyy-MM-dd");
@@ -224,13 +224,53 @@ test("daily cash closing follows the actual refund method on a paid two-receipt 
     assert.equal(await valueInRupiah("Perubahan kas tunai tercatat"), 115000);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await capture("tutup-kas-perlu-diperiksa-hp.png");
+    // Six newer, settled days must not hide the older day that needs attention.
+    for (let offset = 1; offset <= 6; offset++) {
+      await page.goto(url + "/admin/reports?period=" + format(addDays(day, offset), "yyyy-MM-dd"));
+      await page.getByText("Cocokkan kas fisik", { exact: true }).click();
+      await page.getByLabel("Saldo awal laci (Rp)").fill("0");
+      await page.getByLabel("Uang fisik terhitung (Rp)").fill("0");
+      await page.getByRole("button", { name: "Simpan tutup kas" }).click();
+      await saved.waitFor();
+    }
     await page.getByRole("link", { name: "Bulanan", exact: true }).click();
     const monthlyHistory = page.getByRole("region", { name: "Riwayat tutup kas" });
     await monthlyHistory.waitFor();
     assert.match(await monthlyHistory.innerText(), /Kurang\s*Rp\s*5\.000/);
-    await monthlyHistory.getByRole("link").click();
+    const flagged = monthlyHistory.getByRole("listitem").filter({ hasText: "Perlu diperiksa" });
+    assert.equal(await flagged.count(), 1);
+    assert.equal(await flagged.isVisible(), true);
+    await flagged.getByRole("link").click();
     await saved.getByText("Perlu diperiksa", { exact: true }).waitFor();
-    assert.equal(await prisma.dailyCashClosing.count({ where: { organizationId: clinic.id } }), 1);
+    const entries = page.getByRole("region", { name: "Transaksi susulan" });
+    assert.match(await entries.innerText(), /10\.000/);
+    const reviewNote = page.getByRole("textbox", { name: "Catatan pemeriksaan" });
+    const mark = page.getByRole("button", { name: "Tandai sudah diperiksa" });
+    const noteText = "Bukti tunai dan transfer cocok dengan catatan klinik.";
+    await reviewNote.fill(noteText);
+    await prisma.paymentRefund.create({ data: { ...refund, id: randomUUID(), method: "BANK_TRANSFER", amount: 20000 } });
+    await mark.click();
+    await page.getByRole("alert").filter({ hasText: /berubah/i }).waitFor();
+    await page.getByRole("button", { name: "Muat ulang laporan" }).click();
+    await entries.getByText(/Transfer bank/).first().waitFor();
+    assert.equal(await reviewNote.inputValue(), noteText);
+    await mark.click();
+    await saved.getByText("Sudah diperiksa", { exact: true }).waitFor();
+    await page.reload();
+    await saved.getByText(noteText, { exact: true }).waitFor();
+    assert.equal(await mark.count(), 0);
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await capture("pemeriksaan-tersimpan-desktop.png");
+    await prisma.paymentRefund.create({ data: { ...refund, id: randomUUID(), amount: 5000 } });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(dailyUrl);
+    await saved.getByText("Perlu diperiksa", { exact: true }).waitFor();
+    await saved.getByText(noteText, { exact: true }).waitFor();
+    assert.match(await entries.innerText(), /5\.000/);
+    assert.doesNotMatch(await entries.innerText(), /20\.000/);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await capture("pemeriksaan-dibuka-kembali-hp.png");
+    assert.equal(await prisma.dailyCashClosing.count({ where: { organizationId: clinic.id, period: new Date(period) } }), 1);
     assert.deepEqual(await originalReceipts(), originals);
   });
 });

@@ -93,6 +93,7 @@ model User {
   attributedReceipts PaymentReceipt[]
   standaloneCashClosings DailyCashClosing[] @relation("StandaloneCashClosings")
   recordedCashClosings   DailyCashClosing[] @relation("RecordedCashClosings")
+  cashClosingReviews     DailyCashClosingReview[]
 
   @@map("users")
 }
@@ -359,11 +360,33 @@ model DailyCashClosing {
   cashIn         BigInt        @map("cash_in")
   cashOut        BigInt        @map("cash_out")
   ledgerToken    String        @map("ledger_token") @db.Char(64)
+  membershipToken String?      @map("membership_token") @db.Char(64)
+  entryKeys      String[]      @default([]) @map("entry_keys")
+  reviews        DailyCashClosingReview[]
   note           String        @db.VarChar(500)
 
   @@unique([organizationId, period])
   @@unique([soloOwnerId, period])
   @@map("daily_cash_closings")
+}
+
+model DailyCashClosingReview {
+  id             String            @id @db.Uuid
+  closingId      String            @map("closing_id")
+  closing        DailyCashClosing  @relation(fields: [closingId], references: [id], onDelete: Cascade)
+  revision       Int
+  reviewedById   String?           @map("reviewed_by_id")
+  reviewedBy     User?             @relation(fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedByName String            @map("reviewed_by_name")
+  reviewedAt     DateTime          @default(now()) @map("reviewed_at") @db.Timestamptz(3)
+  note           String            @db.VarChar(500)
+  reviewToken    String            @map("review_token") @db.Char(64)
+  membershipToken String           @map("membership_token") @db.Char(64)
+  entryKeys      String[]          @map("entry_keys")
+  cashNet        BigInt            @map("cash_net")
+
+  @@unique([closingId, revision])
+  @@map("daily_cash_closing_reviews")
 }
 
 model BookingLifecycleJob {
