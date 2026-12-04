@@ -36,14 +36,14 @@ Jika klinik sudah menjalankan reverse proxy pada host, arahkan domain HTTPS ke u
 
 ## Periksa pemasangan dan salin alamat integrasi
 
-Untuk menguji akses dari jaringan luar, jalankan image v2.16.0 dari komputer Linux amd64 dengan Docker. Ganti domain dengan alamat klinik. Perintah ini menjalankan pemeriksa HTTPS sebagai proses tunggal.
+Untuk menguji akses dari jaringan luar, jalankan image v2.17.0 dari komputer Linux amd64 dengan Docker. Ganti domain dengan alamat klinik. Perintah ini menjalankan pemeriksa HTTPS sebagai proses tunggal.
 
 ```sh
-docker run --rm --entrypoint node ghcr.io/ribato22/nexcal:2.16.0 \
+docker run --rm --entrypoint node ghcr.io/ribato22/nexcal:2.17.0 \
   scripts/check-public-https.mjs https://reservasi.example.org
 ```
 
-Jika komputer tersebut sudah memiliki checkout v2.16.0 dan Node.js 22 atau lebih baru, jalankan skrip langsung dari direktori proyek.
+Jika komputer tersebut sudah memiliki checkout v2.17.0 dan Node.js 22 atau lebih baru, jalankan skrip langsung dari direktori proyek.
 
 ```sh
 node scripts/check-public-https.mjs https://reservasi.example.org

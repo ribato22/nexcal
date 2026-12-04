@@ -46,12 +46,20 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
   const bookingGross = selected?.receipts.reduce((sum, r) => sum + r.amount, 0) ?? 0;
   const bookingRefunds = selected?.receipts.reduce((sum, r) => sum + r.refunded, 0) ?? 0;
   const localTime = (value: Date) => format(value, "yyyy-MM-dd'T'HH:mm");
-  const historyRows = report.closingHistory?.map(item => {
+  const closingHistory = report.closingHistory;
+  const awaitingReview = closingHistory?.filter(item => item.status === "needs-review") ?? [];
+  const visibleHistoryCount = Math.max(5, awaitingReview.length);
+  const historyRows = closingHistory && [...awaitingReview, ...closingHistory.filter(item => item.status !== "needs-review")].map(item => {
     const dayLabel = date.format(parseISO(item.period));
+    const statusId = item.status === "closed" ? undefined : `status-tutup-kas-${item.period}`;
     return <li key={item.period}>
-      <div><Link href={reportUrl(item.period) + "#tutup-kas-tersimpan"} aria-label={`Buka tutup kas ${dayLabel}`}>
+      <div><Link href={reportUrl(item.period) + "#tutup-kas-tersimpan"} aria-label={`Buka tutup kas ${dayLabel}`} aria-describedby={statusId}>
         <time dateTime={item.period}>{dayLabel}</time>
-      </Link><span>{item.closedByName}</span></div>
+      </Link><span>{item.closedByName}</span>
+        {statusId && <span id={statusId} className={styles.reviewStatus} data-status={item.status}>
+          {item.status === "needs-review" ? "Perlu diperiksa" : "Sudah diperiksa"}
+        </span>}
+      </div>
       <strong>{describeCashVariance(BigInt(item.variance))}</strong>
     </li>;
   });
@@ -117,13 +125,13 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
       {historyRows && <section className={styles.panel} aria-labelledby="riwayat-tutup-kas">
         <div className={styles.sectionHead}><div>
           <h2 id="riwayat-tutup-kas">Riwayat tutup kas</h2>
-          {historyRows.length > 0 && <p>Selisih kas saat penutupan · {periodLabel}</p>}
+          {historyRows.length > 0 && <p>{awaitingReview.length > 0 && `${awaitingReview.length} tanggal perlu diperiksa · `}Selisih kas saat penutupan · {periodLabel}</p>}
         </div></div>
         {historyRows.length === 0 ? <p className={styles.emptyText}>Belum ada tutup kas untuk bulan ini.</p> : <>
-          <ul className={styles.closingHistory}>{historyRows.slice(0, 5)}</ul>
-          {historyRows.length > 5 && <details className={styles.chartData}>
-            <summary>Lihat {historyRows.length - 5} tanggal lainnya</summary>
-            <ul className={styles.closingHistory}>{historyRows.slice(5)}</ul>
+          <ul className={styles.closingHistory}>{historyRows.slice(0, visibleHistoryCount)}</ul>
+          {historyRows.length > visibleHistoryCount && <details className={styles.chartData}>
+            <summary>Lihat {historyRows.length - visibleHistoryCount} tanggal lainnya</summary>
+            <ul className={styles.closingHistory}>{historyRows.slice(visibleHistoryCount)}</ul>
           </details>}
         </>}
       </section>}

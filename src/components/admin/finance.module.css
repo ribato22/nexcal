@@ -119,6 +119,23 @@
 .closingHistory a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 610; color: var(--nc-accent); text-decoration: underline; text-underline-offset: .18em; }
 .closingHistory span { color: var(--nc-muted); overflow-wrap: anywhere; }
 .closingHistory strong { font-weight: 610; overflow-wrap: anywhere; }
+.closingReview a, .reviewIdentity a { color: var(--nc-accent); text-decoration: underline; text-underline-offset: .18em; font-weight: 590; }
+.reviewStatus[data-status] { width: fit-content; padding: .16rem .55rem; border-radius: .35rem; color: var(--nc-accent); background: var(--nc-soft); font-size: .78rem; font-weight: 610; }
+.reviewStatus[data-status="needs-review"] { color: var(--nc-danger); background: var(--nc-canvas); border-inline-start: 2px solid currentColor; }
+.panel > .reviewStatus { margin-top: .8rem; }
+.reviewSection { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--nc-line); scroll-margin-block-start: 5rem; }
+.reviewSection h3 { font-size: 1rem; font-weight: 620; }
+.reviewSection .closingFigures { margin-top: .5rem; border-top: 0; }
+.reviewMessage { max-width: 60ch; margin-top: .65rem; font-size: .875rem; line-height: 1.55; }
+.reviewEntries, .reviewTrail { list-style: none; padding: 0; margin-top: .65rem; }
+.reviewEntries li { min-width: 0; display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: .55rem 1rem; padding-block: .85rem; border-bottom: 1px solid var(--nc-line); font-size: .88rem; }
+.reviewIdentity { display: grid; min-width: 0; gap: .15rem; overflow-wrap: anywhere; }
+.reviewIdentity a { width: fit-content; }
+.reviewIdentity time, .reviewIdentity small, .reviewEntryAmounts dt, .reviewTrail time { font-size: .78rem; color: var(--nc-muted); }
+.reviewEntryAmounts { display: flex; flex-wrap: wrap; gap: .45rem 1.5rem; }
+.reviewEntryAmounts dd { font-weight: 610; overflow-wrap: anywhere; }
+.reviewTrail li { margin-top: .8rem; border-inline-start: 2px solid var(--nc-line); padding-inline-start: .8rem; font-size: .87rem; overflow-wrap: anywhere; }
+.reviewTrail p { white-space: pre-wrap; margin-top: .2rem; }
 .refundForm button:disabled { opacity: .65; cursor: default; }
 .reportSummary { display: flex; flex-wrap: wrap; overflow: hidden; border: 0; border-radius: 0; }
 .reportTotal { flex: 1.6 1 15rem; }
@@ -180,6 +197,7 @@
   .switch > *, .dateForm button { transition: background-color var(--nc-motion-fast) ease-out, color var(--nc-motion-fast) ease-out; }
 }
 @media (pointer: coarse) {
+  .reviewIdentity a { display: inline-flex; align-items: center; gap: .2em; min-height: 44px; }
   .switch > *, .dateForm input, .dateForm button, .chartData summary { min-height: 44px; }
   .pagination a, .focusBooking a { display: inline-flex; align-items: center; min-height: 44px; }
 }

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { saveDailyCashClosingAction } from "@/actions/cash-closing";
 import type { CashClosingView } from "@/lib/payment/cash-closing";
 import { cashRupiah as rupiah, describeCashVariance } from "./cash-format";
+import { CashClosingReview } from "./cash-closing-review";
 import styles from "./finance.module.css";
 
 function readRupiah(value: string) {
@@ -74,8 +75,10 @@ export function CashDrawerComparison({ period, timezone, closing, netCashMovemen
       </div></div>
       {saved.needsReview && <div className={styles.closingReview}>
         <strong>Perlu diperiksa</strong>
-        <p>Transaksi pada tanggal ini berubah setelah kas ditutup. Bandingkan catatan saat penutupan di bawah dengan rincian penerimaan dan pengembalian terbaru.</p>
+        <p>Catatan transaksi untuk tanggal ini berubah. <a href="#transaksi-susulan">Periksa transaksi susulan</a></p>
       </div>}
+      {!saved.needsReview && Boolean(closing.inspection?.reviews.length) &&
+        <p className={styles.reviewStatus} data-status="reviewed" role="status">Sudah diperiksa</p>}
       <dl className={styles.closingFigures} aria-label="Catatan saat penutupan">
         <div><dt>Saldo awal laci</dt><dd>{rupiah.format(BigInt(saved.opening))}</dd></div>
         <div><dt>Tunai masuk</dt><dd>{rupiah.format(BigInt(saved.cashIn))}</dd></div>
@@ -85,6 +88,9 @@ export function CashDrawerComparison({ period, timezone, closing, netCashMovemen
         <div><dt>Selisih kas</dt><dd>{describeCashVariance(BigInt(saved.variance))}</dd></div>
       </dl>
       {saved.note && <dl className={styles.closingNote}><dt>Catatan petugas</dt><dd>{saved.note}</dd></dl>}
+      {closing.inspection && <CashClosingReview period={period} timezone={timezone} inspection={closing.inspection}
+        needsReview={saved.needsReview} originalMovement={BigInt(saved.cashIn) - BigInt(saved.cashOut)}
+        currentMovement={netCashMovement} incomplete={incomplete} />}
     </section>;
   }
 

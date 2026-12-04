@@ -1,13 +1,14 @@
 # NexCal roadmap
 
-## 2.16.0 — self-hosted clinics
+## 2.17.0 — self-hosted clinics
 
 One installation serves one independent practice. The patient chooses a practitioner and time. Staff follow the appointment and collect its balance. The owner reviews individual receipts and gross receipts for the practice.
 
-| Available in the 2.16 release line | What a clinic can do |
+| Available in the 2.17 release line | What a clinic can do |
 |---|---|
 | Scheduling and Buku Janji | Owners and receptionists can reschedule an upcoming visit with an active practitioner, or transfer one from a deactivated practitioner after the patient agrees. The visit keeps its booking ID and payment history. Set practitioner hours and service buffer times, import blocked times from an ICS calendar, and test the first available appointment from the dashboard. |
-| Payments | Collect a Midtrans deposit, settle the balance at the cashier, and review the two receipts on one booking. Owners can find upcoming visits with missing checkout links from their dashboard, recover a link on the original booking, and check a payment with Midtrans when a receipt is missing. Record the actual refund payout method and save one cash count per day, and reopen the original figures from monthly closing history. A warning flags later transactions dated to a closed day. |
+| Payments | Collect a Midtrans deposit, settle the balance at the cashier, and review the two receipts on one booking. Owners can find upcoming visits with missing checkout links from their dashboard, recover a link on the original booking, and check a payment with Midtrans when a receipt is missing. |
+| Cash closing | Record how refunds were paid, save the daily drawer count and reopen it from monthly history. Owners can inspect later transactions and their cash impact, then record a dated review note. Another transaction flags the day for a fresh review. |
 | Integrations | Link a practitioner's Google Calendar, generate Google Meet for virtual services, offer opt-in WhatsApp reminders through MultiWA and send signed booking webhooks. Staff can find reminders that need attention for today's and tomorrow's visits. |
 | Operations | Install the tagged container or build from source, create the first owner and recover an existing owner's access from the host. Verify the clinic's HTTPS address and callback URLs, check database readiness, and run the backup, freshness check and restore-drill commands. |
 
