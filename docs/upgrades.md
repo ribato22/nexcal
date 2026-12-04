@@ -9,6 +9,18 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.17.0 to 2.18.0
+
+Use the v2.18.0 checkout and image together. The receptionist study and restore drill run on the operator's computer using the scripts in that checkout. The application uses the same database schema as v2.17.0. Keep the clinic's existing Compose project, volume, environment file and time zone.
+
+From the v2.18.0 checkout, rehearse recovery of the pre-upgrade backup with the [restore drill](backup-and-restore.md#uji-pulih-cadangan-dengan-satu-perintah). Use the clinic-wide receipt count and gross total at the time of backup. After starting the upgraded app, open **Laporan penerimaan** for a known paid booking and compare its booking ID, receipt IDs, sources and amounts with the saved records.
+
+To run the simulated upgrade with both images available locally, install the project dependencies and Google Chrome, then run the following command. The example booking has a Rp175,000 Midtrans deposit and a Rp175,000 cashier payment, giving two receipts and a zero balance.
+
+```sh
+node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.17.0 ghcr.io/ribato22/nexcal:2.18.0
+```
+
 ## Upgrade from 2.16.0 to 2.17.0
 
 Keep the existing PostgreSQL volume, clinic time zone, Compose project and environment file. Startup applies `20261204110000_cash_closing_reviews`. The migration adds review history and fields that identify the transactions included at closing. It preserves the original count, expected cash, variance, owner, time and note.
@@ -149,13 +161,13 @@ The script creates a temporary clinic on loopback. On 2.8.0 it records an unpaid
 
 ## Start the target release
 
-These Bash commands install v2.17.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.18.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.17.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.17.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.18.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.18.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.17.0
-git switch --detach v2.17.0
+git fetch origin tag v2.18.0
+git switch --detach v2.18.0
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait
@@ -172,6 +184,8 @@ Open the saved booking in **Laporan penerimaan** and repeat the CSV download for
 After staff verify the records, reopen the proxy and inspect any Midtrans notifications received during maintenance.
 
 ## Roll back
+
+To roll back from v2.18.0, stop the app and start the v2.17.0 image with the original Compose project, configuration and current PostgreSQL volume. Check the paid booking and its receipt IDs and amounts before reopening the clinic.
 
 To roll back from v2.17.0, stop the app and start the v2.16.0 image against the same PostgreSQL volume. Keep the review table and the new columns on the closing table. Version 2.16.0 compares transactions against the original closing and can flag dates already reviewed in v2.17.0. Saved review notes become visible again when you redeploy v2.17.0. Closings created during the rollback support a totals comparison on first review. Verify the original drawer count, receipt IDs and refund totals before reopening.
 
