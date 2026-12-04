@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
@@ -38,7 +38,7 @@ const composeArgs = ["compose", "--project-name", project, "--env-file", envFile
   "-f", "docker-compose.image.yml", "-f", testConfig];
 const docker = (args, input) => execFileSync("docker", args, { cwd: root, env, input, encoding: "utf8" }).trim();
 const compose = (args, input) => docker([...composeArgs, ...args], input);
-const sql = statement => compose(["exec", "-T", "db", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "upgrade", "-d", "upgrade"], statement);
+const sql = statement => compose(["exec", "-T", "db", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "upgrade", "-d", env.POSTGRES_DB], statement);
 const appNode = (source, extra = []) => compose(["exec", "-T", ...extra, "app", "node", "-"], source);
 const password = randomUUID();
 const bookingId = "upgrade-booking";
@@ -77,6 +77,25 @@ function snapshot(expectedBookings = 1, id = bookingId) {
   const balanceDue = booking.total_price - gross;
   assert.equal(balanceDue, 0);
   return { booking, receipts, gross, balanceDue };
+}
+
+function restoreFixtureBackup(baseline) {
+  const backups = join(directory, "backups");
+  const operator = (script, args) => execFileSync("sh", ["scripts/" + script, ...args.map(arg => arg.replaceAll("\\", "/"))],
+    { cwd: root, env: { ...env, MSYS_NO_PATHCONV: "1" }, encoding: "utf8" }).trim();
+  try {
+    const published = operator("backup.sh", [backups, ...composeArgs.slice(1)]);
+    const archive = join(backups, basename(published));
+    const summary = operator("restore-drill.sh", [archive, "1", String(baseline.gross), "--paid-bookings", "1",
+      "--receipts", String(baseline.receipts.length), "--refunds", "0", "--closings", "0", "--reviews", "0"]);
+    console.log(summary);
+    // Open the same archive with the candidate application later, independently of the in-place upgrade.
+    const database = "upgrade_recovered";
+    compose(["exec", "-T", "db", "createdb", "-U", "upgrade", database]);
+    compose(["exec", "-T", "db", "pg_restore", "--exit-on-error", "--single-transaction", "--no-owner",
+      "--no-privileges", "-U", "upgrade", "-d", database], readFileSync(join(archive, "clinic.dump")));
+    return database;
+  } finally { rmSync(backups, { recursive: true, force: true }); }
 }
 
 async function callback(id = bookingId, danaTransactionId) {
@@ -508,6 +527,7 @@ try {
     "2.14.0": { next: "2.15.0", migrations: ["20261204090000_refund_method"] },
     "2.15.0": { next: "2.16.0", migrations: ["20261204100000_daily_cash_closings"] },
     "2.16.0": { next: "2.17.0", migrations: ["20261204110000_cash_closing_reviews"] },
+    "2.17.0": { next: "2.18.0", migrations: [] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
@@ -520,7 +540,9 @@ try {
   const checkRefundMethod = before.version === "2.14.0";
   const checkCashClosing = before.version === "2.15.0";
   const checkClosingReview = before.version === "2.16.0";
-  const usesCashFixture = checkCashClosing || checkClosingReview;
+  const checkRestore = before.version === "2.17.0";
+  const needsCashRefund = checkCashClosing || checkClosingReview;
+  const usesCashFixture = needsCashRefund || checkRestore;
   const existingAttribution = checkRecovery || checkFollowUp || checkCheckout || checkCheckoutRetry || checkRefundMethod || usesCashFixture;
   const supportsCashierMethod = checkDeactivation || existingAttribution;
   assert.equal(before.imageId, fromId);
@@ -580,7 +602,7 @@ try {
   const grossExport = await reports(page, baseline);
   const depositReceipt = baseline.receipts.find(row => row.source === "MIDTRANS");
   let oldRefund, savedClosing;
-  if (checkRefundMethod || usesCashFixture) {
+  if (checkRefundMethod || needsCashRefund) {
     const amount = usesCashFixture ? 50000 : 25000;
     await recordFixtureRefund(page, depositReceipt, amount, "Arsip simulasi sebelum upgrade", usesCashFixture ? "CASH" : undefined);
     oldRefund = JSON.parse(sql("SELECT to_jsonb(f) FROM payment_refunds f"));
@@ -598,6 +620,7 @@ try {
     await cashierReport.close();
   }
   console.log(JSON.stringify({ phase: "before", ...before, ...baseline, dashboard: dashboardBefore }));
+  const recoveredDatabase = checkRestore ? restoreFixtureBackup(baseline) : null;
   const missingCheckout = checkCheckoutRetry ? await checkPublicCheckout(baseline, true) : null;
   const bookingCount = missingCheckout ? 2 : 1;
   env.NEXCAL_IMAGE = toImage;
@@ -678,6 +701,18 @@ try {
     assert.equal(sql("SELECT count(*) FROM users WHERE role = 'STAFF' AND deactivated_at IS NOT NULL"), "1");
   }
   console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(bookingCount), reports: grossExport, addedMigrations: added, ...migrated }));
+  if (recoveredDatabase) {
+    env.POSTGRES_DB = recoveredDatabase;
+    boot();
+    await waitForPublicWebhook();
+    assert.equal(appNode('console.log(new URL(process.env.DATABASE_URL).pathname)'), "/" + recoveredDatabase);
+    assert.deepEqual(snapshot(), baseline);
+    await callback();
+    assert.deepEqual(snapshot(), baseline);
+    assert.deepEqual(await reports(reportPage, baseline), grossExport);
+    const dashboard = await checkDashboard(reportPage, baseline);
+    console.log(JSON.stringify({ phase: "restored-from-previous-release", version: after.version, ...baseline, dashboard }));
+  }
   if (checkCashClosing) {
     await reportPage.goto(origin + "/admin/reports?period=" + savedClosing.period.slice(0, 7));
     await reportPage.getByRole("region", { name: "Riwayat tutup kas" }).getByRole("link").click();

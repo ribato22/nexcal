@@ -4,7 +4,7 @@ Tujuan sesi ini adalah mengetahui apakah resepsionis dapat menyiapkan kunjungan 
 
 ## Persiapan fasilitator
 
-Siapkan Docker lokal dengan Compose 2.24.4 atau lebih baru, serta Node.js 22 LTS (minimal 22.12) atau 24 LTS. Image rilis memakai Linux x86-64, sehingga komputer ARM memerlukan emulasi yang mendukung image tersebut. Untuk membuka sesi peserta, pasang Google Chrome dan jalankan `npm ci` sekali dari direktori repositori. Dari direktori yang sama, siapkan klinik untuk satu peserta dengan perintah berikut.
+Untuk komputer baru, ikuti [langkah instalasi dari folder kosong](../README.md#klinik-latihan-resepsionis) sampai `npm ci` selesai. Image rilis memakai Linux x86-64, sehingga komputer ARM memerlukan emulasi yang mendukung image tersebut. Dari direktori checkout v2.18.0 pada komputer fasilitator, jalankan perintah berikut untuk menyiapkan klinik satu peserta.
 
 ```sh
 node scripts/start-return-visit-clinic.mjs

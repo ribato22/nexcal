@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.18.0
+
+- Fasilitator dapat menyiapkan klinik latihan dengan `node scripts/start-return-visit-clinic.mjs` dari checkout rilis. Setiap resepsionis mendapat akun, jadwal dan basis data sendiri untuk mencoba kunjungan ulang Ayu dengan Dr. Intan. [Panduan latihan](https://github.com/ribato22/nexcal/blob/v2.18.0/docs/return-visit-study.md)
+- Saat menguji cadangan, pengelola dapat mencocokkan jumlah reservasi lunas, kuitansi dan pengembalian, nominal pengembalian, serta riwayat tutup kas. Jumlah kuitansi diperiksa terpisah dari penerimaan bruto. [Panduan pemulihan](https://github.com/ribato22/nexcal/blob/v2.18.0/docs/backup-and-restore.md)
+- Kedua perintah dijalankan dari komputer pengelola menggunakan skrip di tag rilis. Versi ini memakai skema basis data v2.17.0. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.18.0/docs/upgrades.md)
+
 ## 2.17.0
 
 - **Riwayat tutup kas** brings dates marked **Perlu diperiksa** to the top of the monthly report. Open a date to see the receipts and refunds added since closing or since its last review, with each transaction's effect on the drawer.
