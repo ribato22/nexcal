@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.16.0
+
+- Clinic owners can save one daily cash closing with the opening balance, expected cash, physical count, difference and an optional handover note. The report also records who closed the drawer and when.
+- Open **Riwayat tutup kas** in the monthly report to revisit a day's original count. If a receipt or refund for that date arrives later, the daily report shows **Perlu diperiksa** alongside the saved figures.
+- Upgrading from v2.15.0 adds storage for daily closings and preserves existing receipts and refunds. [Upgrade and rollback guide](https://github.com/ribato22/nexcal/blob/v2.16.0/docs/upgrades.md)
+
 ## 2.15.0
 
 - When recording money returned to a patient, staff choose **Tunai**, **Transfer bank** or **Penyedia pembayaran**. The daily report and its refund CSV show how the clinic paid the refund. Earlier refunds keep their original amounts, dates and receipt links and appear as **Metode belum tercatat**.
