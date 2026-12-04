@@ -33,12 +33,12 @@ globalThis.fetch = async (input, options) => {
     if (item.id === missingBooking) recoveredBooking = item.id;
     return Response.json({ token, redirect_url: "https://app.sandbox.midtrans.com/snap/v4/redirection/" + token });
   }
-  if ((missingOrder && (recoveredBooking !== missingBooking || !isLookup(order))) || isLookup(danaOrder)) {
+  if ((missingOrder && recoveredBooking !== missingBooking) || isLookup(danaOrder)) {
     return Response.json({ status_code: "404" }, { status: 404 });
   }
   const payment = isLookup(danaTransaction)
     ? { payment_type: "dana", order_id: danaOrder, transaction_id: danaTransaction }
-    : { payment_type: "bank_transfer", order_id: order };
+    : { payment_type: "bank_transfer", order_id: missingOrder ? "NEXCAL-" + missingBooking : order };
   return Response.json({ ...payment, currency: "IDR", gross_amount: "175000.00",
     transaction_status: "settlement", status_code: "200" });
 };
