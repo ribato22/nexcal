@@ -19,6 +19,7 @@ test("daily cash closing follows the actual refund method on a paid two-receipt 
   const scope = { organizationId: clinic.id };
   t.after(async () => {
     try {
+      await prisma.dailyCashClosing.deleteMany({ where: { organizationId: clinic.id } });
       await prisma.paymentRefund.deleteMany({ where: { receipt: { booking: { user: scope } } } });
       await prisma.paymentReceipt.deleteMany({ where: { booking: { user: scope } } });
       await prisma.booking.deleteMany({ where: { user: scope } });
@@ -170,4 +171,66 @@ test("daily cash closing follows the actual refund method on a paid two-receipt 
   await page.waitForFunction(key => sessionStorage.getItem(key) === null, storageKey);
   const history = await prisma.paymentRefund.findMany({ where: { receiptId: deposit.id } });
   assert.deepEqual(history, [historical]);
+
+  await t.test("closing a day keeps the original count when a refund arrives later", async () => {
+    await prisma.paymentRefund.delete({ where: { id: historical.id } });
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto(dailyUrl);
+    await page.getByText("Cocokkan kas fisik", { exact: true }).click();
+    await page.getByLabel("Saldo awal laci (Rp)").fill("100.000");
+    await page.getByLabel("Uang fisik terhitung (Rp)").fill("220.000");
+    const note = "Selisih Rp5.000 saat serah terima.";
+    await page.getByLabel("Catatan petugas (opsional)").fill(note);
+    const refund = { receiptId: deposit.id, amount: 50000, reason: "Pengembalian dari laci",
+      recordedByName: owner.name, recordedById: owner.id, refundedAt, method: "CASH" as const };
+    await prisma.paymentRefund.create({ data: { ...refund, id: randomUUID() } });
+    const save = page.getByRole("button", { name: "Simpan tutup kas" });
+    await save.click();
+    await page.getByRole("alert").filter({ hasText: /berubah/i }).waitFor();
+    await page.getByRole("button", { name: "Muat ulang laporan" }).click();
+    await page.waitForFunction(() => /Kurang\s*Rp\s*5\.000/.test(document.body.textContent ?? ""));
+    assert.equal(await page.getByLabel("Uang fisik terhitung (Rp)").inputValue(), "220.000");
+    await save.click();
+    const saved = page.getByRole("region", { name: "Tutup kas tersimpan" });
+    await saved.waitFor();
+    async function checkSnapshot() {
+      const record = await saved.innerText();
+      assert.match(record, /Kurang\s*Rp\s*5\.000/);
+      assert.match(record, /Rp\s*225\.000/);
+      assert.match(record, /Rp\s*220\.000/);
+      assert.ok(record.includes(owner.name));
+      assert.ok(record.includes(note));
+      assert.equal(await save.count(), 0);
+    }
+    async function capture(name: string) {
+      if (!evidenceDir) return;
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+      await page.waitForFunction(() => window.scrollY === 0);
+      await page.screenshot({ path: join(evidenceDir, name), fullPage: true, animations: "disabled", style: "nextjs-portal {display:none}" });
+    }
+    await checkSnapshot();
+    await page.reload();
+    await saved.waitFor();
+    await checkSnapshot();
+    assert.equal(await saved.getByText("Perlu diperiksa", { exact: true }).count(), 0);
+    await capture("tutup-kas-tersimpan-desktop.png");
+
+    // The second refund is entered after closing but belongs to this clinic day.
+    await prisma.paymentRefund.create({ data: { ...refund, amount: 10000, id: randomUUID() } });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(dailyUrl);
+    await saved.getByText("Perlu diperiksa", { exact: true }).waitFor();
+    await checkSnapshot();
+    assert.equal(await valueInRupiah("Perubahan kas tunai tercatat"), 115000);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await capture("tutup-kas-perlu-diperiksa-hp.png");
+    await page.getByRole("link", { name: "Bulanan", exact: true }).click();
+    const monthlyHistory = page.getByRole("region", { name: "Riwayat tutup kas" });
+    await monthlyHistory.waitFor();
+    assert.match(await monthlyHistory.innerText(), /Kurang\s*Rp\s*5\.000/);
+    await monthlyHistory.getByRole("link").click();
+    await saved.getByText("Perlu diperiksa", { exact: true }).waitFor();
+    assert.equal(await prisma.dailyCashClosing.count({ where: { organizationId: clinic.id } }), 1);
+    assert.deepEqual(await originalReceipts(), originals);
+  });
 });

@@ -14,6 +14,7 @@ import { prisma } from "@/lib/prisma";
 import { pageWindow } from "@/lib/pagination";
 import { getDataScope } from "@/lib/rbac";
 import { receiptPeriodTotals, receiptReportQuery, receiptScope } from "@/lib/payment/receipt-report";
+import { readDailyCashClosing, readMonthlyClosingHistory } from "@/lib/payment/cash-closing";
 import {
   startOfMonth,
   endOfMonth,
@@ -276,7 +277,9 @@ export async function getReceiptReport(periodInput = "", bookingId = "", pageInp
       operatorId: scope.currentUserId, patientName: selected.patientName, serviceName: selected.serviceType.name,
       receipts: selected.receipts.map(receipt => ({ ...receipt, refunded: refundBalances.get(receipt.id) ?? 0 })),
     };
-    return { period, daily, start, isOwner: scope.role === "OWNER", rows, ...totals, page, pageCount, selectedBooking, refundRows,
+    const closing = daily && !bookingId ? await readDailyCashClosing(tx, scope, period, totals) : null;
+    const closingHistory = !daily && !bookingId ? await readMonthlyClosingHistory(tx, scope, start) : null;
+    return { period, daily, start, isOwner: scope.role === "OWNER", rows, ...totals, closing, closingHistory, page, pageCount, selectedBooking, refundRows,
       refundPage: refundPages.page, refundPageCount: refundPages.pageCount };
   }, { isolationLevel: "RepeatableRead" });
 }

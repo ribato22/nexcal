@@ -111,7 +111,9 @@ Select **Tunai** or **Transfer bank** when recording a cashier settlement. In **
 
 On the daily report, **Tunai keluar untuk pengembalian** uses the date when the clinic returned the money. For a Rp175,000 Midtrans deposit and a Rp175,000 cash settlement, returning Rp50,000 from the drawer leaves a cash movement of +Rp125,000. Returning the same amount by bank transfer leaves +Rp175,000 in cash. Gross receipts remain Rp350,000 in both cases.
 
-On the full daily clinic report, the owner can download the cash summary or open **Cocokkan kas fisik**, enter the opening balance and the cash counted, and see any difference. The comparison stays on screen for the selected date. When historical transactions have an unknown method, the report shows the unclassified amounts so the owner can check the cash records.
+On the full daily clinic report, the owner can download the cash summary or open **Cocokkan kas fisik**. Enter the opening balance and the cash counted, review the difference, and choose **Simpan tutup kas**. You can add an optional handover note. For example, an opening balance of Rp100,000 and a cash movement of +Rp125,000 give an expected drawer of Rp225,000. Counting Rp220,000 records a shortage of Rp5,000. When historical transactions have an unknown method, the report shows the unclassified amounts and asks the owner to check the cash records.
+
+Open **Riwayat tutup kas** in the monthly report and select a date to see the original count, expected balance, difference, note, owner and closing time. Each clinic can save one closing per day. A receipt or refund subsequently recorded for that date marks the daily closing **Perlu diperiksa** and keeps the original figures available for comparison.
 
 Your admin dashboard is a **command center**, not just a schedule viewer.
 

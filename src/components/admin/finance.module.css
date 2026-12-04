@@ -102,6 +102,24 @@
 .refundForm small { color: var(--nc-muted); font-weight: 400; }
 .refundForm :is(input,select,textarea) { min-width: 0; width: 100%; min-height: 44px; color: var(--nc-ink); background: var(--nc-surface); padding: .55rem .65rem; border: 1px solid var(--nc-control-line); border-radius: .48rem; font: inherit; font-weight: 400; }
 .refundForm button { justify-self: start; }
+.closingFigures { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); margin-top: 1rem; border-top: 1px solid var(--nc-line); }
+.closingFigures > div { padding: .75rem .8rem .75rem 0; border-bottom: 1px solid var(--nc-line); min-width: 0; }
+.closingFigures dt, .closingNote dt { color: var(--nc-muted); font-size: .8rem; }
+.closingFigures dd { font-weight: 620; overflow-wrap: anywhere; }
+.closingNote { margin-top: .9rem; }
+.closingNote dd { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9rem; }
+.closingReview { margin-top: 1rem; padding: .75rem 1rem; border-inline-start: 3px solid var(--nc-danger); background: var(--nc-canvas); font-size: .87rem; }
+.closingReview strong, .closingError p { color: var(--nc-danger); }
+.closingReview p { margin-top: .2rem; line-height: 1.5; }
+.closingError { display: grid; gap: .45rem; }
+.sectionHead h2[id] { scroll-margin-block-start: 5rem; }
+.closingHistory { list-style: none; padding: 0; margin: .65rem 0 0; }
+.closingHistory li { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .25rem 1rem; padding-block: .3rem; border-top: 1px solid var(--nc-line); font-size: .875rem; }
+.closingHistory li > div { display: flex; align-items: center; flex-wrap: wrap; gap: 0 1rem; min-width: 0; }
+.closingHistory a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 610; color: var(--nc-accent); text-decoration: underline; text-underline-offset: .18em; }
+.closingHistory span { color: var(--nc-muted); overflow-wrap: anywhere; }
+.closingHistory strong { font-weight: 610; overflow-wrap: anywhere; }
+.refundForm button:disabled { opacity: .65; cursor: default; }
 .reportSummary { display: flex; flex-wrap: wrap; overflow: hidden; border: 0; border-radius: 0; }
 .reportTotal { flex: 1.6 1 15rem; }
 .reportTotal > strong { font-size: clamp(2rem,3.4vw,3rem); margin-block: .65rem .5rem; }
@@ -138,6 +156,7 @@
   .panel { padding: 1.05rem; }
 }
 @media (max-width: 560px) {
+  .closingFigures { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .receiptTable, .receiptTable tbody { display: block; }
   .receiptTable thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
   .receiptTable tbody tr { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .45rem .6rem; padding: .9rem 1rem; }
