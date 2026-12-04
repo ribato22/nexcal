@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { fork } from "node:child_process";
+import { fork, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
@@ -11,6 +11,17 @@ import { id } from "date-fns/locale";
 import { chromium } from "playwright-core";
 import studySession from "../scripts/research-return-visit.cjs";
 import { toDatabaseDate } from "../src/lib/booking-date";
+
+test("the facilitator must supply the study clinic address before Chrome opens", () => {
+  const launcher = join(__dirname, "..", "scripts", "research-return-visit.cjs");
+  for (const args of [["biasa"], ["prototipe", "http://127.0.0.1:PORT_STUDI"]]) {
+    const result = spawnSync(process.execPath, [launcher, ...args], {
+      encoding: "utf8", env: { ...process.env, NEXCAL_BROWSER_EXECUTABLE: "missing-study-browser" },
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Masukkan alamat klinik simulasi/);
+  }
+});
 
 test("a receptionist rehearses a return visit when 10:30 is occupied", { timeout: 180_000 }, async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a disposable, migrated PostgreSQL database");
