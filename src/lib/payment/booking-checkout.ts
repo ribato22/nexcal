@@ -11,11 +11,31 @@ import { MidtransProvider } from "./midtrans";
 import { getMidtransConfig } from "./midtrans-config";
 import { PaymentActionError } from "./receipts";
 
-export function ownerMidtransBookingFilter(bookingId: string, ownerId: string): Prisma.BookingWhereInput {
+function providersManagedBy(ownerId: string): Prisma.UserWhereInput {
   const owner = { id: ownerId, role: "OWNER" as const, deactivatedAt: null };
-  return { id: bookingId, paymentGateway: "MIDTRANS", user: {
-    OR: [owner, { organization: { members: { some: owner } } }],
-  } };
+  return { OR: [owner, { organization: { members: { some: owner } } }] };
+}
+
+export function ownerMidtransBookingFilter(bookingId: string, ownerId: string): Prisma.BookingWhereInput {
+  return { id: bookingId, paymentGateway: "MIDTRANS", user: providersManagedBy(ownerId) };
+}
+
+// Mirrors checkoutOptions for paginated owner reads. Slot availability is checked under lock on recovery.
+export function missingMidtransCheckoutFilter(ownerId: string, now = new Date()): Prisma.BookingWhereInput {
+  return {
+    paymentGateway: "MIDTRANS", paymentDueAt: { not: null }, totalPrice: { gt: 0 },
+    startTime: { gt: now }, legacyPaymentReview: false, receipts: { none: {} },
+    serviceType: { isActive: true },
+    user: { ...providersManagedBy(ownerId), role: { not: "RECEPTIONIST" }, deactivatedAt: null },
+    AND: [
+      { OR: [{ paymentUrl: null }, { paymentUrl: "" }] },
+      { OR: [{ paymentRefId: null }, { paymentRefId: "" }] },
+    ],
+    OR: [
+      { status: "PENDING", paymentStatus: "UNPAID" },
+      { status: "CANCELLED", paymentStatus: "FAILED", cancelReason: paymentExpiredReason, paymentDueAt: { lte: now } },
+    ],
+  };
 }
 
 type CheckoutBooking = Parameters<typeof activeSnapUrl>[0] & {

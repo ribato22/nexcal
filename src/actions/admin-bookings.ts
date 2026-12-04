@@ -12,7 +12,7 @@ import { addDays, startOfWeek, endOfWeek } from "date-fns";
 import { getDashboardScope, getDataScope, getDeskBookingFilter } from "@/lib/rbac";
 import { auth } from "@/lib/auth";
 import { MidtransProvider } from "@/lib/payment/midtrans";
-import { checkoutOptions, openBookingCheckout, ownerMidtransBookingFilter } from "@/lib/payment/booking-checkout";
+import { checkoutOptions, missingMidtransCheckoutFilter, openBookingCheckout, ownerMidtransBookingFilter } from "@/lib/payment/booking-checkout";
 import { CalendarFeedError } from "@/lib/calendar-feed";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
 import { applyMidtransStatus, PaymentActionError, recordCashBalance, recordMidtransPayment, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
@@ -27,6 +27,7 @@ export interface BookingFilters {
   status?: string;
   search?: string;
   reviewOnly?: boolean;
+  missingCheckout?: boolean;
   reminderAttention?: boolean;
   inactiveUpcoming?: boolean;
   day?: VisitDayFilter;
@@ -86,6 +87,11 @@ export async function getBookings(filters?: BookingFilters) {
   if (!bookingFilter) throw new Error("Unauthorized");
 
   const where: Prisma.BookingWhereInput = { ...bookingFilter };
+  const conditions: Prisma.BookingWhereInput[] = [];
+  if (filters?.missingCheckout === true) {
+    if (scope?.role !== "OWNER") return { rows: [], total: 0, page: 1, pageCount: 1, hasInactiveUpcoming: false };
+    conditions.push(missingMidtransCheckoutFilter(scope.currentUserId));
+  }
   if (filters?.reviewOnly === true) where.paymentStatus = "REVIEW";
   if (filters?.reminderAttention === true) where.whatsappReminder = { is: { status: "FAILED" } };
   const status = z.enum(BookingStatus).safeParse(filters?.status);
@@ -99,7 +105,8 @@ export async function getBookings(filters?: BookingFilters) {
   const upcomingWithInactiveProvider: Prisma.BookingWhereInput = {
     user: { deactivatedAt: { not: null } }, startTime: { gt: new Date() }, status: { in: ["PENDING", "CONFIRMED"] },
   };
-  if (filters?.inactiveUpcoming) where.AND = [upcomingWithInactiveProvider];
+  if (filters?.inactiveUpcoming) conditions.push(upcomingWithInactiveProvider);
+  if (conditions.length) where.AND = conditions;
 
   // Filter pencarian (nama / nomor WA)
   if (filters?.search && filters.search.trim() !== "") {
@@ -113,7 +120,7 @@ export async function getBookings(filters?: BookingFilters) {
   return prisma.$transaction(async tx => {
     const total = await tx.booking.count({ where });
     const { page, pageCount, skip, take } = pageWindow(total, filters?.page ?? 1);
-    const rows = await findBookingRows(where, hasDateRange || filters?.inactiveUpcoming ? "asc" : "desc", tx, { skip, take });
+    const rows = await findBookingRows(where, hasDateRange || filters?.inactiveUpcoming || filters?.missingCheckout ? "asc" : "desc", tx, { skip, take });
     const hasInactiveUpcoming = scope?.role === "STAFF" ? false : Boolean(await tx.booking.findFirst({
       where: { AND: [bookingFilter, upcomingWithInactiveProvider] }, select: { id: true },
     }));
@@ -201,6 +208,7 @@ export async function retryMidtransCheckoutAction(bookingId: string): Promise<
     const [booking] = await findBookingRows(ownerMidtransBookingFilter(bookingId, ownerId), "asc");
     if (!booking?.hasActiveMidtransCheckout) return { success: false, error: "Status reservasi berubah. Muat ulang detail pembayaran." };
     revalidatePath("/admin/bookings");
+    revalidatePath("/admin/dashboard");
     return { success: true, booking, paymentPath, message: "Tautan pembayaran siap dibagikan kepada pasien." };
   } catch (error) {
     if (isBookingSlotConflict(error)) return { success: false, error: "Jadwal semula sudah terisi." };
@@ -402,6 +410,7 @@ async function applyCashierAction(bookingId: string, action: { kind: "collect"; 
 
 export interface DashboardStats {
   pendingCount: number;
+  missingCheckoutCount: number;
   todayCount: number;
   completedThisWeek: number;
 }
@@ -414,7 +423,7 @@ export async function getDashboardStats(): Promise<DashboardStats> {
   const weekStart = startOfWeek(now, { weekStartsOn: 1 });
   const weekEnd = endOfWeek(now, { weekStartsOn: 1 });
 
-  const [pendingCount, todayCount, completedThisWeek] =
+  const [pendingCount, todayCount, completedThisWeek, missingCheckoutCount] =
     await Promise.all([
       // Reservasi PENDING — scope by role
       prisma.booking.count({
@@ -436,9 +445,10 @@ export async function getDashboardStats(): Promise<DashboardStats> {
           updatedAt: { gte: weekStart, lte: weekEnd },
         },
       }),
+      scope.role === "OWNER" ? prisma.booking.count({ where: missingMidtransCheckoutFilter(scope.currentUserId, now) }) : 0,
     ]);
 
-  return { pendingCount, todayCount, completedThisWeek };
+  return { pendingCount, todayCount, completedThisWeek, missingCheckoutCount };
 }
 
 // ============================================================

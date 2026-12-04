@@ -5,6 +5,8 @@
 .finance > * { min-width: 0; }
 .header { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
 .headerActions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem 1rem; }
+.checkoutNotice { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; padding: .75rem 1rem; min-height: 44px; border-inline-start: 3px solid var(--nc-accent); border-radius: 0 8px 8px 0; color: var(--nc-accent); background: var(--nc-soft); font-size: .88rem; font-weight: 600; }
+.checkoutNotice > span:last-child { white-space: nowrap; }
 .header p, .sectionHead p, .ledgerHead p { color: var(--nc-muted); font-size: .875rem; line-height: 1.5; margin: .35rem 0 0; }
 .overview, .activity, .lower { display: grid; gap: 1rem; min-width: 0; }
 .overview { grid-template-columns: 1.08fr 1fr; }

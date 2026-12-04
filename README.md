@@ -67,7 +67,7 @@ The settings page shows whether a Midtrans Server Key or Signature Secret Key, M
 
 Set the **Payment Notification URL** in Midtrans to `https://YOUR-DOMAIN/api/payment/callback`. NexCal checks the notification signature with the signing secret, then uses the Server Key to confirm the order, IDR amount and payment state with the Get Status API. Replacing the stored signing secret takes effect immediately, so retries signed with the previous key will fail verification. The browser return page directs the patient to their private booking link. [Midtrans access keys](https://docs.midtrans.com/docs/access-keys) · [Midtrans notification setup](https://docs.midtrans.com/docs/https-notification-webhooks) · [Get transaction status](https://docs.midtrans.com/reference/get-transaction-status)
 
-**Recover a missing payment link.** If v2.13.0 saved a reservation but the patient never received a checkout link, sign in as the clinic owner. Open the reservation under **Reservasi → Detail reservasi → Pembayaran** and choose **Buat ulang tautan pembayaran**. NexCal checks the original Midtrans order and the amount due. If the payment hold has expired, it can reopen the same reservation only while its appointment is still available. Choose **Salin tautan pembayaran** and send the private link directly to the patient. To retrieve an active link later, reopen the details and choose **Tampilkan tautan pembayaran**.
+**Recover a missing payment link.** Sign in as the clinic owner if a reservation was saved without a Midtrans link, including bookings affected by the v2.13.0 checkout issue. From the owner dashboard, select **Tautan pembayaran belum tersedia** to find upcoming reservations that need a checkout link. The same filter is available under **Reservasi**. A reservation drops out of this list once its link is ready, even while the deposit is still unpaid. Open the reservation under **Reservasi → Detail reservasi → Pembayaran** and choose **Buat ulang tautan pembayaran**. NexCal checks the original Midtrans order and the amount due. If the payment hold has expired, it can reopen the same reservation only while its appointment is still available. Choose **Salin tautan pembayaran** and send the private link directly to the patient. To retrieve an active link later, reopen the details and choose **Tampilkan tautan pembayaran**.
 
 <a id="check-a-midtrans-payment"></a>
 
@@ -222,7 +222,7 @@ Cancelled and no-show bookings are automatically excluded, freeing up slots for 
 Siapkan server Linux dengan Git, Docker Compose v2, dan OpenSSL. Di Windows, jalankan perintah di direktori home WSL dengan integrasi Docker Desktop. Langkah berikut memasang rilis stabil, membuat basis data kosong untuk klinik, lalu membuat akun pemilik. Setelah masuk, buka **Layanan** untuk menambah layanan pertama dan **Jadwal** untuk mengatur jam praktik. [Panduan instalasi Docker Compose](https://docs.docker.com/compose/install/)
 
 ```bash
-git clone --branch v2.13.2 --depth 1 https://github.com/ribato22/nexcal.git
+git clone --branch v2.14.0 --depth 1 https://github.com/ribato22/nexcal.git
 cd nexcal
 sh scripts/init-env.sh
 ```
@@ -231,16 +231,16 @@ The setup script creates a private `.env` with a new database password and sessi
 
 Before first startup, edit `NEXCAL_TIMEZONE` to match the practice. New configurations use `Asia/Jakarta` (WIB). Use `Asia/Makassar` for WITA or `Asia/Jayapura` for WIT. For patients accessing the site remotely, set `NEXT_PUBLIC_APP_URL` to the clinic’s public HTTPS address and configure a reverse proxy before sharing the booking page. For a local trial, the supplied URL works as written.
 
-Once the clinic is running, use the HTTPS checker from another network to verify database readiness and see the exact Google Calendar and Midtrans callback URLs. The v2.13.2 Docker image includes the checker. [Set up and verify public HTTPS](docs/public-https.md)
+Once the clinic is running, use the HTTPS checker from another network to verify database readiness and see the exact Google Calendar and Midtrans callback URLs. The v2.14.0 Docker image includes the checker. [Set up and verify public HTTPS](docs/public-https.md)
 
 On an x86-64 Linux host with Docker Compose 2.24.4 or later, start the versioned application image with the release override. Keep both Compose files in the same checkout. The override uses the same network, PostgreSQL volume and environment as the source build.
 
 ```bash
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
-release=https://github.com/ribato22/nexcal/releases/download/v2.13.2
-curl -fLO "$release/nexcal-2.13.2-linux-amd64.tar.gz"
+release=https://github.com/ribato22/nexcal/releases/download/v2.14.0
+curl -fLO "$release/nexcal-2.14.0-linux-amd64.tar.gz"
 curl -fLO "$release/SHA256SUMS"
-sha256sum -c SHA256SUMS && docker load -i nexcal-2.13.2-linux-amd64.tar.gz
+sha256sum -c SHA256SUMS && docker load -i nexcal-2.14.0-linux-amd64.tar.gz
 docker pull postgres:16-alpine
 nexcal up -d --no-build --pull never --wait
 nexcal exec app node prisma/first-owner.mjs
@@ -248,7 +248,7 @@ nexcal exec app node prisma/first-owner.mjs
 
 To build locally, including on ARM64 hosts, run `docker compose -f docker-compose.prod.yml up -d --build --wait` in the tagged checkout. On a new installation, run `docker compose -f docker-compose.prod.yml exec app node prisma/first-owner.mjs` once the application is healthy. [Release notes](CHANGELOG.md) · [Upgrades and rollback](docs/upgrades.md)
 
-Hosts with registry access can use `nexcal pull app` to fetch `ghcr.io/ribato22/nexcal:2.13.2`. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.13.2)
+Hosts with registry access can use `nexcal pull app` to fetch `ghcr.io/ribato22/nexcal:2.14.0`. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.14.0)
 
 The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
 
@@ -256,7 +256,7 @@ If an existing owner loses access, the host operator can run `nexcal exec app no
 
 For a first check, book a free test service from the public page in a private browser window. Open the patient’s management link and compare the appointment time with **Admin → Reservasi**. Before accepting real bookings, practice restoring the database on a separate instance. [Backup and restore guide](docs/backup-and-restore.md)
 
-The v2.13.2 image exposes `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
+The v2.14.0 image exposes `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
 
 The booking migration uses PostgreSQL's `btree_gist` extension. For an existing deployment, ensure the migration role can install it or ask the database administrator to install it first. Resolve overlapping active bookings for the same provider before upgrading.
 
@@ -273,7 +273,7 @@ If an older installation still uses the credentials shipped in its example file,
 Jalankan NexCal di komputer sendiri untuk melihat jadwal dan reservasi pasien fiktif. Gunakan Bash di Linux x86-64 atau WSL dengan integrasi Docker Desktop. Siapkan Git, OpenSSL, dan Docker Compose 2.24.4 atau lebih baru. Mulai dari direktori baru.
 
 ```bash
-git clone --branch v2.13.2 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
+git clone --branch v2.14.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
 cd nexcal-demo &&
 sh scripts/init-env.sh
 ```
@@ -457,7 +457,7 @@ Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fit
 
 ## 💡 Roadmap
 
-### Completed through v2.13.2
+### Completed through v2.14.0
 
 - [x] Multi-provider support (organizations with OWNER/STAFF roles)
 - [x] Staff management UI & provider-aware booking wizard
@@ -479,6 +479,7 @@ Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fit
 - [x] Staff deactivation, audited visit transfers, and backup freshness checks (v2.11)
 - [x] Owner rescheduling, public HTTPS checks, and owner account recovery from the Docker host (v2.12)
 - [x] Owner checks for missing Midtrans receipts and a two-day WhatsApp reminder follow-up list (v2.13)
+- [x] Owner dashboard and reservation filter for missing Midtrans checkout links (v2.14)
 
 The [roadmap](ROADMAP.md) lists workflows under consideration and the questions clinics can help answer.
 

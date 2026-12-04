@@ -59,17 +59,17 @@ function deployment() {
   };
 }
 
-function snapshot(expectedBookings = 1) {
+function snapshot(expectedBookings = 1, id = bookingId) {
   assert.equal(sql("SELECT count(*) FROM bookings"), String(expectedBookings));
-  const booking = JSON.parse(sql(`SELECT row_to_json(b) FROM (SELECT id,user_id,service_type_id,status,payment_status,total_price,dp_amount,date,start_time,end_time FROM bookings WHERE id = '${bookingId}') b`));
+  const booking = JSON.parse(sql(`SELECT row_to_json(b) FROM (SELECT id,user_id,service_type_id,status,payment_status,total_price,dp_amount,date,start_time,end_time FROM bookings WHERE id = '${id}') b`));
   // cashier_method was added in v2.10.0. Historical archives return null for the absent field.
   const receipts = JSON.parse(sql(`SELECT json_agg(r ORDER BY r.source) FROM
     (SELECT id,booking_id,source,amount,received_at,to_jsonb(pr)->>'cashier_method' AS cashier_method
-     FROM payment_receipts pr WHERE booking_id = '${bookingId}') r`));
+     FROM payment_receipts pr WHERE booking_id = '${id}') r`));
   assert.deepEqual([booking.id, booking.status, booking.payment_status, booking.total_price, booking.dp_amount],
-    [bookingId, "CONFIRMED", "PAID", 350000, 175000]);
+    [id, "CONFIRMED", "PAID", 350000, 175000]);
   assert.deepEqual(receipts.map(r => [r.booking_id, r.source, r.amount]),
-    [[bookingId, "MANUAL", 175000], [bookingId, "MIDTRANS", 175000]]);
+    [[id, "MANUAL", 175000], [id, "MIDTRANS", 175000]]);
   assert.equal(new Set(receipts.map(r => r.id)).size, 2);
   assert.ok(receipts.every(r => r.id && r.received_at));
   const gross = receipts.reduce((sum, r) => sum + r.amount, 0);
@@ -115,7 +115,7 @@ async function reports(page, ledger) {
   const periods = [...new Set(ledger.receipts.map(receiptDay))];
   const result = [];
   for (const period of periods) {
-    const query = new URLSearchParams({ period, booking: bookingId });
+    const query = new URLSearchParams({ period, booking: ledger.booking.id });
     const csv = await page.request.get(origin + "/api/reports/receipts?" + query, { maxRedirects: 0 });
     assert.equal(csv.status(), 200);
     const entries = (await csv.text()).trim().split(/\r?\n/).slice(1);
@@ -123,7 +123,7 @@ async function reports(page, ledger) {
   }
   assert.equal(result.length, 2);
   for (const receipt of ledger.receipts) {
-    assert.equal(result.filter(row => row.startsWith('"' + receipt.id + '","' + bookingId + '"') && row.endsWith(",175000")).length, 1);
+    assert.equal(result.filter(row => row.startsWith('"' + receipt.id + '","' + ledger.booking.id + '"') && row.endsWith(",175000")).length, 1);
   }
   return result.sort();
 }
@@ -362,9 +362,20 @@ async function checkPublicCheckout(baseline, expectMissing = false) {
   } finally { await context.close(); }
 }
 
-async function checkOwnerCheckoutRetry(page, missing, baseline) {
+async function checkOwnerCheckoutRetry(page, missing, baseline, fromQueue) {
   assert.deepEqual(checkoutBooking(), missing);
-  await page.goto(origin + "/admin/bookings?" + new URLSearchParams({ search: "Pasien Checkout" }));
+  const marker = page.getByRole("link", { name: /Tautan pembayaran belum tersedia/ });
+  if (fromQueue) {
+    await page.goto(origin + "/admin/dashboard");
+    assert.match(await marker.innerText(), /1\s+reservasi/);
+    await marker.click();
+    await page.getByRole("heading", { name: "Tautan pembayaran belum tersedia", exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("checkout"), "missing");
+    await page.getByText("1 reservasi", { exact: true }).waitFor();
+    await captureEvidence(page, "antrean-sebelum-pemulihan");
+  } else {
+    await page.goto(origin + "/admin/bookings?" + new URLSearchParams({ search: "Pasien Checkout" }));
+  }
   await page.getByRole("button", { name: "Detail reservasi Pasien Checkout" }).click();
   const detail = page.getByRole("dialog", { name: "Detail reservasi" });
   await detail.getByRole("button", { name: "Buat ulang tautan pembayaran" }).click();
@@ -380,6 +391,32 @@ async function checkOwnerCheckoutRetry(page, missing, baseline) {
   checkReceiptAttribution(baseline);
   console.log(JSON.stringify({ phase: "owner-checkout-retry", booking: recovered.id, bookings: 2, redirect: 303,
     recoveredBookingReceipts: recovered.receipt_count, settledBookingReceipts: baseline.receipts.length, gross: baseline.gross }));
+  if (!fromQueue) return;
+  await detail.getByRole("button", { name: "Tutup detail reservasi" }).click();
+  await page.getByText("Tidak ada reservasi yang memerlukan tautan pembayaran untuk filter ini.").waitFor();
+  await page.goto(origin + "/admin/dashboard");
+  await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+  assert.equal(await marker.count(), 0);
+
+  await callback(missing.id);
+  assert.deepEqual(checkoutBooking(), { ...recovered, status: "CONFIRMED", payment_status: "PARTIAL", receipt_count: 1 });
+  await page.goto(origin + "/admin/bookings?" + new URLSearchParams({ search: "Pasien Checkout" }));
+  await page.getByRole("button", { name: "Aksi reservasi Pasien Checkout" }).click();
+  await page.getByRole("button", { name: /Catat pelunasan kasir/ }).click();
+  const cashier = page.getByRole("dialog", { name: "Pelunasan kasir" });
+  await cashier.getByRole("radio", { name: "Tunai", exact: true }).check();
+  await cashier.getByRole("button", { name: "Simpan pelunasan" }).click();
+  await cashier.waitFor({ state: "hidden" });
+  assert.deepEqual(checkoutBooking(), { ...recovered, status: "CONFIRMED", payment_status: "PAID", receipt_count: 2 });
+  const paid = snapshot(2, missing.id);
+  assert.equal(paid.receipts.find(receipt => receipt.source === "MANUAL").cashier_method, "CASH");
+  await callback(missing.id);
+  assert.deepEqual(snapshot(2, missing.id), paid);
+  assert.deepEqual(snapshot(2), baseline);
+  await reports(page, paid);
+  await checkDashboard(page, { receipts: [...baseline.receipts, ...paid.receipts] });
+  console.log(JSON.stringify({ phase: "recovered-booking-paid", booking: missing.id, receipts: paid.receipts,
+    gross: paid.gross, balanceDue: paid.balanceDue, queueRemaining: 0 }));
 }
 
 try {
@@ -398,6 +435,7 @@ try {
     "2.12.0": { next: "2.13.0", migrations: [] },
     "2.13.0": { next: "2.13.1", migrations: [] },
     "2.13.1": { next: "2.13.2", migrations: [] },
+    "2.13.2": { next: "2.14.0", migrations: [] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
@@ -405,7 +443,8 @@ try {
   const checkRecovery = before.version === "2.11.0";
   const checkFollowUp = before.version === "2.12.0";
   const checkCheckout = before.version === "2.13.0";
-  const checkCheckoutRetry = before.version === "2.13.1";
+  const checkCheckoutQueue = before.version === "2.13.2";
+  const checkCheckoutRetry = before.version === "2.13.1" || checkCheckoutQueue;
   const existingAttribution = checkRecovery || checkFollowUp || checkCheckout || checkCheckoutRetry;
   const supportsCashierMethod = checkDeactivation || existingAttribution;
   assert.equal(before.imageId, fromId);
@@ -550,7 +589,7 @@ try {
   if (checkRecovery) await checkOwnerOperations(context, practitionerContext, originalOwner, originalPractitioner, baseline, grossExport);
   if (checkFollowUp) await checkClinicFollowUp(reportPage, baseline, grossExport);
   if (checkCheckout) await checkPublicCheckout(baseline);
-  if (missingCheckout) await checkOwnerCheckoutRetry(reportPage, missingCheckout, baseline);
+  if (missingCheckout) await checkOwnerCheckoutRetry(reportPage, missingCheckout, baseline, checkCheckoutQueue);
 } finally {
   try { await browser?.close(); }
   finally {

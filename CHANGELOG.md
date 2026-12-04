@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.14.0
+
+- The owner dashboard shows **Tautan pembayaran belum tersedia** when an upcoming reservation is missing its Midtrans checkout link. Select the count to open the filtered reservation list, or use the same filter under **Reservasi**.
+- Choose **Buat ulang tautan pembayaran** in the reservation details. Once the link is ready, the booking leaves the list and the details stay open so the owner can copy the link. For an expired hold, NexCal checks whether the original slot is still available before creating checkout.
+- v2.14.0 uses the v2.13.2 database schema. Clinics can upgrade with their existing bookings, payment links and receipts. [Upgrade and rollback guide](https://github.com/ribato22/nexcal/blob/v2.14.0/docs/upgrades.md)
+
 ## 2.13.2
 
 - Clinic owners can choose **Buat ulang tautan pembayaran** in reservation details when v2.13.0 saved a booking without a Midtrans checkout link. NexCal checks the original order and quoted deposit before issuing a link. Reopening the details lets the owner retrieve that link again.

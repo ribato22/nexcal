@@ -476,6 +476,7 @@ export function BookingFilters({
   currentStatus,
   currentSearch,
   reviewOnly,
+  missingCheckout,
   reminderAttention,
   currentDay,
   inactiveUpcoming,
@@ -483,6 +484,7 @@ export function BookingFilters({
   currentStatus: string;
   currentSearch: string;
   reviewOnly: boolean;
+  missingCheckout?: boolean;
   reminderAttention: boolean;
   currentDay: VisitDayFilter;
   inactiveUpcoming: boolean;
@@ -538,6 +540,10 @@ export function BookingFilters({
           <input type="checkbox" name="payment" value="REVIEW" defaultChecked={reviewOnly} />
           Pembayaran perlu ditinjau
         </label>
+        {missingCheckout !== undefined && <label className="ops-review-filter">
+          <input type="checkbox" name="checkout" value="missing" defaultChecked={missingCheckout} />
+          Tautan pembayaran belum tersedia
+        </label>}
         <label className="ops-review-filter">
           <input type="checkbox" name="reminder" value="attention" defaultChecked={reminderAttention} />
           Pengingat perlu diperiksa
@@ -557,8 +563,8 @@ export function BookingFilters({
 // Booking Table
 // ============================================================
 
-export function BookingTable({ bookings, role, timeZone, reminderAttention }: {
-  bookings: BookingWithService[]; role: string; timeZone: string; reminderAttention: boolean;
+export function BookingTable({ bookings, role, timeZone, reminderAttention, missingCheckout }: {
+  bookings: BookingWithService[]; role: string; timeZone: string; reminderAttention: boolean; missingCheckout: boolean;
 }) {
   const router = useRouter();
   const reception = role === "RECEPTIONIST";
@@ -566,9 +572,15 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention }: {
   const [notice, setNotice] = useState("");
   const [detail, setDetail] = useState<{ id: string; checked?: BookingWithService } | null>(null);
   const [transferId, setTransferId] = useState<string | null>(null);
-  // A verified payment may move the open booking out of the current status filter.
+  // A verified payment or a recovered link may move the open booking out of the list.
   const selected = detail && (bookings.find(b => b.id === detail.id) ?? (role === "OWNER" ? detail.checked : undefined));
   const transfer = canManageSchedule && bookings.find(b => b.id === transferId && b.canTransferAtDesk);
+  function cancellationNote(booking: BookingWithService) {
+    if (role === "OWNER" && booking.status === "CANCELLED" && booking.canRetryMidtransCheckout) {
+      return "Batas pembayaran sudah lewat. NexCal akan memeriksa ketersediaan jadwal saat tautan dibuat ulang.";
+    }
+    return booking.cancelReason;
+  }
   function scheduleAction(booking: BookingWithService) {
     if (!canManageSchedule) return null;
     if (booking.canRescheduleAtDesk) return <button type="button" className="ops-detail-trigger" aria-haspopup="dialog"
@@ -584,6 +596,10 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention }: {
     return () => window.clearInterval(timer);
   }, [waiting, router]);
   if (bookings.length === 0 && !selected) {
+    if (missingCheckout) return <div className="ops-empty">
+      <p>Tidak ada reservasi yang memerlukan tautan pembayaran untuk filter ini.</p>
+      <Link className="ops-detail-trigger" href="/admin/bookings">Semua reservasi</Link>
+    </div>;
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 py-16 dark:border-slate-700">
         {notice && <p role="status" className="ops-notice">{notice}</p>}
@@ -624,7 +640,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention }: {
               </td>
               <td>
                 {reception ? <StatusBadge status={b.status} /> : <BookingStatus booking={b} />}
-                {b.cancelReason && <p className="text-red-600">{b.cancelReason}</p>}
+                {b.cancelReason && <p className="text-red-600">{cancellationNote(b)}</p>}
                 {reminderAttention && <div className="ops-reminder-result"><WhatsAppReminder booking={b} timeZone={timeZone} /></div>}
               </td>
               <td className="text-xs"><PaymentDetails booking={b} /></td>
@@ -675,7 +691,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention }: {
               <PaymentDetails booking={b} />
             </div>
             {b.cancelReason && (
-              <p className="mt-1.5 text-xs text-red-500 italic">{b.cancelReason}</p>
+              <p className="mt-1.5 text-xs text-red-500 italic">{cancellationNote(b)}</p>
             )}
           </div>
         ))}
@@ -683,7 +699,12 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention }: {
       {transfer && <BookingTransferDialog key={transfer.id} booking={transfer} timeZone={timeZone} onClose={() => setTransferId(null)} onSaved={providerName => {
         setNotice(`Kunjungan ${transfer.patientName} dialihkan ke ${providerName}.`); setTransferId(null); router.refresh();
       }} />}
-      {selected && <BookingDetail key={selected.id} booking={selected} timeZone={timeZone} onClose={() => setDetail(null)}
+      {selected && <BookingDetail key={selected.id} booking={selected} timeZone={timeZone} onClose={() => {
+        setDetail(null);
+        if (missingCheckout && !bookings.some(b => b.id === selected.id)) {
+          requestAnimationFrame(() => document.getElementById("booking-list-title")?.focus());
+        }
+      }}
         keepCheckedInDetail={role === "OWNER" ? row => setDetail(current => current?.id === row.id ? { id: row.id, checked: row } : current) : undefined}
         onTransfer={canManageSchedule && selected.canTransferAtDesk ? () => { setTransferId(selected.id); setDetail(null); } : undefined} onRescheduled={canManageSchedule ? () => {
         setNotice(`Jadwal kunjungan ${selected.patientName} telah diperbarui.`); setDetail(null); router.refresh();
