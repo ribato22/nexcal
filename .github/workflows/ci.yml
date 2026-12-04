@@ -74,6 +74,11 @@ jobs:
           persist-credentials: false
       - run: sh tests/init-env.sh
       - run: sh tests/check-backup.sh
+      - name: Exercise backup alert and recovery email
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends monit python3-aiosmtpd
+          /usr/bin/python3 tests/backup-alerts.py
       - id: quick_start
         run: sh tests/docker-smoke.sh
       - name: Use the tested Compose image for the receptionist study

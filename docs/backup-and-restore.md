@@ -40,7 +40,29 @@ sh scripts/check-backup.sh /srv/cadangan/klinik
 
 Perintah membaca cadangan selesai paling baru, mencocokkan checksum arsip dan waktu UTC, lalu mengembalikan kode `0` jika usianya paling lama 26 jam. Batas ini memberi kelonggaran dua jam untuk jadwal harian. Berikan jumlah jam sebagai argumen kedua untuk jadwal lain. Waktu mulai pencadangan tetap menjadi acuan meski salinan baru tiba hari ini.
 
-Atur pemantau operator untuk menjalankan perintah secara berkala dan memberi peringatan saat kode keluarnya selain nol. Periksa jadwal backup dan transfer jika salinan hilang atau terlambat. Untuk salinan rusak, buat atau kirim ulang cadangan yang lengkap. Pemantau dapat menutup peringatan sesudah pemeriksaan berikutnya berhasil. Uji pemulihan di bawah membuktikan isi arsip dapat dipakai oleh PostgreSQL.
+### Peringatan email untuk pengelola
+
+Pasang [aturan Monit untuk cadangan NexCal](../deploy/monit/nexcal-backup) di **host pemulihan** agar yang diperiksa adalah salinan yang benar-benar tiba. Contoh untuk Debian atau Ubuntu berikut memakai layanan Monit dan relay email pilihan pengelola. Dari direktori NexCal yang memuat aturan tersebut, jalankan langkah pemasangan awal ini.
+
+```sh
+sudo apt-get install monit
+sudo install -D -m 0755 scripts/check-backup.sh /usr/local/lib/nexcal/check-backup.sh
+sudo install -m 0600 deploy/monit/nexcal-backup /etc/monit/conf-available/nexcal-backup
+sudoedit /etc/monit/conf-available/nexcal-backup
+```
+
+Ganti `/srv/cadangan/klinik` dengan direktori induk salinan klinik dan `operator@example.invalid` dengan alamat pengelola. Pastikan proses Monit dapat membaca direktori itu. Di `/etc/monit/monitrc`, gunakan pengaturan `set mailserver` milik host. Jika host sudah mempunyai relay SMTP di port 25 pada loopback, contohnya `set mailserver 127.0.0.1 port 25`. Untuk SMTP dengan autentikasi atau antrean pesan saat relay terputus, ikuti [panduan email Monit](https://mmonit.com/monit/documentation/monit.html#ALERT-MESSAGES).
+
+Aktifkan aturan setelah alamat dan relay terisi. `monit -t` memeriksa konfigurasi sebelum layanan memuatnya.
+
+```sh
+sudo ln -s /etc/monit/conf-available/nexcal-backup /etc/monit/conf-enabled/nexcal-backup
+sudo monit -t && sudo systemctl enable --now monit && sudo systemctl reload monit
+```
+
+Monit menjalankan pemeriksaan setiap lima siklus. Jika `set daemon 120`, pemeriksaan dimulai kira-kira setiap sepuluh menit. Cadangan berusia **lebih dari 26 jam** atau dengan checksum yang gagal memicu email **Status failed**. Setelah salinan valid berikutnya tiba dan lolos pemeriksaan, pengelola menerima email **Status succeeded**. Satu gangguan yang berlanjut tidak mengirim email baru di setiap siklus. Jika antarmuka kontrol Monit sudah aktif, `sudo monit status nexcal-backup` menampilkan `status OK` setelah pulih.
+
+Jika cadangan terlambat, periksa kapan pencadangan dan transfer terakhir selesai. Jika checksum gagal, kirim ulang salinan lengkap dari sumber tepercaya atau buat cadangan baru. Status sehat menunjukkan usia dan checksum salinan sudah sesuai. Gunakan uji pulih di bawah untuk memeriksa apakah PostgreSQL bisa memulihkan isinya.
 
 ## Uji pulih cadangan dengan satu perintah
 
