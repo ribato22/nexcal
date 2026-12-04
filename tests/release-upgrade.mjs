@@ -135,7 +135,7 @@ async function checkCashierReport(page, baseline) {
   const dailyReceipts = baseline.receipts.filter(receipt => receiptDay(receipt) === receiptDay(manual));
   const query = new URLSearchParams({ booking: bookingId, period: receiptDay(manual) });
   await page.goto(origin + "/admin/reports?" + query);
-  await page.getByText(methodLabel, { exact: true }).first().waitFor();
+  await page.getByRole("table", { name: /^Penerimaan / }).getByText(methodLabel, { exact: true }).first().waitFor();
   const displayedGross = await page.getByRole("heading", { name: "Total penerimaan bruto" })
     .locator("..").locator("strong").innerText();
   const grossForDay = dailyReceipts.reduce((sum, receipt) => sum + receipt.amount, 0);

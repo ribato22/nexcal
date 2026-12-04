@@ -484,6 +484,7 @@ Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fit
 - [x] Owner rescheduling, public HTTPS checks, and owner account recovery from the Docker host (v2.12)
 - [x] Owner checks for missing Midtrans receipts and a two-day WhatsApp reminder follow-up list (v2.13)
 - [x] Owner dashboard and reservation filter for missing Midtrans checkout links (v2.14)
+- [x] Refund payout methods, daily cash summary CSV and physical drawer comparison (v2.15)
 
 The [roadmap](ROADMAP.md) lists workflows under consideration and the questions clinics can help answer.
 
