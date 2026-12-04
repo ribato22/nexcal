@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.15.0
+
+- When recording money returned to a patient, staff choose **Tunai**, **Transfer bank** or **Penyedia pembayaran**. The daily report and its refund CSV show how the clinic paid the refund. Earlier refunds keep their original amounts, dates and receipt links and appear as **Metode belum tercatat**.
+- In the daily clinic report, owners can use **Cocokkan kas fisik** to compare the opening balance and the day's cash movements with the money counted in the drawer. The cash summary CSV lists cash received, cash paid out and amounts whose method is unknown. The physical count is an on-screen comparison.
+- The upgrade from v2.14.0 adds a nullable payout method. See the [upgrade and rollback guide](https://github.com/ribato22/nexcal/blob/v2.15.0/docs/upgrades.md).
+
 ## 2.14.0
 
 - The owner dashboard shows **Tautan pembayaran belum tersedia** when an upcoming reservation is missing its Midtrans checkout link. Select the count to open the filtered reservation list, or use the same filter under **Reservasi**.

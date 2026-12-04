@@ -29,6 +29,54 @@ export function receiptReportQuery(periodInput: string, bookingId: string, scope
   return { where, orderBy, refundWhere, refundOrderBy, start, daily, period };
 }
 
+// The report, CSV export and daily drawer comparison use the same totals across all pages.
+export async function receiptPeriodTotals(
+  tx: Prisma.TransactionClient, where: Prisma.PaymentReceiptWhereInput, refundWhere: Prisma.PaymentRefundWhereInput,
+) {
+  const [receipts, refunds] = await Promise.all([
+    tx.paymentReceipt.groupBy({ by: ["source", "cashierMethod"], where, _sum: { amount: true }, _count: true }),
+    tx.paymentRefund.groupBy({ by: ["method"], where: refundWhere, _sum: { amount: true }, _count: true }),
+  ]);
+  const bySource = new Map<string, { source: string; amount: number; count: number }>();
+  const cashier = { cash: 0, transfer: 0, unknown: 0 };
+  let total = 0;
+  let count = 0;
+  let otherUnknown = 0;
+  for (const row of receipts) {
+    const amount = row._sum.amount ?? 0;
+    count += row._count;
+    total += amount;
+    const source = bySource.get(row.source) ?? { source: row.source, amount: 0, count: 0 };
+    source.amount += amount;
+    source.count += row._count;
+    bySource.set(row.source, source);
+    if (row.source === "MANUAL") {
+      if (row.cashierMethod === "CASH") cashier.cash += amount;
+      else if (row.cashierMethod === "BANK_TRANSFER") cashier.transfer += amount;
+      else cashier.unknown += amount;
+    } else if (row.source !== "MIDTRANS") {
+      otherUnknown += amount;
+    }
+  }
+
+  let refundCount = 0;
+  let refundTotal = 0;
+  let cashOut = 0;
+  let unknownRefunds = 0;
+  for (const row of refunds) {
+    const amount = row._sum.amount ?? 0;
+    refundCount += row._count;
+    refundTotal += amount;
+    if (row.method === "CASH") cashOut += amount;
+    if (row.method === null) unknownRefunds += amount;
+  }
+  const cashMovement = {
+    cashIn: cashier.cash, cashOut, net: cashier.cash - cashOut,
+    unknownReceipts: cashier.unknown + otherUnknown, unknownRefunds,
+  };
+  return { count, total, sources: [...bySource.values()], cashier, refundCount, refundTotal, net: total - refundTotal, cashMovement };
+}
+
 export function receiptSourceLabel(source: string) {
   if (source === "MIDTRANS") return "Midtrans";
   if (source === "MANUAL") return "Kasir";

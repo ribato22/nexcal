@@ -365,6 +365,7 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
       const cashReceipt = await prisma.paymentReceipt.findFirstOrThrow({ where: { bookingId: paidBooking.id, source: "MANUAL" } });
       await page.getByLabel("Penerimaan asal").selectOption(cashReceipt.id);
       await page.getByLabel("Jumlah pengembalian").fill("175000");
+      await page.getByLabel("Cara pengembalian").selectOption("CASH");
       await page.getByLabel("Alasan pengembalian").fill("Pembatalan simulasi");
       await page.getByRole("button", { name: "Simpan pengembalian" }).click();
       await page.waitForURL(current => current.searchParams.get("period") === period && current.hash === "#pengembalian");
@@ -391,6 +392,7 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
       const enterPartial = async () => {
         await page.getByText("Catat pengembalian dana", { exact: true }).click();
         await page.getByLabel("Jumlah pengembalian").fill("25000");
+        await page.getByLabel("Cara pengembalian").selectOption("PAYMENT_GATEWAY");
         await page.getByLabel("Alasan pengembalian").fill("Koreksi simulasi");
       };
       await enterPartial();
@@ -411,6 +413,7 @@ test("patients and clinic staff can use the booking and ledger views at desktop 
       assert.equal(await prisma.paymentRefund.count({ where: { receiptId: midtransReceipt.id } }), 1);
       const pendingValue = await page.evaluate(() => Object.entries(sessionStorage).find(([k]) => k.startsWith("nexcal:pending-refund:"))?.[1]);
       assert.equal(JSON.parse(pendingValue!).amount, 25000);
+      assert.equal(JSON.parse(pendingValue!).method, "PAYMENT_GATEWAY");
       assert.ok(!pendingValue!.includes("Koreksi simulasi"));
       await page.reload();
       await page.getByText("Pengembalian dana tercatat.", { exact: true }).waitFor();

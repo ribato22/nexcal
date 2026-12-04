@@ -13,7 +13,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { pageWindow } from "@/lib/pagination";
 import { getDataScope } from "@/lib/rbac";
-import { receiptReportQuery, receiptScope } from "@/lib/payment/receipt-report";
+import { receiptPeriodTotals, receiptReportQuery, receiptScope } from "@/lib/payment/receipt-report";
 import {
   startOfMonth,
   endOfMonth,
@@ -242,39 +242,18 @@ export async function getReceiptReport(periodInput = "", bookingId = "", pageInp
   const { where, orderBy, refundWhere, refundOrderBy, period, daily, start } = receiptReportQuery(periodInput, bookingId, scope);
   // A concurrent receipt must appear in both the totals and the ledger or in neither.
   return prisma.$transaction(async tx => {
-    const groups = await tx.paymentReceipt.groupBy({
-      by: ["source", "cashierMethod"], where, _sum: { amount: true }, _count: true,
-    });
-    const count = groups.reduce((sum, group) => sum + group._count, 0);
-    const total = groups.reduce((sum, group) => sum + (group._sum.amount ?? 0), 0);
-    const { pageCount, page, skip, take } = pageWindow(count, pageInput);
+    const totals = await receiptPeriodTotals(tx, where, refundWhere);
+    const { pageCount, page, skip, take } = pageWindow(totals.count, pageInput);
     const rows = await tx.paymentReceipt.findMany({
       where, orderBy,
       skip, take,
       select: { id: true, amount: true, source: true, cashierMethod: true, receivedAt: true, bookingId: true,
         booking: { select: { patientName: true } }, serviceType: { select: { name: true } } },
     });
-    const bySource = new Map<string, { source: string; amount: number; count: number }>();
-    const cashier = { cash: 0, transfer: 0, unknown: 0 };
-    for (const group of groups) {
-      const amount = group._sum.amount ?? 0;
-      const source = bySource.get(group.source) ?? { source: group.source, amount: 0, count: 0 };
-      source.amount += amount;
-      source.count += group._count;
-      bySource.set(group.source, source);
-      if (group.source === "MANUAL") {
-        if (group.cashierMethod === "CASH") cashier.cash += amount;
-        else if (group.cashierMethod === "BANK_TRANSFER") cashier.transfer += amount;
-        else cashier.unknown += amount;
-      }
-    }
-    const sources = [...bySource.values()];
-    const refunds = await tx.paymentRefund.aggregate({ where: refundWhere, _sum: { amount: true }, _count: true });
-    const refundTotal = refunds._sum.amount ?? 0;
-    const refundPages = pageWindow(refunds._count, refundPageInput);
-    const refundRows = refunds._count ? await tx.paymentRefund.findMany({
+    const refundPages = pageWindow(totals.refundCount, refundPageInput);
+    const refundRows = totals.refundCount ? await tx.paymentRefund.findMany({
       where: refundWhere, orderBy: refundOrderBy, skip: refundPages.skip, take: refundPages.take,
-      select: { id: true, amount: true, refundedAt: true, reason: true, recordedByName: true,
+      select: { id: true, amount: true, method: true, refundedAt: true, reason: true, recordedByName: true,
         receipt: { select: { id: true, source: true, bookingId: true, booking: { select: { patientName: true } } } } },
     }) : [];
 
@@ -297,8 +276,7 @@ export async function getReceiptReport(periodInput = "", bookingId = "", pageInp
       operatorId: scope.currentUserId, patientName: selected.patientName, serviceName: selected.serviceType.name,
       receipts: selected.receipts.map(receipt => ({ ...receipt, refunded: refundBalances.get(receipt.id) ?? 0 })),
     };
-    return { period, daily, start, rows, count, total, sources, cashier, page, pageCount, selectedBooking,
-      refundTotal, refundCount: refunds._count, net: total - refundTotal, refundRows,
+    return { period, daily, start, isOwner: scope.role === "OWNER", rows, ...totals, page, pageCount, selectedBooking, refundRows,
       refundPage: refundPages.page, refundPageCount: refundPages.pageCount };
   }, { isolationLevel: "RepeatableRead" });
 }

@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import type { RefundMethod } from "@prisma/client";
 import { readRecordedRefundAction, recordRefundAction } from "@/actions/refunds";
 import { newRequestId } from "@/lib/client-request-id";
+import { refundMethodLabels } from "@/lib/payment/refund-method";
 import styles from "./finance.module.css";
 
 type Receipt = { id: string; label: string; available: number; earliest: string };
-type PendingRefund = { requestId: string; receiptId: string; amount: number; refundedAt: string };
+type PendingRefund = { requestId: string; receiptId: string; amount: number; refundedAt: string; method?: RefundMethod };
 const rupiah = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 });
 
 function clinicTime(timezone: string) {
@@ -22,12 +24,14 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
 }) {
   const router = useRouter();
   const details = useRef<HTMLDetailsElement>(null);
+  const submitting = useRef(false);
   const storageKey = "nexcal:pending-refund:" + operatorId + ":" + bookingId;
   const [loaded, setLoaded] = useState(false);
   const [saved, setSaved] = useState<PendingRefund | null>(null);
   const [missing, setMissing] = useState(false);
   const [selected, setSelected] = useState("");
   const [amount, setAmount] = useState("");
+  const [method, setMethod] = useState<RefundMethod | "">("");
   const [time, setTime] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -39,7 +43,7 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
   const acknowledge = useCallback((period: string) => {
     sessionStorage.removeItem(storageKey);
     setSaved(null); setMissing(false);
-    setError(""); setAmount(""); setTime("");
+    setError(""); setAmount(""); setTime(""); setMethod("");
     setSuccess("Pengembalian dana tercatat.");
     if (details.current) details.current.open = false;
     const query = new URLSearchParams({ period, booking: bookingId });
@@ -63,6 +67,7 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
         if (item) {
           const attempt: PendingRefund = JSON.parse(item);
           setSaved(attempt); setSelected(attempt.receiptId); setAmount(String(attempt.amount)); setTime(attempt.refundedAt);
+          setMethod(attempt.method ?? "");
           const result = await readRecordedRefundAction({ requestId: attempt.requestId, bookingId });
           if (active && result.state === "recorded" && result.period) acknowledge(result.period);
           if (active) setMissing(result.state === "missing");
@@ -92,7 +97,7 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
           try {
             if (await verify(saved) !== "missing") return;
             sessionStorage.removeItem(storageKey);
-            setSaved(null); setMissing(false); setError(""); setAmount(""); setTime(""); setSelected("");
+            setSaved(null); setMissing(false); setError(""); setAmount(""); setTime(""); setSelected(""); setMethod("");
           } catch { setError("Pencatatan belum bisa diperiksa."); }
         })}>Tutup draf</button>
       </div>}
@@ -104,14 +109,15 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
       }}>{saved ? "Lanjutkan pencatatan" : "Catat pengembalian dana"}</summary>
       <form className={styles.refundForm} onSubmit={event => {
         event.preventDefault();
-        if (working) return;
+        if (working || submitting.current || !method) return;
         const form = event.currentTarget;
         const reason = String(new FormData(form).get("reason"));
-        const attempt = { requestId: saved?.requestId ?? newRequestId(), receiptId: receipt.id, amount: Number(amount), refundedAt: time };
+        const attempt = { requestId: saved?.requestId ?? newRequestId(), receiptId: receipt.id, amount: Number(amount), refundedAt: time, method };
+        submitting.current = true;
         setError(""); setSuccess("");
         start(async () => {
           try {
-            // Persist only the operation key and numeric/date fields before sending it.
+            // Keep the operation key and non-sensitive fields for a retry after a lost response.
             if (saved) {
               const state = await verify(saved);
               if (state === "recorded") return;
@@ -129,6 +135,8 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
             }
           } catch {
             setError("Konfirmasi penyimpanan belum diterima. Periksa pencatatan atau coba kembali dari tab ini.");
+          } finally {
+            submitting.current = false;
           }
         });
       }}>
@@ -136,6 +144,10 @@ export function RefundForm({ bookingId, operatorId, receipts, timezone }: {
         <fieldset disabled={working}>
           <label>Penerimaan asal<select required value={receipt.id} onChange={e => { setSelected(e.target.value); setError(""); }}>
             {eligible.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select></label>
+          <label>Cara pengembalian<select required name="method" value={method} onChange={e => setMethod(e.target.value as RefundMethod | "")}>
+            <option value="">Pilih cara pengembalian</option>
+            {Object.entries(refundMethodLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>
           <label>Jumlah pengembalian (Rp)<input name="amount" type="number" inputMode="numeric" min="1" max={receipt.available} step="1" value={amount} onChange={e => setAmount(e.target.value)} required />
             <small>Maksimal {rupiah.format(receipt.available)}</small>

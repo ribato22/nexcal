@@ -294,6 +294,12 @@ enum CashierMethod {
   BANK_TRANSFER
 }
 
+enum RefundMethod {
+  CASH
+  BANK_TRANSFER
+  PAYMENT_GATEWAY
+}
+
 model PaymentReceipt {
   id            String         @id @default(cuid())
   bookingId     String         @map("booking_id")
@@ -321,6 +327,7 @@ model PaymentRefund {
   receiptId      String         @map("receipt_id")
   receipt        PaymentReceipt @relation(fields: [receiptId], references: [id], onDelete: Restrict)
   amount         Int
+  method         RefundMethod?
   reason         String         @db.VarChar(500)
   refundedAt     DateTime       @map("refunded_at") @db.Timestamptz(3)
   recordedAt     DateTime       @default(now()) @map("recorded_at") @db.Timestamptz(3)

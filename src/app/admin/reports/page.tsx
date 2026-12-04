@@ -4,6 +4,8 @@ import Link from "next/link";
 import { format } from "date-fns";
 import { getReceiptReport } from "@/actions/analytics";
 import { cashierMethodLabel, receiptSourceLabel } from "@/lib/payment/receipt-report";
+import { refundMethodLabel } from "@/lib/payment/refund-method";
+import { CashDrawerComparison } from "@/components/admin/cash-drawer-comparison";
 import { RefundForm } from "@/components/admin/refund-form";
 import styles from "@/components/admin/finance.module.css";
 
@@ -38,6 +40,8 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
   const sourceKeys = ["MIDTRANS", "MANUAL", ...report.sources.map(s => s.source).filter(s => s !== "MIDTRANS" && s !== "MANUAL")];
   const exportParams = new URLSearchParams({ period: report.period });
   if (booking) exportParams.set("booking", booking);
+  const showDrawer = report.daily && report.isOwner && !booking;
+  const { cashMovement } = report;
   const selected = report.selectedBooking;
   const bookingGross = selected?.receipts.reduce((sum, r) => sum + r.amount, 0) ?? 0;
   const bookingRefunds = selected?.receipts.reduce((sum, r) => sum + r.refunded, 0) ?? 0;
@@ -86,11 +90,19 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
           <div><dt>Transfer bank di kasir</dt><dd>{currency.format(report.cashier.transfer)}</dd></div>
           {report.cashier.unknown > 0 && <div><dt>Metode kasir belum tercatat</dt><dd>{currency.format(report.cashier.unknown)}</dd></div>}
         </dl>
+        {report.daily && <dl className={styles.reportBalance} aria-label="Pergerakan kas tunai">
+          <div><dt>Tunai keluar untuk pengembalian</dt><dd>{currency.format(cashMovement.cashOut)}</dd></div>
+          <div><dt>Perubahan kas tunai tercatat</dt><dd>{currency.format(cashMovement.net)}</dd></div>
+          {cashMovement.unknownReceipts > 0 && <div><dt>Penerimaan dengan metode belum tercatat</dt><dd>{currency.format(cashMovement.unknownReceipts)}</dd></div>}
+          {cashMovement.unknownRefunds > 0 && <div><dt>Pengembalian dengan metode belum tercatat</dt><dd>{currency.format(cashMovement.unknownRefunds)}</dd></div>}
+        </dl>}
         <dl className={styles.reportBalance} aria-label="Saldo periode">
           <div><dt>Pengembalian pada periode ini</dt><dd>{currency.format(report.refundTotal)}</dd></div>
           <div><dt>Sisa penerimaan sebelum biaya</dt><dd>{currency.format(report.net)}</dd></div>
         </dl>
       </section>
+      {showDrawer && <CashDrawerComparison key={report.period} netCashMovement={cashMovement.net}
+        incomplete={cashMovement.unknownReceipts > 0 || cashMovement.unknownRefunds > 0} />}
       {selected && <section className={styles.panel} aria-labelledby="saldo-reservasi">
         <div className={styles.sectionHead}><div><h2 id="saldo-reservasi">Saldo reservasi</h2><p>Penerimaan dan pengembalian di laporan Anda untuk {selected.patientName}, dari seluruh tanggal.</p></div></div>
         <dl className={styles.bookingBalance}>
@@ -107,9 +119,12 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
       <section className={styles.ledger}>
         <div className={styles.ledgerHead}>
           <div><h2>Rincian penerimaan</h2><p>{periodLabel} · Zona waktu {timezone}</p></div>
-          {report.daily && <a className={styles.exportLink} href={`/api/reports/receipts?${exportParams}&cashierMethod=1`} download>
-            {booking ? "Unduh CSV reservasi" : "Unduh CSV harian"}
-          </a>}
+          {report.daily && <div className={styles.exportActions}>
+            <a className={styles.exportLink} href={`/api/reports/receipts?${exportParams}&cashierMethod=1`} download>
+              {booking ? "Unduh CSV reservasi" : "Unduh CSV harian"}
+            </a>
+            {showDrawer && <a className={styles.exportLink} href={`/api/reports/receipts?${exportParams}&kind=cash-summary`} download>Unduh CSV kas harian</a>}
+          </div>}
         </div>
         {report.rows.length === 0 ? <div className={styles.emptyText}>Belum ada penerimaan bertanggal pada periode ini.</div> :
           <table role="table" className={styles.receiptTable}>
@@ -132,18 +147,18 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
       </section>
       <section id="pengembalian" className={styles.ledger} aria-labelledby="refund-heading">
         <div className={styles.ledgerHead}><div><h2 id="refund-heading">Rincian pengembalian</h2><p>{periodLabel} · {report.refundCount} pengembalian</p></div>
-          {report.daily && report.refundCount > 0 && <a className={styles.exportLink} href={`/api/reports/receipts?${exportParams}&kind=refunds`} download>Unduh CSV pengembalian</a>}
+          {report.daily && report.refundCount > 0 && <a className={styles.exportLink} href={`/api/reports/receipts?${exportParams}&kind=refunds&refundMethod=1`} download>Unduh CSV pengembalian</a>}
         </div>
         {report.refundRows.length === 0 ? <p className={styles.emptyText}>Belum ada pengembalian pada periode ini.</p> :
           <table role="table" className={styles.receiptTable}>
             <caption className="sr-only">Pengembalian {periodLabel}, zona waktu {timezone}</caption>
-            <thead role="rowgroup"><tr role="row"><th scope="col">Waktu pengembalian</th><th scope="col">Reservasi dan alasan</th><th scope="col">Penerimaan asal</th><th scope="col">Dikembalikan</th></tr></thead>
+            <thead role="rowgroup"><tr role="row"><th scope="col">Waktu pengembalian</th><th scope="col">Reservasi dan alasan</th><th scope="col">Penerimaan asal</th><th scope="col">Nominal dan cara pengembalian</th></tr></thead>
             <tbody role="rowgroup">{report.refundRows.map(r => <tr key={r.id} role="row">
               <td role="cell"><time dateTime={r.refundedAt.toISOString()}>{date.format(r.refundedAt)} <small>{clock.format(r.refundedAt)}</small></time></td>
               <td role="cell"><strong>{r.receipt.booking.patientName}</strong><small>{r.reason}</small><small>Dicatat oleh {r.recordedByName}</small>
                 <Link href={reportUrl(report.period, r.receipt.bookingId)}>Lihat reservasi #{r.receipt.bookingId.slice(-9)}</Link></td>
               <td role="cell">{receiptSourceLabel(r.receipt.source)}<small>#{r.receipt.id.slice(-9)}</small></td>
-              <td role="cell">{currency.format(r.amount)}</td>
+              <td role="cell">{currency.format(r.amount)}<small>{refundMethodLabel(r.method)}</small></td>
             </tr>)}</tbody>
           </table>}
         {report.refundPageCount > 1 && <nav className={styles.pagination} aria-label="Halaman pengembalian">
