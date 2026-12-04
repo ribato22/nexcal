@@ -50,7 +50,7 @@ Dari checkout NexCal di Linux atau WSL, berikan direktori cadangan klinik kepada
 sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN"
 ```
 
-Skrip memeriksa SHA-256, memulihkan arsip ke PostgreSQL 16 sementara, lalu menampilkan jumlah reservasi dan penerimaan bruto bertanggal dalam rupiah. Angka bruto menjumlahkan penerimaan asli sebelum biaya dan pengembalian dana. Entri historis tanpa tanggal dihitung terpisah. Cadangan dari versi sebelum tabel penerimaan tersedia masih dapat diperiksa jumlah reservasinya.
+Skrip memeriksa SHA-256 dan memulihkan arsip ke PostgreSQL 16 sementara. Ringkasan mencakup seluruh instalasi dan seluruh tanggal. Jumlah kuitansi meliputi kuitansi bertanggal dan entri historis tanpa tanggal. Bruto hanya menjumlahkan penerimaan bertanggal sebelum biaya dan pengembalian dana. Jumlah pengembalian, nominal pengembalian, tutup kas, serta pemeriksaan transaksi susulan ditampilkan jika tersedia dalam arsip.
 
 Waktu mulai pencadangan diambil dari `backup-started-at.utc`, yang ikut diverifikasi. Untuk arsip lama yang hanya menyertakan `clinic.dump` dan `SHA256SUMS`, skrip menampilkan waktu modifikasi berkas. Waktu itu bisa berubah saat berkas disalin.
 
@@ -60,7 +60,17 @@ Untuk memeriksa hasil terhadap catatan yang sudah diketahui, tambahkan jumlah re
 sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 1 350000
 ```
 
-Nilai pembanding yang berbeda, arsip rusak, atau proses pemulihan yang gagal menghasilkan kode keluar selain nol. Latihan ini memakai kontainer baru tanpa akses jaringan, memakai volume tersendiri, dan menghapus keduanya saat selesai. Untuk menyiapkan basis data pengganti yang akan dipakai klinik, ikuti prosedur berikut.
+Anda juga bisa memilih angka yang ingin diperiksa. Ambil nilai pembanding dari catatan klinik untuk waktu pencadangan yang sama. Contoh simulasi ini berisi satu reservasi lunas, dua kuitansi, satu pengembalian Rp175.000, satu tutup kas dengan kekurangan Rp5.000, dan satu pemeriksaan transaksi susulan.
+
+```sh
+sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 1 350000 \
+  --paid-bookings 1 --receipts 2 --refunds 1 --refund-total 175000 \
+  --closings 1 --closing-variance -5000 --reviews 1
+```
+
+Setiap opsi dapat dipakai sendiri. Misalnya, `--receipts 2` memeriksa jumlah kuitansi meski nilai bruto pembanding belum diketahui. `--closing-variance` menjumlahkan **selisih asli saat penutupan** (kas fisik dikurangi kas yang diharapkan) dalam rupiah. Nilai negatif berarti kurang. Kekurangan dan kelebihan dari tanggal berbeda bisa saling mengimbangi. Buka **Riwayat tutup kas** untuk melihat selisih tiap tanggal.
+
+Arsip lama menampilkan **tidak tersedia** untuk data yang belum didukung versinya. Jika Anda meminta pembanding untuk data tersebut, atau jika nilainya berbeda, skrip menyebutkan bagian yang gagal dan keluar dengan kode selain nol. Arsip rusak atau kegagalan pemulihan juga menghasilkan kode galat. Latihan ini memakai kontainer baru tanpa akses jaringan, memakai volume tersendiri, dan menghapus keduanya saat selesai. Untuk menyiapkan basis data pengganti yang akan dipakai klinik, ikuti prosedur berikut.
 
 ## Restore into a fresh volume
 
@@ -104,4 +114,4 @@ npx prisma generate
 node --import tsx --test tests/backup-restore.integration.test.ts
 ```
 
-The drill starts two disposable PostgreSQL 16 servers with different database names and owners. It restores a paid booking with one Rp175,000 Midtrans receipt and one Rp175,000 cashier receipt. It verifies the original timestamps and Rp350,000 total through the report, the database constraints protecting the receipts, and access for the correct owner and provider. A colleague and the owner of another organization both see an empty report for that booking. The drill removes its archive and containers on completion.
+The test restores a paid booking with one Rp175,000 Midtrans receipt and one Rp175,000 cashier receipt into a separate PostgreSQL 16 database. It checks the original timestamps, Rp350,000 gross, refund, Rp5,000 drawer shortage and recorded review. It also checks receipt constraints, access to the report, and how the command handles older schemas and mismatched counts.

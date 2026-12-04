@@ -50,6 +50,11 @@ function migrate(url: string, action: "deploy" | "status") {
   });
 }
 
+function runDrill(directory: string, ...args: string[]) {
+  return spawnSync("sh", ["scripts/restore-drill.sh", directory.replaceAll("\\", "/"), ...args],
+    { encoding: "utf8", env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
+}
+
 test("a custom backup restores a paid booking, receipt protections and staff report access on another PostgreSQL server", async t => {
   const root = mkdtempSync(join(tmpdir(), "nexcal-drill-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -75,13 +80,13 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
       totalPrice: 350000, dpAmount: 175000, paymentStatus: "PAID", paymentGateway: "MIDTRANS",
       receipts: { create: [
         { source: "MIDTRANS", amount: 175000, receivedAt: paidAt },
-        { source: "MANUAL", amount: 175000, receivedAt: new Date(+paidAt + 600000), refunds: { create: {
-          id: randomUUID(), amount: 175000, refundedAt: new Date("2020-06-11T09:00:00Z"),
-          reason: "Pembatalan simulasi", recordedById: "owner", recordedByName: "owner",
-        } } },
+        { source: "MANUAL", cashierMethod: "CASH", amount: 175000, receivedAt: new Date(+paidAt + 600000) },
       ] },
     }, select: { receipts: { orderBy: { receivedAt: "desc" }, select: { id: true } } } });
     originalReceiptIds = booking.receipts.map(receipt => receipt.id);
+    execFileSync(process.execPath, ["--import", "tsx", "tests/fixtures/close-before-backup.ts"], {
+      env: { ...process.env, DATABASE_URL: source.url },
+    });
   } finally {
     await db.$disconnect();
   }
@@ -132,22 +137,30 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     assert.match(startTime, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n$/);
     // sha256sum prefixes binary filenames with "*" on Git for Windows.
     assert.equal(readFileSync(manifest, "utf8").replaceAll(" *", "  "), archiveEntry + digest(startTime) + "  backup-started-at.utc\n");
-    const run = (...args: string[]) => spawnSync("sh",
-      ["scripts/restore-drill.sh", dir.replaceAll("\\", "/"), ...args],
-      { encoding: "utf8", env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
+    const run = (...args: string[]) => runDrill(dir, ...args);
     try {
-      const restored = run("1", "350000");
+      const restored = run("1", "350000", "--paid-bookings", "1", "--receipts", "2", "--refunds", "1",
+        "--refund-total", "175000", "--closings", "1", "--closing-variance", "-5000", "--reviews", "1");
       assert.equal(restored.status, 0, restored.stderr);
       assert.ok(restored.stdout.includes(startTime.trim()));
       assert.match(restored.stdout, /Jumlah reservasi: 1\b/);
       assert.match(restored.stdout, /Penerimaan bruto bertanggal \(IDR\): 350000\b/);
+      for (const line of ["Reservasi lunas: 1", "Jumlah kuitansi: 2", "Jumlah pengembalian: 1",
+        "Total pengembalian (IDR): 175000", "Jumlah tutup kas: 1", "Total selisih asli tutup kas (IDR): -5000",
+        "Jumlah catatan pemeriksaan: 1"]) {
+        assert.ok(restored.stdout.split(/\r?\n/).includes(line), restored.stdout);
+      }
 
       rmSync(metadata);
       writeFileSync(manifest, archiveEntry);
-      const mismatched = run("1", "1");
+      // Gross still matches. The operator needs each difference, including the shortage's sign.
+      const mismatched = run("1", "350000", "--receipts", "1", "--closing-variance", "5000", "--reviews", "2");
       assert.equal(mismatched.status, 1, mismatched.stderr);
       assert.match(mismatched.stdout, /Waktu modifikasi clinic.dump/);
-      assert.match(mismatched.stderr, /berbeda dari pembanding/);
+      assert.match(mismatched.stderr, /Jumlah kuitansi berbeda dari pembanding 1.*hasil pemulihan: 2/);
+      assert.match(mismatched.stderr, /Total selisih asli tutup kas \(IDR\) berbeda dari pembanding 5000.*hasil pemulihan: -5000/);
+      assert.match(mismatched.stderr, /Jumlah catatan pemeriksaan berbeda dari pembanding 2.*hasil pemulihan: 1/);
+      assert.doesNotMatch(mismatched.stdout, /Latihan pemulihan berhasil/);
 
       writeFileSync(manifest, "0".repeat(64) + "  clinic.dump\n");
       const corrupted = run();
@@ -157,6 +170,44 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
       rmSync(manifest, { force: true });
       rmSync(metadata, { force: true });
     }
+  });
+  await t.test("old archives distinguish unavailable audit data from a verified zero", { skip: !hasShell }, () => {
+    const legacy = "drill_history";
+    execFileSync("docker", ["exec", source.name, "createdb", "-U", source.role, legacy]);
+    function applyMigration(name: string) {
+      execFileSync("docker", ["exec", "-i", source.name, "psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-U", source.role, "-d", legacy],
+        { input: readFileSync(join("prisma/migrations", name, "migration.sql")) });
+    }
+    function dump() {
+      const directory = mkdtempSync(join(root, "old-schema-"));
+      const contents = execFileSync("docker", ["exec", source.name, "pg_dump", "-Fc", "-U", source.role, "-d", legacy]);
+      writeFileSync(join(directory, "clinic.dump"), contents);
+      writeFileSync(join(directory, "SHA256SUMS"), createHash("sha256").update(contents).digest("hex") + "  clinic.dump\n");
+      return directory;
+    }
+    const initial = "20260225032719_init";
+    applyMigration(initial);
+    const beforePayments = dump();
+    const available = runDrill(beforePayments, "0");
+    assert.equal(available.status, 0, available.stderr);
+    assert.match(available.stdout, /Jumlah reservasi: 0\b/);
+    const missing = runDrill(beforePayments, "--paid-bookings", "0", "--receipts", "0", "--refunds", "0",
+      "--refund-total", "0", "--closings", "0", "--closing-variance", "0", "--reviews", "0");
+    assert.equal(missing.status, 1, missing.stderr);
+    for (const label of ["Reservasi lunas", "Jumlah kuitansi", "Jumlah pengembalian", "Total pengembalian (IDR)",
+      "Jumlah tutup kas", "Total selisih asli tutup kas (IDR)", "Jumlah catatan pemeriksaan"]) {
+      assert.ok(missing.stdout.split(/\r?\n/).includes(label + ": tidak tersedia"), missing.stdout);
+      assert.ok(missing.stderr.split(/\r?\n/).some(line => line.startsWith(label + " ") && line.includes("tidak tersedia")), missing.stderr);
+    }
+
+    for (const name of readdirSync("prisma/migrations").sort()) {
+      if (name > initial && name <= "20261202010000_payment_receipts") applyMigration(name);
+    }
+    const receiptsOnly = runDrill(dump(), "--receipts", "0", "--paid-bookings", "0");
+    assert.equal(receiptsOnly.status, 0, receiptsOnly.stderr);
+    assert.match(receiptsOnly.stdout, /Jumlah kuitansi: 0\b/);
+    assert.match(receiptsOnly.stdout, /Jumlah pengembalian: tidak tersedia/);
+    assert.match(receiptsOnly.stdout, /Jumlah tutup kas: tidak tersedia/);
   });
   const target = freshDatabase(t, "restored");
   execFileSync("docker", ["cp", archive, `${target.name}:/tmp/clinic.dump`]);
@@ -169,6 +220,12 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
   try {
     const booking = await prisma.booking.findUniqueOrThrow({ where: { id: "paid-booking" } });
     assert.deepEqual([booking.totalPrice, booking.dpAmount, booking.paymentStatus], [350000, 175000, "PAID"]);
+    const closing = await prisma.dailyCashClosing.findFirstOrThrow({ include: { reviews: true } });
+    assert.deepEqual([closing.opening, closing.cashIn, closing.cashOut, closing.counted].map(String), ["50000", "175000", "0", "220000"]);
+    assert.equal(closing.counted - (closing.opening + closing.cashIn - closing.cashOut), BigInt(-5000));
+    assert.equal(closing.reviews.length, 1);
+    assert.deepEqual([closing.reviews[0].reviewedById, closing.reviews[0].note, closing.reviews[0].revision],
+      ["owner", "Bukti pengembalian sudah diperiksa.", 1]);
     await assert.rejects(prisma.paymentReceipt.create({ data: {
       bookingId: booking.id, source: "MIDTRANS", amount: 175000, receivedAt: paidAt,
     } }), (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002");
