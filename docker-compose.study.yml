@@ -1,0 +1,19 @@
+# Used by scripts/start-return-visit-clinic.mjs with the production and image files.
+services:
+  db:
+    restart: "no"
+  app:
+    restart: "no"
+    configs:
+      - source: study_seed
+        target: /app/scripts/seed-return-visit-clinic.cjs
+    environment:
+      AUTH_URL: ${NEXT_PUBLIC_APP_URL}
+      NEXCAL_RETURN_VISIT_STUDY: "1"
+      NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true"
+      NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true"
+      NEXCAL_REMINDER_DELIVERY_DISABLED: "true"
+
+configs:
+  study_seed:
+    file: ./scripts/seed-return-visit-clinic.cjs

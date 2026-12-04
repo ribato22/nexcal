@@ -280,6 +280,8 @@ If an older installation still uses the credentials shipped in its example file,
 
 ### Coba dengan data contoh
 
+Untuk melatih resepsionis menangani pasien yang ingin kembali saat jam pilihannya sudah penuh, jalankan klinik latihan terpisah dengan satu perintah. [Panduan latihan kunjungan ulang](docs/return-visit-study.md)
+
 Jalankan NexCal di komputer sendiri untuk melihat jadwal dan reservasi pasien fiktif. Gunakan Bash di Linux x86-64 atau WSL dengan integrasi Docker Desktop. Siapkan Git, OpenSSL, dan Docker Compose 2.24.4 atau lebih baru. Mulai dari direktori baru.
 
 ```bash

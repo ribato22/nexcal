@@ -4,16 +4,18 @@ Tujuan sesi ini adalah mengetahui apakah resepsionis dapat menyiapkan kunjungan 
 
 ## Persiapan fasilitator
 
-1. Gunakan klinik simulasi lokal dengan peran **Resepsionis** yang tersedia sejak NexCal v2.10.0. Sebagai pemilik, buat akun dengan peran tersebut di **Tim Staf**. Gunakan zona **Asia/Jakarta** dan kosongkan konfigurasi pembayaran serta pengiriman pesan pada instalasi studi.
-2. Siapkan **Dr. Intan (simulasi)** dan **Dr. Budi (simulasi)**. Keduanya menawarkan **Konsultasi simulasi**, berdurasi 30 menit tanpa jeda, seharga Rp350.000. Di klinik simulasi ini bayar sekarang Rp0 dan sisa di kasir Rp350.000.
-3. Siapkan kunjungan **Ayu Simulasi** yang sudah selesai dengan Dr. Intan. Pilih satu tanggal mendatang, buka jadwal Dr. Intan pukul 10.30–11.30, lalu isi slot 10.30–11.00 dengan pasien simulasi lain. Sisakan 11.00–11.30. Gunakan tanggal dan tarif yang sama pada setiap percobaan.
-
-Di checkout dengan dependensi pengembangan NexCal dan Chrome terpasang, jalankan satu perintah untuk setiap percobaan. Ganti `PORT_STUDI` dengan port aplikasi klinik simulasi yang disiapkan pada langkah 1–3. Jika menggunakan Docker Compose, lihat port aplikasi dengan `docker compose port app 3000` memakai proyek dan berkas Compose untuk klinik studi tersebut. Masuk memakai akun **Resepsionis**, pastikan halaman **Reservasi** terbuka, lalu buka **Detail reservasi Ayu Simulasi** dan periksa bahwa praktisinya Dr. Intan sebelum menyerahkan layar kepada peserta. Tutup jendela pada akhir percobaan. Launcher memakai sesi browser baru, membatasi koneksi ke pilot lokal, dan mencegah pengiriman formulir akhir.
+Siapkan Docker lokal dengan Compose 2.24.4 atau lebih baru, serta Node.js 22 LTS (minimal 22.12) atau 24 LTS. Image rilis memakai Linux x86-64, sehingga komputer ARM memerlukan emulasi yang mendukung image tersebut. Untuk membuka sesi peserta, pasang Google Chrome dan jalankan `npm ci` sekali dari direktori repositori. Dari direktori yang sama, siapkan klinik untuk satu peserta dengan perintah berikut.
 
 ```sh
-node scripts/research-return-visit.cjs biasa http://127.0.0.1:PORT_STUDI
-node scripts/research-return-visit.cjs prototipe http://127.0.0.1:PORT_STUDI
+node scripts/start-return-visit-clinic.mjs
 ```
+
+Terminal menampilkan alamat klinik, email dan kata sandi **Resepsionis**, tanggal latihan dalam WIB, serta dua perintah untuk membuka Chrome. Bila image NexCal belum tersedia dan Docker gagal mengunduhnya, muat arsip image sesuai versi di [panduan instalasi](../README.md#pasang-untuk-klinik), lalu ulangi perintah.
+
+1. Jalankan perintah penyiapan sekali untuk peserta A dan sekali lagi untuk peserta B pada hari yang sama. Masing-masing mendapat klinik, akun, dan penyimpanan sendiri. Simpan keluaran tiap sesi untuk fasilitator agar peserta dapat mencoba tanpa melihat jawaban skenario.
+2. Untuk setiap percobaan, salin perintah **biasa** atau **prototipe** dari keluaran milik peserta. Masuk memakai akun sesi itu, buka **Reservasi** lalu **Detail reservasi Ayu Simulasi**, dan pastikan praktisinya **Dr. Intan (simulasi)** sebelum menyerahkan layar. Tutup jendela di akhir percobaan. Kedua perintah membuka sesi browser baru dan menghentikan pengiriman formulir konfirmasi.
+3. Gunakan tanggal yang tercetak, dua hari setelah penyiapan. Kedua praktisi menawarkan **Konsultasi simulasi** selama 30 menit. Pada jadwal Dr. Intan, pukul 10.30 sudah terisi dan 11.00 tersedia. Ringkasan yang diharapkan adalah harga Rp350.000, bayar sekarang Rp0, dan sisa di kasir Rp350.000. Klinik latihan memakai data fiktif dan pengiriman integrasi dinonaktifkan.
+4. Setelah kedua percobaan peserta selesai, jalankan perintah **stop** yang tercetak untuk peserta itu. Perintah tersebut menghapus klinik dan data sesinya. Lembar hasil peserta disimpan oleh fasilitator.
 
 ## Tugas untuk peserta
 
@@ -30,6 +32,8 @@ node --import tsx --test tests/return-visit-study.browser.test.ts
 ```
 
 Tes membuat klinik dan akun resepsionis simulasi, memeriksa slot 10.30 yang penuh dan alternatif 11.00, lalu mencocokkan ringkasan serta tiga angka biaya dengan data di atas. Setelah percobaan, kedua reservasi asal harus tetap utuh. Isi `NEXCAL_BROWSER_SCREENSHOT_DIR` untuk menyimpan tangkapan layar ke direktori pilihan. Waktu yang dibutuhkan peserta dan keberhasilan mandiri diukur saat sesi manusia berlangsung.
+
+Untuk memeriksa penyiapan dari image Docker, jalankan `node --test tests/return-visit-clinic.docker.test.mjs`. Tes menyiapkan dua klinik, masuk sebagai masing-masing resepsionis, menghapus sesi pertama, dan memeriksa apakah sesi kedua masih dapat dibuka sebelum membersihkannya.
 
 ## Lembar hasil
 
