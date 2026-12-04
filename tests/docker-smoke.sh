@@ -32,6 +32,9 @@ if [ -n "${NEXCAL_SMOKE_IMAGE:-}" ]; then
   "$@" up -d --no-build --wait
 else
   "$@" up -d --build --wait
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    echo "built_image=$("$@" images -q app)" >> "$GITHUB_OUTPUT"
+  fi
 fi
 "$@" exec -T app node -e '
   const date = new Date("2026-03-31T18:30:00Z");

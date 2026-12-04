@@ -5,12 +5,21 @@ import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { hash } from "bcryptjs";
-import { addDays, addMinutes, format, set, startOfDay } from "date-fns";
-import { id } from "date-fns/locale";
+import { format } from "date-fns";
 import { chromium } from "playwright-core";
 import studySession from "../scripts/research-return-visit.cjs";
-import { toDatabaseDate } from "../src/lib/booking-date";
+import { createReturnVisitClinic } from "../scripts/seed-return-visit-clinic.cjs";
+
+test("study setup refuses a missing marker and the wrong database before connecting", () => {
+  const seed = join(__dirname, "..", "scripts", "seed-return-visit-clinic.cjs");
+  for (const [marker, database] of [["", "nexcal_return_visit_study"], ["1", "nexcal"]]) {
+    const result = spawnSync(process.execPath, [seed], { encoding: "utf8", env: {
+      ...process.env, NEXCAL_RETURN_VISIT_STUDY: marker, DATABASE_URL: "postgresql://db/" + database,
+    } });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Jalankan penyiapan dari perintah klinik latihan/);
+  }
+});
 
 test("the facilitator must supply the study clinic address before Chrome opens", () => {
   const launcher = join(__dirname, "..", "scripts", "research-return-visit.cjs");
@@ -28,41 +37,19 @@ test("a receptionist rehearses a return visit when 10:30 is occupied", { timeout
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   process.env.TZ = "Asia/Jakarta";
   const { prisma } = await import("../src/lib/prisma");
-  const password = randomUUID();
-  const email = randomUUID() + "@example.invalid";
-  const clinic = await prisma.organization.create({ data: { name: "Klinik studi", slug: randomUUID() } });
-  const clinicMembers = { organizationId: clinic.id };
+  const { email, password, organizationId, targetDate, targetLabel } = await createReturnVisitClinic(prisma, { requireEmpty: false });
+  const clinicMembers = { organizationId };
   t.after(async () => {
     try {
       await prisma.booking.deleteMany({ where: { user: clinicMembers } });
       await prisma.user.deleteMany({ where: clinicMembers });
-      await prisma.organization.delete({ where: { id: clinic.id } });
+      await prisma.organization.delete({ where: { id: organizationId } });
     } finally { await prisma.$disconnect(); }
   });
   const provider = "Dr. Intan (simulasi)";
   const service = "Konsultasi simulasi";
   const patient = "Ayu Simulasi";
-  const today = startOfDay(new Date());
-  const target = addDays(today, 2);
-  const previous = addDays(today, -1);
-  const targetLabel = format(target, "EEEE, d MMMM yyyy", { locale: id });
-  await prisma.user.create({ data: { ...clinicMembers, role: "RECEPTIONIST", name: "Rani Simulasi", email, hashedPassword: await hash(password, 4) } });
-  // Both practitioners offer the same service. The return visit must stay with Intan.
-  for (const name of [provider, "Dr. Budi (simulasi)"]) {
-    const member = await prisma.user.create({ data: {
-      ...clinicMembers, role: "STAFF", name, email: randomUUID() + "@example.invalid", hashedPassword: "unused",
-      dateOverrides: { create: { date: toDatabaseDate(target), isBlocked: false, startTime: "10:30", endTime: "11:30" } },
-      serviceTypes: { create: { name: service, price: 350000, duration: 30 } },
-    }, include: { serviceTypes: true } });
-    if (name !== provider) continue;
-    const visit = { userId: member.id, serviceTypeId: member.serviceTypes[0].id, patientPhone: "0000000000", totalPrice: 350000 };
-    const oldStart = set(previous, { hours: 10 });
-    const reserved = set(target, { hours: 10, minutes: 30 });
-    await prisma.booking.createMany({ data: [
-      { ...visit, date: toDatabaseDate(previous), patientName: patient, status: "COMPLETED", startTime: oldStart, endTime: addMinutes(oldStart, 30) },
-      { ...visit, date: toDatabaseDate(target), patientName: "Slot simulasi", status: "CONFIRMED", startTime: reserved, endTime: addMinutes(reserved, 30) },
-    ] });
-  }
+  await assert.rejects(createReturnVisitClinic(prisma), /sudah berisi data/);
   const snapshot = () => prisma.booking.findMany({ where: { user: clinicMembers }, orderBy: { id: "asc" } });
   const before = await snapshot();
   const server = fork(join(__dirname, "fixtures", "booking-browser-server.mjs"), [], { execArgv: [], env: {
@@ -106,7 +93,7 @@ test("a receptionist rehearses a return visit when 10:30 is occupied", { timeout
             await page.getByRole("button", { name: "Pilih jadwal", exact: true }).click();
           }
           await page.getByText("Pilih lewat kalender", { exact: true }).click();
-          if (today.getMonth() !== target.getMonth()) await page.getByRole("button", { name: "Bulan berikutnya" }).click();
+          if (!targetDate.startsWith(format(new Date(), "yyyy-MM"))) await page.getByRole("button", { name: "Bulan berikutnya" }).click();
           await page.getByRole("button", { name: targetLabel, exact: true }).click();
           const slots = page.getByRole("region", { name: "Pilih waktu" });
           const occupied = slots.getByRole("button", { name: "10:30", exact: true });
