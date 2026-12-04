@@ -39,6 +39,12 @@ export default async function DashboardPage() {
         </div>
       </header>
 
+      {analytics.isOwner && stats.missingCheckoutCount > 0 && (
+        <Link href="/admin/bookings?checkout=missing" className={styles.checkoutNotice}>
+          <span>Tautan pembayaran belum tersedia</span>
+          <span>{stats.missingCheckoutCount} reservasi <span aria-hidden="true">→</span></span>
+        </Link>
+      )}
       {analytics.isOwner && <Suspense fallback={null}><FirstBookingSection /></Suspense>}
 
       <div className={styles.overview}>

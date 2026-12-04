@@ -1,6 +1,7 @@
 // Test-only Midtrans responses for the release rehearsal and owner status check.
 // The application still verifies credentials, payloads and webhook signatures.
 const originalFetch = globalThis.fetch;
+let recoveredBooking;
 globalThis.fetch = async (input, options) => {
   const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
   if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return originalFetch(input, options);
@@ -29,9 +30,12 @@ globalThis.fetch = async (input, options) => {
       return new Response(null, { status: 400 });
     }
     const token = "upgrade-checkout-" + item.id;
+    if (item.id === missingBooking) recoveredBooking = item.id;
     return Response.json({ token, redirect_url: "https://app.sandbox.midtrans.com/snap/v4/redirection/" + token });
   }
-  if (missingOrder || isLookup(danaOrder)) return Response.json({ status_code: "404" }, { status: 404 });
+  if ((missingOrder && (recoveredBooking !== missingBooking || !isLookup(order))) || isLookup(danaOrder)) {
+    return Response.json({ status_code: "404" }, { status: 404 });
+  }
   const payment = isLookup(danaTransaction)
     ? { payment_type: "dana", order_id: danaOrder, transaction_id: danaTransaction }
     : { payment_type: "bank_transfer", order_id: order };

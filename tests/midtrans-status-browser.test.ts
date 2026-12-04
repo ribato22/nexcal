@@ -43,8 +43,10 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
   const slot = (startTime: Date) => ({ userId: practitioner.id, serviceTypeId: service.id,
     date: toDatabaseDate(startTime), startTime, endTime: new Date(+startTime + 30 * 60_000), patientPhone: "0000000000" });
   const deposit = { totalPrice: 350000, dpAmount: 175000, paymentGateway: "MIDTRANS" };
-  const normal = await prisma.booking.create({ data: { ...slot(day), ...deposit, patientName: "Ayu Simulasi",
+  const activeBooking = await prisma.booking.create({ data: { ...slot(day), ...deposit, patientName: "Ayu Simulasi",
+    paymentRefId: "existing-checkout", paymentUrl: "https://app.sandbox.midtrans.com/snap/v4/redirection/existing-checkout",
     paymentDueAt: new Date(Date.now() + 30 * 60_000) } });
+  await prisma.schedule.create({ data: { userId: practitioner.id, dayOfWeek: day.getDay(), startTime: "08:00", endTime: "17:00" } });
   const laterSlot = slot(new Date(+day + 60 * 60_000));
   const expired = await prisma.booking.create({ data: { ...laterSlot, ...deposit, patientName: "Bima Simulasi",
     paymentDueAt: new Date(Date.now() - 60_000) } });
@@ -57,7 +59,7 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
   const server = fork(join(__dirname, "fixtures", "booking-browser-server.mjs"), [], {
     execArgv: ["--require", join(__dirname, "fixtures", "upgrade-midtrans.cjs")],
     env: { ...process.env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1", AUTH_SECRET: randomUUID(),
-      NEXCAL_TEST_MIDTRANS_BOOKING: normal.id, NEXCAL_TEST_MIDTRANS_DANA_BOOKING: expired.id,
+      NEXCAL_TEST_MIDTRANS_BOOKING: missing.id, NEXCAL_TEST_MIDTRANS_DANA_BOOKING: expired.id,
       NEXCAL_TEST_MIDTRANS_CHECKOUT: "1", NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT: missing.id,
       NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true", NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true", NEXCAL_REMINDER_DELIVERY_DISABLED: "true" },
   });
@@ -87,21 +89,6 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
     return dialog;
   }
   const page = await login(owner.email);
-  const missingDetail = await detail(page, missing.patientName);
-  await missingDetail.getByRole("button", { name: "Buat ulang tautan pembayaran" }).click();
-  const patientPayUrl = url + "/booking/manage/" + missing.managementToken + "/pay";
-  const openLink = missingDetail.getByRole("link", { name: "Buka tautan pembayaran" });
-  assert.equal(await openLink.getAttribute("href"), patientPayUrl);
-  assert.equal(await missingDetail.getByLabel("Tautan pembayaran pasien").inputValue(), patientPayUrl);
-  assert.equal(await missingDetail.getByRole("button", { name: "Salin tautan pembayaran" }).isVisible(), true);
-  await missingDetail.getByRole("button", { name: "Tutup detail reservasi" }).click();
-  const reopened = await detail(page, missing.patientName);
-  await reopened.getByRole("button", { name: "Tampilkan tautan pembayaran" }).click();
-  assert.equal(await reopened.getByRole("link", { name: "Buka tautan pembayaran" }).getAttribute("href"), patientPayUrl);
-  const payRedirect = await page.request.get(patientPayUrl, { maxRedirects: 0 });
-  assert.equal(payRedirect.status(), 303);
-  assert.equal(payRedirect.headers().location, "https://app.sandbox.midtrans.com/snap/v4/redirection/upgrade-checkout-" + missing.id);
-  assert.deepEqual(await snapshot(missing.id), []);
   const saveEvidence = async (filename: string, fullPage = false) => {
     const dir = process.env.NEXCAL_BROWSER_SCREENSHOT_DIR;
     if (dir) {
@@ -109,15 +96,57 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
       await page.screenshot({ path: join(dir, filename), fullPage, animations: "disabled", style: "nextjs-portal {display:none}" });
     }
   };
-  const dialog = await detail(page, normal.patientName, "PENDING");
+  const queueName = "Tautan pembayaran belum tersedia";
+  const marker = page.getByRole("link", { name: new RegExp(queueName) });
+  await page.goto(url + "/admin/dashboard");
+  assert.match(await marker.innerText(), /2\s+reservasi/);
+  await saveEvidence("dashboard-tautan-belum-tersedia.png");
+  await marker.click();
+  await page.getByRole("heading", { name: queueName, exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("checkout"), "missing");
+  assert.equal(await page.getByRole("checkbox", { name: queueName, exact: true }).isChecked(), true);
+  assert.equal(await page.getByRole("button", { name: "Detail reservasi " + activeBooking.patientName }).count(), 0);
+  const missingRow = page.getByRole("button", { name: "Detail reservasi " + missing.patientName });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await missingRow.waitFor();
+  await saveEvidence("daftar-tautan-belum-tersedia-hp.png", true);
+  await missingRow.click();
+  const missingDetail = page.getByRole("dialog", { name: "Detail reservasi" });
+  await missingDetail.getByRole("button", { name: "Buat ulang tautan pembayaran" }).click();
+  const patientPayUrl = url + "/booking/manage/" + missing.managementToken + "/pay";
+  const openLink = missingDetail.getByRole("link", { name: "Buka tautan pembayaran" });
+  assert.equal(await openLink.getAttribute("href"), patientPayUrl);
+  assert.equal(await missingDetail.getByLabel("Tautan pembayaran pasien").inputValue(), patientPayUrl);
+  assert.equal(await missingDetail.getByRole("button", { name: "Salin tautan pembayaran" }).isVisible(), true);
+  await missingDetail.getByRole("button", { name: "Tutup detail reservasi" }).click();
+  await missingRow.waitFor({ state: "detached" });
+  await page.getByText("1 reservasi", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Detail reservasi " + expired.patientName }).click();
+  const occupied = page.getByRole("dialog", { name: "Detail reservasi" });
+  await occupied.getByRole("button", { name: "Buat ulang tautan pembayaran" }).click();
+  await occupied.getByRole("alert").filter({ hasText: /Jadwal semula sudah tidak tersedia/ }).waitFor();
+  assert.deepEqual(await prisma.booking.findUniqueOrThrow({ where: { id: replacement.id } }), replacement);
+  assert.deepEqual(await snapshot(expired.id), []);
+  await occupied.getByRole("button", { name: "Tutup detail reservasi" }).click();
+  await page.goto(url + "/admin/dashboard");
+  assert.match(await marker.innerText(), /1\s+reservasi/);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const reopened = await detail(page, missing.patientName);
+  await reopened.getByRole("button", { name: "Tampilkan tautan pembayaran" }).click();
+  assert.equal(await reopened.getByRole("link", { name: "Buka tautan pembayaran" }).getAttribute("href"), patientPayUrl);
+  const payRedirect = await page.request.get(patientPayUrl, { maxRedirects: 0 });
+  assert.equal(payRedirect.status(), 303);
+  assert.equal(payRedirect.headers().location, "https://app.sandbox.midtrans.com/snap/v4/redirection/upgrade-checkout-" + missing.id);
+  assert.deepEqual(await snapshot(missing.id), []);
+  const dialog = await detail(page, missing.patientName, "PENDING");
   const check = dialog.getByRole("button", { name: "Cek status Midtrans", exact: true });
   await dialog.getByText("Belum bayar", { exact: true }).waitFor();
-  assert.deepEqual(await snapshot(normal.id), []);
+  assert.deepEqual(await snapshot(missing.id), []);
   assert.equal(await check.isVisible(), true, "The owner can check a Midtrans booking before any webhook arrives");
   await check.click();
   await dialog.getByText("Dibayar sebagian", { exact: true }).waitFor();
   assert.match(await dialog.innerText(), /Sisa pembayaran\s*Rp\s*175\.000/);
-  const recovered = await snapshot(normal.id);
+  const recovered = await snapshot(missing.id);
   assert.deepEqual(recovered.map(r => [r.source, r.amount]), [["MIDTRANS", 175000]]);
   await saveEvidence("cek-status-dp-desktop.png");
   async function notify(id: string, danaTransaction?: string) {
@@ -130,39 +159,46 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
   }
   await Promise.all([
     page.waitForResponse(reply => reply.request().method() === "POST" &&
-      reply.request().postData()?.includes(normal.id) === true && new URL(reply.url()).pathname === "/admin/bookings"),
+      reply.request().postData()?.includes(missing.id) === true && new URL(reply.url()).pathname === "/admin/bookings"),
     check.click(),
-    notify(normal.id),
+    notify(missing.id),
   ]);
   await dialog.getByRole("button", { name: "Tutup detail reservasi" }).click();
-  await page.goto(url + "/admin/bookings?search=" + encodeURIComponent(normal.patientName));
-  await page.getByRole("button", { name: "Aksi reservasi " + normal.patientName }).click();
+  await page.goto(url + "/admin/bookings?search=" + encodeURIComponent(missing.patientName));
+  await page.getByRole("button", { name: "Aksi reservasi " + missing.patientName }).click();
   await page.getByRole("button", { name: /Catat pelunasan kasir/ }).click();
   const cashier = page.getByRole("dialog", { name: "Pelunasan kasir" });
   await cashier.getByRole("radio", { name: "Transfer bank" }).check();
   await cashier.getByRole("button", { name: "Simpan pelunasan" }).click();
   await cashier.waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "Detail reservasi " + normal.patientName }).click();
+  await page.getByRole("button", { name: "Detail reservasi " + missing.patientName }).click();
   const paid = page.getByRole("dialog", { name: "Detail reservasi" });
   assert.equal(await paid.getByRole("group", { name: "Tautan pembayaran Midtrans" }).count(), 0);
   await paid.getByText("Lunas", { exact: true }).waitFor();
   assert.match(await paid.innerText(), /Sisa pembayaran\s*Rp\s*0\b/);
-  const settled = await snapshot(normal.id);
+  const settled = await snapshot(missing.id);
   assert.deepEqual(settled.find(r => r.source === "MIDTRANS"), recovered[0]);
   assert.deepEqual(settled.map(r => [r.source, r.amount, r.cashierMethod]), [["MANUAL", 175000, "BANK_TRANSFER"], ["MIDTRANS", 175000, null]]);
   assert.equal(settled.reduce((sum, r) => sum + r.amount, 0), 350000);
   await paid.getByRole("button", { name: "Cek status Midtrans" }).click();
   await paid.getByRole("status").filter({ hasText: /terverifikasi/i }).waitFor();
-  await notify(normal.id);
-  assert.deepEqual(await snapshot(normal.id), settled);
-  const stored = await prisma.booking.findUniqueOrThrow({ where: { id: normal.id } });
+  await notify(missing.id);
+  assert.deepEqual(await snapshot(missing.id), settled);
+  const stored = await prisma.booking.findUniqueOrThrow({ where: { id: missing.id } });
   assert.deepEqual([stored.status, stored.paymentStatus], ["CONFIRMED", "PAID"]);
+  assert.equal(stored.managementToken, missing.managementToken);
+  assert.deepEqual(stored.startTime, missing.startTime);
+  assert.deepEqual(await snapshot(activeBooking.id), []);
   await saveEvidence("pelunasan-desktop.png");
-  await page.goto(url + "/admin/reports?booking=" + normal.id);
+  await page.goto(url + "/admin/dashboard");
+  const grossCard = page.locator("section").filter({ has: page.getByRole("heading", { name: "Penerimaan bruto", exact: true }) }).first();
+  assert.match(await grossCard.locator("strong").first().innerText(), /^Rp\s*350\.000$/);
+  await saveEvidence("dashboard-pemulihan-lunas.png");
+  await page.goto(url + "/admin/reports?booking=" + missing.id);
   const report = page.getByRole("region", { name: "Saldo reservasi" });
   await report.waitFor();
   assert.match(await report.innerText(), /Bruto\s*Rp\s*350\.000/);
-  const receipts = page.getByRole("row").filter({ hasText: normal.patientName });
+  const receipts = page.getByRole("row").filter({ hasText: missing.patientName });
   await receipts.first().waitFor();
   assert.equal(await receipts.count(), 2);
   for (const source of ["Midtrans", "Transfer bank"]) {
@@ -196,13 +232,23 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
   assert.deepEqual(await snapshot(replacement.id), []);
   assert.deepEqual(await prisma.booking.findMany({ where: { userId: practitioner.id, startTime: laterSlot.startTime,
     status: { not: "CANCELLED" } }, select: { id: true } }), [{ id: replacement.id }]);
+  await page.goto(url + "/admin/dashboard");
+  await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+  assert.equal(await marker.count(), 0);
+  await page.goto(url + "/admin/bookings?checkout=missing");
+  await page.getByText("Tidak ada reservasi yang memerlukan tautan pembayaran untuk filter ini.").waitFor();
+  await page.getByRole("link", { name: "Semua reservasi" }).click();
+  await page.getByRole("button", { name: "Detail reservasi " + missing.patientName }).waitFor();
   const manual = await detail(page, replacement.patientName);
   assert.equal(await manual.getByRole("button", { name: "Cek status Midtrans" }).count(), 0);
   for (const user of [receptionist, practitioner]) {
     const staffPage = await login(user.email);
+    await staffPage.goto(url + "/admin/bookings");
+    await staffPage.getByRole("heading", { name: "Reservasi", exact: true }).waitFor();
+    assert.equal(await staffPage.getByRole("checkbox", { name: queueName }).count(), 0);
     const staffDetail = await detail(staffPage, expired.patientName);
     assert.equal(await staffDetail.getByRole("button", { name: "Cek status Midtrans" }).count(), 0);
-    const activeCheckout = await detail(staffPage, missing.patientName);
+    const activeCheckout = await detail(staffPage, activeBooking.patientName);
     assert.equal(await activeCheckout.getByRole("group", { name: "Tautan pembayaran Midtrans" }).count(), 0);
     await staffPage.context().close();
   }

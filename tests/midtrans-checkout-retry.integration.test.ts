@@ -46,6 +46,12 @@ test("recover one checkout on the same reservation without taking a released slo
     } });
   };
   const booking = await visit(9,true);
+  const foreignService = await prisma.serviceType.create({ data: { userId: outsider.id, name: "Layanan lain", duration: 30 } });
+  const foreignVisit = await prisma.booking.create({ data: {
+    userId: outsider.id, serviceTypeId: foreignService.id, date, patientName: "Pasien klinik lain", patientPhone: "0000000000",
+    startTime: booking.startTime, endTime: booking.endTime, paymentGateway: "MIDTRANS", totalPrice: 350000, dpAmount: 175000,
+    paymentDueAt: addMinutes(new Date(), 30), paymentUrl: "", paymentRefId: "",
+  } });
   let actorId: string | null = null;
   const loader = createRequire(__filename);
   const authPath = loader.resolve("../src/lib/auth");
@@ -55,7 +61,7 @@ test("recover one checkout on the same reservation without taking a released slo
   loader.cache[authPath] = auth;
   t.after(() => { if (previous) loader.cache[authPath] = previous; else delete loader.cache[authPath]; });
   t.mock.method(nextCache,"revalidatePath",() => {});
-  const { retryMidtransCheckoutAction: retry } = await import("../src/actions/admin-bookings");
+  const { retryMidtransCheckoutAction: retry, getBookings, getDashboardStats } = await import("../src/actions/admin-bookings");
   const created: string[] = [];
   let failCreate = false, existingCharge = false;
   const gateway = t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
@@ -78,7 +84,54 @@ test("recover one checkout on the same reservation without taking a released slo
     return Response.json({ token:"token-"+id, redirect_url:"https://app.sandbox.midtrans.com/snap/v4/redirection/token-"+id });
   });
   for (actorId of [null, outsider.id, provider.id, desk.id]) assert.equal((await retry(booking.id)).success,false);
+  const queue = () => getBookings({ missingCheckout: true });
+  actorId = null;
+  await assert.rejects(queue, /Unauthorized/);
+  for (actorId of [desk.id, provider.id]) {
+    const result = await queue();
+    assert.equal(result.total, 0);
+    assert.deepEqual(result.rows, []);
+  }
+  assert.equal((await getDashboardStats()).missingCheckoutCount, 0);
+  actorId = outsider.id;
+  assert.deepEqual((await queue()).rows.map(row => row.id), [foreignVisit.id]);
+  assert.equal((await getDashboardStats()).missingCheckoutCount, 1);
+  await t.test("only bookings eligible for the recovery action appear in the owner's queue and count", async () => {
+    const where = { id: foreignVisit.id };
+    const defaults = { paymentGateway: foreignVisit.paymentGateway, paymentUrl: foreignVisit.paymentUrl,
+      paymentRefId: foreignVisit.paymentRefId, paymentDueAt: foreignVisit.paymentDueAt, totalPrice: foreignVisit.totalPrice,
+      legacyPaymentReview: foreignVisit.legacyPaymentReview };
+    async function check(eligible: boolean, reason: string) {
+      const [all, filtered, stats] = await Promise.all([getBookings(), queue(), getDashboardStats()]);
+      assert.equal(all.rows.find(row => row.id === foreignVisit.id)?.canRetryMidtransCheckout, eligible, reason);
+      assert.deepEqual(filtered.rows.map(row => row.id), eligible ? [foreignVisit.id] : [], reason);
+      assert.equal(stats.missingCheckoutCount, filtered.total, reason);
+    }
+    const ineligible: [string, Partial<typeof defaults>][] = [
+      ["offline booking", { paymentGateway: null }], ["no payment deadline", { paymentDueAt: null }],
+      ["free booking", { totalPrice: 0 }], ["under review", { legacyPaymentReview: true }],
+      ["provider reference only", { paymentRefId: "existing-reference" }],
+      ["checkout URL only", { paymentUrl: "https://app.sandbox.midtrans.com/snap/v4/redirection/issued" }],
+    ];
+    for (const [reason, override] of ineligible) {
+      await prisma.booking.update({ where, data: { ...defaults, ...override } });
+      await check(false, reason);
+    }
+    await prisma.booking.update({ where, data: defaults });
+    await prisma.serviceType.update({ where: { id: foreignService.id }, data: { isActive: false } });
+    await check(false, "inactive service");
+    await prisma.serviceType.update({ where: { id: foreignService.id }, data: { isActive: true } });
+    const receipt = await prisma.paymentReceipt.create({ data: { bookingId: foreignVisit.id,
+      source: "MIDTRANS", amount: 175000, receivedAt: new Date() } });
+    await check(false, "a receipt already exists");
+    await prisma.paymentReceipt.delete({ where: { id: receipt.id } });
+    await check(true, "legacy empty reference and URL");
+  });
   actorId = owner.id;
+  assert.deepEqual((await queue()).rows.map(row => row.id), [booking.id]);
+  assert.equal((await getDashboardStats()).missingCheckoutCount, 1);
+  assert.equal((await getBookings({ missingCheckout: true, status: "PENDING" })).total, 0);
+  assert.equal((await getBookings({ missingCheckout: true, search: foreignVisit.patientName })).total, 0);
   assert.equal(gateway.mock.callCount(),0);
   const [a,b] = await Promise.all([retry(booking.id),retry(booking.id)]);
   assert.ok(a.success && b.success);
@@ -87,6 +140,8 @@ test("recover one checkout on the same reservation without taking a released slo
   assert.equal(b.paymentPath,path);
   assert.equal(a.booking.hasActiveMidtransCheckout,true);
   assert.equal(a.booking.canRetryMidtransCheckout,false);
+  assert.equal((await queue()).total, 0);
+  assert.equal((await getDashboardStats()).missingCheckoutCount, 0);
   assert.ok(!("paymentUrl" in a.booking) && !("paymentRefId" in a.booking) && !("managementToken" in a.booking));
   assert.deepEqual(created,[booking.id]);
   assert.equal(gateway.mock.callCount(),2);
@@ -110,6 +165,9 @@ test("recover one checkout on the same reservation without taking a released slo
   await prisma.paymentReceipt.create({data:{bookingId:booking.id,source:"MIDTRANS",amount:175000,receivedAt:new Date()}});
   assert.equal((await retry(booking.id)).success,false);
   assert.equal(gateway.mock.callCount(),2);
+  const rows = await queue();
+  assert.deepEqual(rows.rows.map(row => row.id).sort(), [missed.id, replacement.id].sort());
+  assert.equal((await getDashboardStats()).missingCheckoutCount, rows.total);
 
   const ambiguous = await visit(13,true);
   existingCharge = true;
