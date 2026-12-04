@@ -43,6 +43,7 @@ model Organization {
   // Relations
   members User[]
   outboundWebhook OutboundWebhook?
+  dailyCashClosings DailyCashClosing[]
 
   @@map("organizations")
 }
@@ -90,6 +91,8 @@ model User {
   serviceTypes  ServiceType[]
   recordedRefunds PaymentRefund[]
   attributedReceipts PaymentReceipt[]
+  standaloneCashClosings DailyCashClosing[] @relation("StandaloneCashClosings")
+  recordedCashClosings   DailyCashClosing[] @relation("RecordedCashClosings")
 
   @@map("users")
 }
@@ -338,6 +341,29 @@ model PaymentRefund {
   @@index([receiptId])
   @@index([refundedAt])
   @@map("payment_refunds")
+}
+
+model DailyCashClosing {
+  id             String        @id @default(cuid())
+  period         DateTime      @db.Date
+  organizationId String?       @map("organization_id")
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  soloOwnerId    String?       @map("solo_owner_id")
+  soloOwner      User?         @relation("StandaloneCashClosings", fields: [soloOwnerId], references: [id], onDelete: Cascade)
+  closedById     String?       @map("closed_by_id")
+  closedBy       User?         @relation("RecordedCashClosings", fields: [closedById], references: [id], onDelete: SetNull)
+  closedByName   String        @map("closed_by_name")
+  closedAt       DateTime      @default(now()) @map("closed_at") @db.Timestamptz(3)
+  opening        BigInt
+  counted        BigInt
+  cashIn         BigInt        @map("cash_in")
+  cashOut        BigInt        @map("cash_out")
+  ledgerToken    String        @map("ledger_token") @db.Char(64)
+  note           String        @db.VarChar(500)
+
+  @@unique([organizationId, period])
+  @@unique([soloOwnerId, period])
+  @@map("daily_cash_closings")
 }
 
 model BookingLifecycleJob {

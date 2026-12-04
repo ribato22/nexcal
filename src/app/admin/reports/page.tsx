@@ -1,17 +1,17 @@
 import { redirectReceptionist } from "@/lib/rbac";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { format } from "date-fns";
+import { format, parseISO } from "date-fns";
 import { getReceiptReport } from "@/actions/analytics";
 import { cashierMethodLabel, receiptSourceLabel } from "@/lib/payment/receipt-report";
 import { refundMethodLabel } from "@/lib/payment/refund-method";
 import { CashDrawerComparison } from "@/components/admin/cash-drawer-comparison";
+import { cashRupiah as currency, describeCashVariance } from "@/components/admin/cash-format";
 import { RefundForm } from "@/components/admin/refund-form";
 import styles from "@/components/admin/finance.module.css";
 
 export const metadata: Metadata = { title: "Laporan penerimaan" };
 
-const currency = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 });
 const date = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", year: "numeric" });
 const month = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" });
 const clock = new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -46,6 +46,15 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
   const bookingGross = selected?.receipts.reduce((sum, r) => sum + r.amount, 0) ?? 0;
   const bookingRefunds = selected?.receipts.reduce((sum, r) => sum + r.refunded, 0) ?? 0;
   const localTime = (value: Date) => format(value, "yyyy-MM-dd'T'HH:mm");
+  const historyRows = report.closingHistory?.map(item => {
+    const dayLabel = date.format(parseISO(item.period));
+    return <li key={item.period}>
+      <div><Link href={reportUrl(item.period) + "#tutup-kas-tersimpan"} aria-label={`Buka tutup kas ${dayLabel}`}>
+        <time dateTime={item.period}>{dayLabel}</time>
+      </Link><span>{item.closedByName}</span></div>
+      <strong>{describeCashVariance(BigInt(item.variance))}</strong>
+    </li>;
+  });
 
   return (
     <div className={`nc-page ${styles.finance}`}>
@@ -101,8 +110,23 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
           <div><dt>Sisa penerimaan sebelum biaya</dt><dd>{currency.format(report.net)}</dd></div>
         </dl>
       </section>
-      {showDrawer && <CashDrawerComparison key={report.period} netCashMovement={cashMovement.net}
+      {report.closing && <CashDrawerComparison key={report.period} period={report.period} timezone={timezone}
+        closing={report.closing} netCashMovement={cashMovement.net}
         incomplete={cashMovement.unknownReceipts > 0 || cashMovement.unknownRefunds > 0} />}
+      {showDrawer && report.period > today && <p className={styles.footnote}>Kas untuk tanggal ini dapat ditutup mulai {periodLabel}.</p>}
+      {historyRows && <section className={styles.panel} aria-labelledby="riwayat-tutup-kas">
+        <div className={styles.sectionHead}><div>
+          <h2 id="riwayat-tutup-kas">Riwayat tutup kas</h2>
+          {historyRows.length > 0 && <p>Selisih kas saat penutupan · {periodLabel}</p>}
+        </div></div>
+        {historyRows.length === 0 ? <p className={styles.emptyText}>Belum ada tutup kas untuk bulan ini.</p> : <>
+          <ul className={styles.closingHistory}>{historyRows.slice(0, 5)}</ul>
+          {historyRows.length > 5 && <details className={styles.chartData}>
+            <summary>Lihat {historyRows.length - 5} tanggal lainnya</summary>
+            <ul className={styles.closingHistory}>{historyRows.slice(5)}</ul>
+          </details>}
+        </>}
+      </section>}
       {selected && <section className={styles.panel} aria-labelledby="saldo-reservasi">
         <div className={styles.sectionHead}><div><h2 id="saldo-reservasi">Saldo reservasi</h2><p>Penerimaan dan pengembalian di laporan Anda untuk {selected.patientName}, dari seluruh tanggal.</p></div></div>
         <dl className={styles.bookingBalance}>

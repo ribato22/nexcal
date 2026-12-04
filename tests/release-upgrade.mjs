@@ -130,8 +130,8 @@ async function reports(page, ledger) {
 
 async function checkCashierReport(page, baseline) {
   const manual = baseline.receipts.find(receipt => receipt.source === "MANUAL");
-  const methodRecorded = manual.cashier_method === "BANK_TRANSFER";
-  const methodLabel = methodRecorded ? "Transfer bank" : "Metode belum tercatat";
+  const methodRecorded = manual.cashier_method !== null;
+  const methodLabel = { BANK_TRANSFER: "Transfer bank", CASH: "Tunai" }[manual.cashier_method] ?? "Metode belum tercatat";
   const dailyReceipts = baseline.receipts.filter(receipt => receiptDay(receipt) === receiptDay(manual));
   const query = new URLSearchParams({ booking: bookingId, period: receiptDay(manual) });
   await page.goto(origin + "/admin/reports?" + query);
@@ -145,7 +145,8 @@ async function checkCashierReport(page, baseline) {
   if (methodRecorded) assert.equal(await page.getByText("Metode kasir belum tercatat", { exact: true }).count(), 0);
   const cashier = { unknown: methodRecorded ? "Rp0" : await amount("Metode kasir belum tercatat"), cash: await amount("Tunai masuk laci"),
     transfer: await amount("Transfer bank di kasir") };
-  assert.deepEqual(cashier, { unknown: methodRecorded ? "Rp0" : "Rp175.000", cash: "Rp0", transfer: methodRecorded ? "Rp175.000" : "Rp0" });
+  assert.deepEqual(cashier, { unknown: methodRecorded ? "Rp0" : "Rp175.000", cash: manual.cashier_method === "CASH" ? "Rp175.000" : "Rp0",
+    transfer: manual.cashier_method === "BANK_TRANSFER" ? "Rp175.000" : "Rp0" });
   const download = await page.getByRole("link", { name: "Unduh CSV reservasi" }).getAttribute("href");
   assert.ok(download);
   const csv = await page.request.get(origin + download, { maxRedirects: 0 });
@@ -448,6 +449,7 @@ try {
     "2.13.1": { next: "2.13.2", migrations: [] },
     "2.13.2": { next: "2.14.0", migrations: [] },
     "2.14.0": { next: "2.15.0", migrations: ["20261204090000_refund_method"] },
+    "2.15.0": { next: "2.16.0", migrations: ["20261204100000_daily_cash_closings"] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
@@ -458,7 +460,8 @@ try {
   const checkCheckoutQueue = before.version === "2.13.2";
   const checkCheckoutRetry = before.version === "2.13.1" || checkCheckoutQueue;
   const checkRefundMethod = before.version === "2.14.0";
-  const existingAttribution = checkRecovery || checkFollowUp || checkCheckout || checkCheckoutRetry || checkRefundMethod;
+  const checkCashClosing = before.version === "2.15.0";
+  const existingAttribution = checkRecovery || checkFollowUp || checkCheckout || checkCheckoutRetry || checkRefundMethod || checkCashClosing;
   const supportsCashierMethod = checkDeactivation || existingAttribution;
   assert.equal(before.imageId, fromId);
   assert.ok(before.volume.startsWith(project));
@@ -505,21 +508,23 @@ try {
   await page.getByRole("button", { name: /Catat pelunasan kasir/ }).click();
   if (supportsCashierMethod) {
     const settlement = page.getByRole("dialog", { name: "Pelunasan kasir" });
-    await settlement.getByRole("radio", { name: "Transfer bank" }).check();
+    await settlement.getByRole("radio", { name: checkCashClosing ? "Tunai" : "Transfer bank" }).check();
     await settlement.getByRole("button", { name: "Simpan pelunasan" }).click();
   }
   assert.equal((await settled).status(), 200);
   const baseline = snapshot();
-  assert.deepEqual(baseline.receipts.map(receipt => receipt.cashier_method), [supportsCashierMethod ? "BANK_TRANSFER" : null, null]);
+  const cashierMethod = checkCashClosing ? "CASH" : supportsCashierMethod ? "BANK_TRANSFER" : null;
+  assert.deepEqual(baseline.receipts.map(receipt => receipt.cashier_method), [cashierMethod, null]);
   if (supportsCashierMethod) assert.equal(baseline.booking.user_id, originalPractitioner.id);
   if (existingAttribution) checkReceiptAttribution(baseline);
   const grossExport = await reports(page, baseline);
   const depositReceipt = baseline.receipts.find(row => row.source === "MIDTRANS");
   let oldRefund;
-  if (checkRefundMethod) {
-    await recordFixtureRefund(page, depositReceipt, 25000, "Arsip simulasi sebelum upgrade");
+  if (checkRefundMethod || checkCashClosing) {
+    const amount = checkCashClosing ? 50000 : 25000;
+    await recordFixtureRefund(page, depositReceipt, amount, "Arsip simulasi sebelum upgrade", checkCashClosing ? "CASH" : undefined);
     oldRefund = JSON.parse(sql("SELECT to_jsonb(f) FROM payment_refunds f"));
-    assert.equal(oldRefund.amount, 25000);
+    assert.equal(oldRefund.amount, amount);
     assert.equal(oldRefund.receipt_id, depositReceipt.id);
   }
   // Keep the authenticated session, while releasing the old build's pending client navigations.
@@ -554,7 +559,7 @@ try {
   const defaults = () => {
     assert.equal(sql("SELECT (SELECT count(*) FROM booking_reminders),(SELECT count(*) FROM payment_refunds),(SELECT count(*) FROM bookings WHERE whatsapp_reminder_opt_in)"),
       oldRefund ? "0|1|0" : "0|0|0");
-    if (oldRefund) assert.deepEqual(JSON.parse(sql("SELECT to_jsonb(f) FROM payment_refunds f")), { ...oldRefund, method: null });
+    if (oldRefund) assert.deepEqual(JSON.parse(sql("SELECT to_jsonb(f) FROM payment_refunds f")), { ...oldRefund, method: oldRefund.method ?? null });
   };
   defaults();
   assert.deepEqual(snapshot(bookingCount), baseline);
@@ -569,6 +574,23 @@ try {
     assert.deepEqual(await account(practitionerContext), originalPractitioner);
   }
   console.log(JSON.stringify({ phase: "upgraded", ...after, ...snapshot(bookingCount), dashboard: dashboardAfter }));
+  let savedClosing, closingPeriod;
+  if (checkCashClosing) {
+    closingPeriod = sql("SELECT (refunded_at AT TIME ZONE 'Asia/Jakarta')::date FROM payment_refunds");
+    await reportPage.goto(origin + "/admin/reports?period=" + closingPeriod);
+    await reportPage.getByText("Cocokkan kas fisik", { exact: true }).click();
+    await reportPage.getByLabel("Saldo awal laci (Rp)").fill("100.000");
+    const cashForDay = baseline.receipts.some(row => row.cashier_method === "CASH" && receiptDay(row) === closingPeriod) ? 175000 : 0;
+    const expected = 100000 + cashForDay - oldRefund.amount;
+    await reportPage.getByLabel("Uang fisik terhitung (Rp)").fill(String(expected - 5000));
+    await reportPage.getByLabel("Catatan petugas (opsional)").fill("Serah terima klinik simulasi");
+    await reportPage.getByRole("button", { name: "Simpan tutup kas" }).click();
+    await reportPage.getByRole("region", { name: "Tutup kas tersimpan" }).waitFor();
+    savedClosing = JSON.parse(sql("SELECT to_jsonb(c) FROM daily_cash_closings c"));
+    assert.deepEqual([savedClosing.period, savedClosing.opening, savedClosing.cash_in, savedClosing.cash_out, savedClosing.counted,
+      savedClosing.closed_by_id, savedClosing.note], [closingPeriod, 100000, cashForDay, 50000, expected - 5000,
+      originalOwner.id, "Serah terima klinik simulasi"]);
+  }
   if (checkDeactivation) {
     checkReceiptAttribution(baseline);
     assert.equal(sql("SELECT count(*) FROM users WHERE deactivated_at IS NULL"), "2");
@@ -611,6 +633,20 @@ try {
     assert.equal(sql("SELECT count(*) FROM users WHERE role = 'STAFF' AND deactivated_at IS NOT NULL"), "1");
   }
   console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(bookingCount), reports: grossExport, addedMigrations: added, ...migrated }));
+  if (checkCashClosing) {
+    await reportPage.goto(origin + "/admin/reports?period=" + closingPeriod.slice(0, 7));
+    await reportPage.getByRole("region", { name: "Riwayat tutup kas" }).getByRole("link").click();
+    const record = reportPage.getByRole("region", { name: "Tutup kas tersimpan" });
+    await record.getByText(savedClosing.note, { exact: true }).waitFor();
+    assert.match(await record.innerText(), /Kurang\s*Rp\s*5\.000/);
+    assert.equal(await record.getByText("Perlu diperiksa", { exact: true }).count(), 0);
+    const closingRows = JSON.parse(sql("SELECT json_agg(c) FROM daily_cash_closings c"));
+    assert.deepEqual(closingRows, [savedClosing]);
+    console.log(JSON.stringify({ phase: "saved-cash-closing", gross: baseline.gross, receipts: baseline.receipts.length,
+      refund: oldRefund.amount, refundMethod: oldRefund.method, closings: closingRows.length, opening: savedClosing.opening,
+      expected: savedClosing.opening + savedClosing.cash_in - savedClosing.cash_out, counted: savedClosing.counted,
+      variance: -5000, verifiedAfterRestart: true }));
+  }
   if (checkRecovery) await checkOwnerOperations(context, practitionerContext, originalOwner, originalPractitioner, baseline, grossExport);
   if (checkFollowUp) await checkClinicFollowUp(reportPage, baseline, grossExport);
   if (checkCheckout) await checkPublicCheckout(baseline);
