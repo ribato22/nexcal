@@ -420,15 +420,72 @@ async function checkOwnerCheckoutRetry(page, missing, baseline, fromQueue) {
     gross: paid.gross, balanceDue: paid.balanceDue, queueRemaining: 0 }));
 }
 
-async function recordFixtureRefund(page, receipt, amount, reason, method) {
+async function recordFixtureRefund(page, receipt, amount, reason, method, effectiveAt) {
   await page.goto(origin + "/admin/reports?" + new URLSearchParams({ booking: bookingId, period: receiptDay(receipt) }));
   await page.getByText("Catat pengembalian dana", { exact: true }).click();
   await page.getByLabel("Penerimaan asal").selectOption(receipt.id);
   if (method) await page.getByLabel("Cara pengembalian").selectOption(method);
+  if (effectiveAt) await page.getByLabel(/Waktu pengembalian/).fill(effectiveAt);
   await page.getByLabel("Jumlah pengembalian").fill(String(amount));
   await page.getByLabel("Alasan pengembalian").fill(reason);
   await page.getByRole("button", { name: "Simpan pengembalian" }).click();
   await page.getByRole("region", { name: "Rincian pengembalian" }).getByText(reason, { exact: true }).waitFor();
+}
+
+async function closeFixtureDay(page, baseline, oldRefund, owner) {
+  const period = sql("SELECT (refunded_at AT TIME ZONE 'Asia/Jakarta')::date FROM payment_refunds");
+  await page.goto(origin + "/admin/reports?period=" + period);
+  await page.getByText("Cocokkan kas fisik", { exact: true }).click();
+  await page.getByLabel("Saldo awal laci (Rp)").fill("100.000");
+  const cashForDay = baseline.receipts.some(row => row.cashier_method === "CASH" && receiptDay(row) === period) ? 175000 : 0;
+  const expected = 100000 + cashForDay - oldRefund.amount;
+  await page.getByLabel("Uang fisik terhitung (Rp)").fill(String(expected - 5000));
+  await page.getByLabel("Catatan petugas (opsional)").fill("Serah terima klinik simulasi");
+  await page.getByRole("button", { name: "Simpan tutup kas" }).click();
+  await page.getByRole("region", { name: "Tutup kas tersimpan" }).waitFor();
+  const saved = JSON.parse(sql("SELECT to_jsonb(c) FROM daily_cash_closings c"));
+  assert.deepEqual([saved.period, saved.opening, saved.cash_in, saved.cash_out, saved.counted, saved.closed_by_id, saved.note],
+    [period, 100000, cashForDay, oldRefund.amount, expected - 5000, owner.id, "Serah terima klinik simulasi"]);
+  return saved;
+}
+
+async function reviewFixtureDay(page, baseline, deposit, original) {
+  const dailyUrl = origin + "/admin/reports?period=" + original.period;
+  const refundTime = sql("SELECT to_char(refunded_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD\"T\"HH24:MI') FROM payment_refunds");
+  await recordFixtureRefund(page, deposit, 10000, "Pengembalian susulan klinik simulasi", "CASH", refundTime);
+  await page.goto(dailyUrl);
+  const record = page.getByRole("region", { name: "Tutup kas tersimpan" });
+  const changes = record.getByRole("region", { name: "Transaksi susulan" });
+  await changes.getByText(/Catatan lama/).waitFor();
+  assert.equal(await changes.getByRole("listitem").count(), 0);
+  assert.match(await changes.innerText(), /10\.000/);
+  const note = "Bukti pengembalian Rp10.000 sudah diperiksa.";
+  await record.getByLabel("Catatan pemeriksaan").fill(note);
+  await record.getByRole("button", { name: "Tandai sudah diperiksa" }).click();
+  await record.getByText("Sudah diperiksa", { exact: true }).waitFor();
+  compose(["restart", "app"]);
+  compose(["up", "-d", "--no-build", "--pull", "never", "--wait"]);
+  await waitForPublicWebhook();
+  await page.goto(dailyUrl);
+  await record.getByText(note, { exact: true }).waitFor();
+  await recordFixtureRefund(page, deposit, 5000, "Pengembalian kedua klinik simulasi", "CASH", refundTime);
+  await page.goto(origin + "/admin/reports?period=" + original.period.slice(0, 7));
+  const month = page.getByRole("region", { name: "Riwayat tutup kas" });
+  await month.getByRole("listitem").filter({ hasText: "Perlu diperiksa" }).getByRole("link").click();
+  const added = changes.getByRole("listitem");
+  await added.first().waitFor();
+  assert.equal(await added.count(), 1);
+  assert.match(await added.innerText(), /5\.000/);
+  await record.getByText(note, { exact: true }).waitFor();
+  assert.match(await record.innerText(), /Kurang\s*Rp\s*5\.000/);
+  assert.deepEqual(JSON.parse(sql("SELECT json_agg(c) FROM daily_cash_closings c")),
+    [{ ...original, membership_token: null, entry_keys: [] }]);
+  assert.equal(sql("SELECT count(*) FROM daily_cash_closing_reviews"), "1");
+  assert.equal(sql("SELECT sum(amount), count(*) FROM payment_refunds"), "65000|3");
+  assert.deepEqual(snapshot(), baseline);
+  console.log(JSON.stringify({ phase: "reviewed-cash-closing", gross: baseline.gross, receipts: baseline.receipts.length,
+    balanceDue: baseline.balanceDue, originalVariance: original.counted - (original.opening + original.cash_in - original.cash_out),
+    reviews: 1, historicalCashChange: -10000, subsequentCashRefund: 5000, reopenedAfterRestart: true }));
 }
 
 try {
@@ -450,6 +507,7 @@ try {
     "2.13.2": { next: "2.14.0", migrations: [] },
     "2.14.0": { next: "2.15.0", migrations: ["20261204090000_refund_method"] },
     "2.15.0": { next: "2.16.0", migrations: ["20261204100000_daily_cash_closings"] },
+    "2.16.0": { next: "2.17.0", migrations: ["20261204110000_cash_closing_reviews"] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
@@ -461,7 +519,9 @@ try {
   const checkCheckoutRetry = before.version === "2.13.1" || checkCheckoutQueue;
   const checkRefundMethod = before.version === "2.14.0";
   const checkCashClosing = before.version === "2.15.0";
-  const existingAttribution = checkRecovery || checkFollowUp || checkCheckout || checkCheckoutRetry || checkRefundMethod || checkCashClosing;
+  const checkClosingReview = before.version === "2.16.0";
+  const usesCashFixture = checkCashClosing || checkClosingReview;
+  const existingAttribution = checkRecovery || checkFollowUp || checkCheckout || checkCheckoutRetry || checkRefundMethod || usesCashFixture;
   const supportsCashierMethod = checkDeactivation || existingAttribution;
   assert.equal(before.imageId, fromId);
   assert.ok(before.volume.startsWith(project));
@@ -508,25 +568,26 @@ try {
   await page.getByRole("button", { name: /Catat pelunasan kasir/ }).click();
   if (supportsCashierMethod) {
     const settlement = page.getByRole("dialog", { name: "Pelunasan kasir" });
-    await settlement.getByRole("radio", { name: checkCashClosing ? "Tunai" : "Transfer bank" }).check();
+    await settlement.getByRole("radio", { name: usesCashFixture ? "Tunai" : "Transfer bank" }).check();
     await settlement.getByRole("button", { name: "Simpan pelunasan" }).click();
   }
   assert.equal((await settled).status(), 200);
   const baseline = snapshot();
-  const cashierMethod = checkCashClosing ? "CASH" : supportsCashierMethod ? "BANK_TRANSFER" : null;
+  const cashierMethod = usesCashFixture ? "CASH" : supportsCashierMethod ? "BANK_TRANSFER" : null;
   assert.deepEqual(baseline.receipts.map(receipt => receipt.cashier_method), [cashierMethod, null]);
   if (supportsCashierMethod) assert.equal(baseline.booking.user_id, originalPractitioner.id);
   if (existingAttribution) checkReceiptAttribution(baseline);
   const grossExport = await reports(page, baseline);
   const depositReceipt = baseline.receipts.find(row => row.source === "MIDTRANS");
-  let oldRefund;
-  if (checkRefundMethod || checkCashClosing) {
-    const amount = checkCashClosing ? 50000 : 25000;
-    await recordFixtureRefund(page, depositReceipt, amount, "Arsip simulasi sebelum upgrade", checkCashClosing ? "CASH" : undefined);
+  let oldRefund, savedClosing;
+  if (checkRefundMethod || usesCashFixture) {
+    const amount = usesCashFixture ? 50000 : 25000;
+    await recordFixtureRefund(page, depositReceipt, amount, "Arsip simulasi sebelum upgrade", usesCashFixture ? "CASH" : undefined);
     oldRefund = JSON.parse(sql("SELECT to_jsonb(f) FROM payment_refunds f"));
     assert.equal(oldRefund.amount, amount);
     assert.equal(oldRefund.receipt_id, depositReceipt.id);
   }
+  if (checkClosingReview) savedClosing = await closeFixtureDay(page, baseline, oldRefund, originalOwner);
   // Keep the authenticated session, while releasing the old build's pending client navigations.
   await page.close();
   let dashboardBefore;
@@ -574,23 +635,7 @@ try {
     assert.deepEqual(await account(practitionerContext), originalPractitioner);
   }
   console.log(JSON.stringify({ phase: "upgraded", ...after, ...snapshot(bookingCount), dashboard: dashboardAfter }));
-  let savedClosing, closingPeriod;
-  if (checkCashClosing) {
-    closingPeriod = sql("SELECT (refunded_at AT TIME ZONE 'Asia/Jakarta')::date FROM payment_refunds");
-    await reportPage.goto(origin + "/admin/reports?period=" + closingPeriod);
-    await reportPage.getByText("Cocokkan kas fisik", { exact: true }).click();
-    await reportPage.getByLabel("Saldo awal laci (Rp)").fill("100.000");
-    const cashForDay = baseline.receipts.some(row => row.cashier_method === "CASH" && receiptDay(row) === closingPeriod) ? 175000 : 0;
-    const expected = 100000 + cashForDay - oldRefund.amount;
-    await reportPage.getByLabel("Uang fisik terhitung (Rp)").fill(String(expected - 5000));
-    await reportPage.getByLabel("Catatan petugas (opsional)").fill("Serah terima klinik simulasi");
-    await reportPage.getByRole("button", { name: "Simpan tutup kas" }).click();
-    await reportPage.getByRole("region", { name: "Tutup kas tersimpan" }).waitFor();
-    savedClosing = JSON.parse(sql("SELECT to_jsonb(c) FROM daily_cash_closings c"));
-    assert.deepEqual([savedClosing.period, savedClosing.opening, savedClosing.cash_in, savedClosing.cash_out, savedClosing.counted,
-      savedClosing.closed_by_id, savedClosing.note], [closingPeriod, 100000, cashForDay, 50000, expected - 5000,
-      originalOwner.id, "Serah terima klinik simulasi"]);
-  }
+  if (checkCashClosing) savedClosing = await closeFixtureDay(reportPage, baseline, oldRefund, originalOwner);
   if (checkDeactivation) {
     checkReceiptAttribution(baseline);
     assert.equal(sql("SELECT count(*) FROM users WHERE deactivated_at IS NULL"), "2");
@@ -634,7 +679,7 @@ try {
   }
   console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(bookingCount), reports: grossExport, addedMigrations: added, ...migrated }));
   if (checkCashClosing) {
-    await reportPage.goto(origin + "/admin/reports?period=" + closingPeriod.slice(0, 7));
+    await reportPage.goto(origin + "/admin/reports?period=" + savedClosing.period.slice(0, 7));
     await reportPage.getByRole("region", { name: "Riwayat tutup kas" }).getByRole("link").click();
     const record = reportPage.getByRole("region", { name: "Tutup kas tersimpan" });
     await record.getByText(savedClosing.note, { exact: true }).waitFor();
@@ -647,6 +692,7 @@ try {
       expected: savedClosing.opening + savedClosing.cash_in - savedClosing.cash_out, counted: savedClosing.counted,
       variance: -5000, verifiedAfterRestart: true }));
   }
+  if (checkClosingReview) await reviewFixtureDay(reportPage, baseline, depositReceipt, savedClosing);
   if (checkRecovery) await checkOwnerOperations(context, practitionerContext, originalOwner, originalPractitioner, baseline, grossExport);
   if (checkFollowUp) await checkClinicFollowUp(reportPage, baseline, grossExport);
   if (checkCheckout) await checkPublicCheckout(baseline);

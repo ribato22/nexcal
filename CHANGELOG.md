@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.17.0
+
+- **Riwayat tutup kas** brings dates marked **Perlu diperiksa** to the top of the monthly report. Open a date to see the receipts and refunds added since closing or since its last review, with each transaction's effect on the drawer.
+- An owner can record a note with **Tandai sudah diperiksa**. The history keeps the reviewer's name, time and note. A later transaction flags the date again and preserves the original count and variance.
+- For a closing saved in v2.16.0, the first review compares cash totals. Check the original daily records to identify the cause. After that review, NexCal can identify individual additions. [Upgrade and rollback guide](https://github.com/ribato22/nexcal/blob/v2.17.0/docs/upgrades.md)
+
 ## 2.16.0
 
 - Clinic owners can save one daily cash closing with the opening balance, expected cash, physical count, difference and an optional handover note. The report also records who closed the drawer and when.
