@@ -43,13 +43,17 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   const cash = booking.receipts.find(r => r.source === "MANUAL")!;
   const minute = (day: Date) => format(day, "yyyy-MM-dd'T'HH:mm");
   const request = {
-    requestId: randomUUID(), receiptId: online.id, amount: 175000, reason: " Pengembalian DP ", refundedAt: minute(returnedAt),
+    requestId: randomUUID(), receiptId: online.id, amount: 175000, method: "CASH" as const, reason: " Pengembalian DP ", refundedAt: minute(returnedAt),
   };
   for (const id of [outsider.id, coworker.id, "missing-user"]) {
     await assert.rejects(() => recordRefund(id, request), /tidak ditemukan/);
   }
   for (const amount of [0, -1, 0.5, NaN, 2147483648]) {
     await assert.rejects(() => recordRefund(owner.id, { ...request, amount }), /nominal/i);
+  }
+  for (const invalid of [undefined, null, "", "CARD"]) {
+    // Simulate a stale or malformed action request received at runtime.
+    await assert.rejects(() => recordRefund(owner.id, { ...request, method: invalid as typeof request.method }), /cara pengembalian/i);
   }
   await assert.rejects(() => recordRefund(owner.id, { ...request, reason: " " }), /alasan/i);
   await assert.rejects(() => recordRefund(owner.id, { ...request, refundedAt: "2026-02-31T09:00" }), /valid/);
@@ -64,6 +68,7 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   assert.deepEqual(await readRecordedRefund(staff.id, lookup), { state: "missing" });
   assert.deepEqual(await readRecordedRefund(coworker.id, lookup), { state: "unavailable" });
   assert.deepEqual(await readRecordedRefund(outsider.id, lookup), { state: "unavailable" });
+  await assert.rejects(() => recordRefund(owner.id, { ...request, method: "BANK_TRANSFER" }), /sudah dipakai/);
   await assert.rejects(() => recordRefund(owner.id, { ...request, amount: 1000 }), /sudah dipakai/);
   await assert.rejects(() => recordRefund(owner.id, { ...request, receiptId: cash.id }), /sudah dipakai/);
   await assert.rejects(() => recordRefund(owner.id, { ...request, requestId: randomUUID() }), /melebihi/);
@@ -86,6 +91,7 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   assert.equal(refund.recordedById, owner.id);
   assert.equal(refund.recordedByName, owner.name);
   assert.equal(refund.reason, "Pengembalian DP");
+  assert.equal(refund.method, "CASH");
   assert.deepEqual(refund.refundedAt, returnedAt);
   assert.ok(refund.recordedAt > refund.refundedAt);
 
@@ -96,11 +102,18 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: booking.id } }), 2);
   assert.equal(await prisma.paymentRefund.count({ where: { receipt: { bookingId: booking.id } } }), 1);
 
-  const partial = { ...request, receiptId: cash.id, amount: 100000, refundedAt: minute(receivedAt) };
+  const partial = { ...request, receiptId: cash.id, amount: 100000, method: "BANK_TRANSFER" as const, refundedAt: minute(receivedAt) };
   const race = await Promise.allSettled([1, 2].map(() => recordRefund(staff.id, { ...partial, requestId: randomUUID() })));
   assert.equal(race.filter(row => row.status === "fulfilled").length, 1);
   assert.match(String(race.find(row => row.status === "rejected")?.reason), /melebihi/);
-  const second = await recordRefund(staff.id, { ...partial, amount: 75000, requestId: randomUUID() });
+  const second = randomUUID();
+  const competing = await Promise.allSettled((["BANK_TRANSFER", "PAYMENT_GATEWAY"] as const).map(method =>
+    recordRefund(staff.id, { ...partial, amount: 75000, requestId: second, method })));
+  const winner = competing.findIndex(result => result.status === "fulfilled");
+  assert.equal(competing.filter(result => result.status === "fulfilled").length, 1);
+  assert.match(String(competing.find(result => result.status === "rejected")?.reason), /sudah dipakai/);
+  assert.equal((await prisma.paymentRefund.findUniqueOrThrow({ where: { id: second } })).method,
+    ["BANK_TRANSFER", "PAYMENT_GATEWAY"][winner]);
   assert.deepEqual((await prisma.paymentRefund.findUniqueOrThrow({ where: { id: second } })).refundedAt, receivedAt);
   assert.deepEqual(await readRecordedRefund(staff.id, { ...lookup, requestId: second }), { state: "recorded", period: format(receivedAt, "yyyy-MM-dd") });
   assert.deepEqual(await readRecordedRefund(owner.id, { ...lookup, requestId: second }), { state: "missing" });
@@ -112,7 +125,7 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
     date: receivedAt, startTime: receivedAt, endTime: new Date(+receivedAt + 1800000),
     receipts: { create: { source: "LEGACY", amount: 50000, receivedAt: null } },
   }, include: { receipts: true } });
-  const legacyRequest = { ...request, requestId: randomUUID(), receiptId: legacyBooking.receipts[0].id, amount: 25000 };
+  const legacyRequest = { ...request, method: "PAYMENT_GATEWAY" as const, requestId: randomUUID(), receiptId: legacyBooking.receipts[0].id, amount: 25000 };
   const legacyReview = await prisma.booking.create({ data: {
     userId: staff.id, serviceTypeId: staff.serviceTypes[0].id, status: "COMPLETED", paymentStatus: "REVIEW",
     legacyPaymentReview: true, patientName: "Simulasi", patientPhone: "000", totalPrice: 350000, dpAmount: 175000,
@@ -142,6 +155,7 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   assert.deepEqual((await prisma.paymentRefund.findUniqueOrThrow({ where: { id: legacyRequest.requestId } })).refundedAt, returnedAt);
   await prisma.user.delete({ where: { id: owner.id } });
   const archived = await prisma.paymentRefund.findUniqueOrThrow({ where: { id: refund.id } });
+  assert.equal(archived.method, "CASH");
   assert.equal(archived.recordedById, null);
   assert.equal(archived.recordedByName, owner.name);
 });

@@ -87,7 +87,7 @@ Choose **Tim Staf → Nonaktifkan staf** when a team member leaves. This ends ac
 
 The patient keeps their booking link, deposit and balance. Reports attribute each receipt to the practitioner assigned when the payment was recorded. The visit history shows who made the transfer and when. For a confirmed video visit, NexCal requests a new meeting from the replacement practitioner's calendar. If the history flags the former practitioner's calendar, check the old event there and remove it if needed.
 
-**Recording refunds.** After the clinic has returned money to a patient, select the booking in **Laporan penerimaan** and choose **Catat pengembalian dana**. Select the original receipt, enter the amount, the time the money was returned in the clinic’s time zone, and the reason. NexCal records the staff member and keeps the original receipt. A repeated Midtrans notification does not create a refund entry. For daily closing, compare the gross receipts and refund totals for that day. For example, two receipts of Rp175,000 on Monday produce Monday gross receipts of Rp350,000. Returning Rp175,000 on Tuesday appears in Tuesday’s refund column and leaves Rp175,000 across the booking before fees.
+**Recording refunds.** After the clinic has returned money to a patient, select the booking in **Laporan penerimaan** and choose **Catat pengembalian dana**. Select the original receipt and choose how the clinic actually returned the money under **Cara pengembalian** (cash, bank transfer or payment provider). Enter the amount, the time the money was returned in the clinic’s time zone, and the reason. NexCal records the staff member and keeps the original receipt. A repeated Midtrans notification does not create a refund entry. For daily closing, compare the gross receipts and refund totals for that day. For example, two receipts of Rp175,000 on Monday produce Monday gross receipts of Rp350,000. Returning Rp175,000 on Tuesday appears in Tuesday’s refund column and leaves Rp175,000 across the booking before fees.
 
 ### 💻 Virtual Consultations (Google Meet)
 
@@ -107,7 +107,11 @@ Complete consent in the browser where you started, within ten minutes. Starting 
 
 ### 📊 Business Intelligence Dashboard
 
-Select **Tunai** or **Transfer bank** when recording a cashier settlement. In **Laporan penerimaan**, **Tunai masuk laci** sums dated cash receipts before refunds. Online deposits, transfers and older cashier receipts with an unknown method stay in their own categories. The daily CSV downloaded from this page includes the cashier method.
+Select **Tunai** or **Transfer bank** when recording a cashier settlement. In **Laporan penerimaan**, **Tunai masuk laci** sums dated cash receipts before refunds. Online deposits, transfers and older cashier receipts with an unknown method stay in their own categories. The receipt CSV includes the cashier method. The refund CSV includes the payout method.
+
+On the daily report, **Tunai keluar untuk pengembalian** uses the date when the clinic returned the money. For a Rp175,000 Midtrans deposit and a Rp175,000 cash settlement, returning Rp50,000 from the drawer leaves a cash movement of +Rp125,000. Returning the same amount by bank transfer leaves +Rp175,000 in cash. Gross receipts remain Rp350,000 in both cases.
+
+On the full daily clinic report, the owner can download the cash summary or open **Cocokkan kas fisik**, enter the opening balance and the cash counted, and see any difference. The comparison stays on screen for the selected date. When historical transactions have an unknown method, the report shows the unclassified amounts so the owner can check the cash records.
 
 Your admin dashboard is a **command center**, not just a schedule viewer.
 
