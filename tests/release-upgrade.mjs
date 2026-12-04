@@ -419,6 +419,17 @@ async function checkOwnerCheckoutRetry(page, missing, baseline, fromQueue) {
     gross: paid.gross, balanceDue: paid.balanceDue, queueRemaining: 0 }));
 }
 
+async function recordFixtureRefund(page, receipt, amount, reason, method) {
+  await page.goto(origin + "/admin/reports?" + new URLSearchParams({ booking: bookingId, period: receiptDay(receipt) }));
+  await page.getByText("Catat pengembalian dana", { exact: true }).click();
+  await page.getByLabel("Penerimaan asal").selectOption(receipt.id);
+  if (method) await page.getByLabel("Cara pengembalian").selectOption(method);
+  await page.getByLabel("Jumlah pengembalian").fill(String(amount));
+  await page.getByLabel("Alasan pengembalian").fill(reason);
+  await page.getByRole("button", { name: "Simpan pengembalian" }).click();
+  await page.getByRole("region", { name: "Rincian pengembalian" }).getByText(reason, { exact: true }).waitFor();
+}
+
 try {
   const fromId = docker(["image", "inspect", fromImage, "--format", "{{.Id}}"]);
   const toId = docker(["image", "inspect", toImage, "--format", "{{.Id}}"]);
@@ -436,6 +447,7 @@ try {
     "2.13.0": { next: "2.13.1", migrations: [] },
     "2.13.1": { next: "2.13.2", migrations: [] },
     "2.13.2": { next: "2.14.0", migrations: [] },
+    "2.14.0": { next: "2.15.0", migrations: ["20261204090000_refund_method"] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
@@ -445,7 +457,8 @@ try {
   const checkCheckout = before.version === "2.13.0";
   const checkCheckoutQueue = before.version === "2.13.2";
   const checkCheckoutRetry = before.version === "2.13.1" || checkCheckoutQueue;
-  const existingAttribution = checkRecovery || checkFollowUp || checkCheckout || checkCheckoutRetry;
+  const checkRefundMethod = before.version === "2.14.0";
+  const existingAttribution = checkRecovery || checkFollowUp || checkCheckout || checkCheckoutRetry || checkRefundMethod;
   const supportsCashierMethod = checkDeactivation || existingAttribution;
   assert.equal(before.imageId, fromId);
   assert.ok(before.volume.startsWith(project));
@@ -501,6 +514,14 @@ try {
   if (supportsCashierMethod) assert.equal(baseline.booking.user_id, originalPractitioner.id);
   if (existingAttribution) checkReceiptAttribution(baseline);
   const grossExport = await reports(page, baseline);
+  const depositReceipt = baseline.receipts.find(row => row.source === "MIDTRANS");
+  let oldRefund;
+  if (checkRefundMethod) {
+    await recordFixtureRefund(page, depositReceipt, 25000, "Arsip simulasi sebelum upgrade");
+    oldRefund = JSON.parse(sql("SELECT to_jsonb(f) FROM payment_refunds f"));
+    assert.equal(oldRefund.amount, 25000);
+    assert.equal(oldRefund.receipt_id, depositReceipt.id);
+  }
   // Keep the authenticated session, while releasing the old build's pending client navigations.
   await page.close();
   let dashboardBefore;
@@ -530,7 +551,11 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
-  const defaults = () => assert.equal(sql("SELECT (SELECT count(*) FROM booking_reminders),(SELECT count(*) FROM payment_refunds),(SELECT count(*) FROM bookings WHERE whatsapp_reminder_opt_in)"), "0|0|0");
+  const defaults = () => {
+    assert.equal(sql("SELECT (SELECT count(*) FROM booking_reminders),(SELECT count(*) FROM payment_refunds),(SELECT count(*) FROM bookings WHERE whatsapp_reminder_opt_in)"),
+      oldRefund ? "0|1|0" : "0|0|0");
+    if (oldRefund) assert.deepEqual(JSON.parse(sql("SELECT to_jsonb(f) FROM payment_refunds f")), { ...oldRefund, method: null });
+  };
   defaults();
   assert.deepEqual(snapshot(bookingCount), baseline);
   await waitForPublicWebhook();
@@ -590,6 +615,20 @@ try {
   if (checkFollowUp) await checkClinicFollowUp(reportPage, baseline, grossExport);
   if (checkCheckout) await checkPublicCheckout(baseline);
   if (missingCheckout) await checkOwnerCheckoutRetry(reportPage, missingCheckout, baseline, checkCheckoutQueue);
+  if (checkRefundMethod) {
+    await recordFixtureRefund(reportPage, depositReceipt, 50000, "Pengembalian tunai sesudah upgrade", "CASH");
+    const ledger = reportPage.getByRole("region", { name: "Rincian pengembalian" });
+    await ledger.getByRole("row").filter({ hasText: "Pengembalian tunai sesudah upgrade" }).getByText("Tunai", { exact: true }).waitFor();
+    const entries = JSON.parse(sql("SELECT json_agg(f ORDER BY amount) FROM payment_refunds f"));
+    assert.equal(entries.length, 2);
+    assert.deepEqual(entries[0], { ...oldRefund, method: null });
+    assert.equal(entries[1].method, "CASH");
+    assert.equal(entries[1].amount, 50000);
+    assert.equal(entries[1].receipt_id, depositReceipt.id);
+    assert.deepEqual(snapshot(), baseline);
+    console.log(JSON.stringify({ phase: "refund-method", gross: baseline.gross, receipts: baseline.receipts.length,
+      legacyRefund: entries[0].amount, method: entries[0].method, cashRefund: entries[1].amount, net: baseline.gross - 75000 }));
+  }
 } finally {
   try { await browser?.close(); }
   finally {
