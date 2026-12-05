@@ -1,0 +1,186 @@
+"""Interrupt a real SFTP download, then verify recovery-host publication and retry."""
+
+import hashlib
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+
+def snapshot(source, hours_ago, dump):
+    started = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+    directory = source / f"nexcal-{started:%Y%m%dT%H%M%SZ}-abcdefgh"
+    directory.mkdir()
+    stamp = f"{started:%Y-%m-%dT%H:%M:%SZ}\n".encode()
+    (directory / "clinic.dump").write_bytes(dump)
+    (directory / "backup-started-at.utc").write_bytes(stamp)
+    (directory / "SHA256SUMS").write_text(
+        f"{hashlib.sha256(dump).hexdigest()}  clinic.dump\n"
+        f"{hashlib.sha256(stamp).hexdigest()}  backup-started-at.utc\n"
+    )
+    return directory
+
+
+def keys(path):
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(path)], check=True)
+
+
+@contextmanager
+def sftp_server(work):
+    # sshd requires root-owned chroot ancestors. Only synthetic snapshots are inside the jail.
+    work.chmod(0o711)
+    jail = work / "jail"
+    source = jail / "clinic backups"
+    source.mkdir(parents=True)
+    (source / ".partial-nexcal-in-progress").mkdir()
+    keys(work / "host")
+    keys(work / "client")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    sshd_config = work / "sshd_config"
+    sshd_config.write_text(f"""ListenAddress 127.0.0.1
+Port {port}
+PidFile {work}/sshd.pid
+HostKey {work}/host
+AuthorizedKeysFile {work}/client.pub
+AllowUsers nobody
+UsePAM yes
+AuthenticationMethods publickey
+DisableForwarding yes
+ChrootDirectory {jail}
+Subsystem sftp internal-sftp
+ForceCommand internal-sftp -R
+""")
+    known_hosts = work / "known_hosts"
+    known_hosts.write_text(f"[127.0.0.1]:{port} " + (work / "host.pub").read_text())
+    client_config = work / "ssh_config"
+    client_config.write_text(f"""Host test-clinic
+  HostName 127.0.0.1
+  Port {port}
+  User nobody
+  IdentityFile {work}/client
+  IdentitiesOnly yes
+  UserKnownHostsFile {known_hosts}
+  GlobalKnownHostsFile /dev/null
+""")
+
+    # Use the real clients with a private config; slow only the connection we interrupt.
+    transport = work / "transport"
+    transport.write_text('#!/bin/sh\necho "$$" > "$TEST_SSH_PID"\nexec /usr/bin/ssh "$@"\n')
+    transport.chmod(0o700)
+    client = work / "sftp"
+    client.write_text(
+        '#!/bin/sh\nif [ -n "${TEST_SLOW:-}" ]; then set -- -l 1024 "$@"; fi\n'
+        'exec /usr/bin/sftp -F "$TEST_CONFIG" -S "$TEST_TRANSPORT" "$@"\n'
+    )
+    client.chmod(0o700)
+    env = {**os.environ, "PATH": str(work) + os.pathsep + os.environ["PATH"],
+           "TEST_CONFIG": str(client_config), "TEST_TRANSPORT": str(transport),
+           "TEST_SSH_PID": str(work / "ssh.pid")}
+
+    with (work / "sshd.log").open("w+") as log:
+        daemon = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(sshd_config)],
+                                  stdout=log, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(100):
+                if (work / "sshd.pid").exists():
+                    break
+                if daemon.poll() is not None:
+                    raise RuntimeError("Test sshd failed to start")
+                time.sleep(0.05)
+            else:
+                raise TimeoutError("Test sshd did not become ready")
+            yield source, env
+        except BaseException:
+            log.seek(0)
+            print(log.read(), file=sys.stderr)
+            raise
+        finally:
+            daemon.terminate()
+            daemon.wait(timeout=10)
+
+
+def check_transfers(work, source, env):
+    local = work / "recovery copies"
+    pull = [sys.executable, str(SCRIPTS / "pull-backups.py"), "test-clinic", "/clinic backups", str(local)]
+    assert subprocess.run(pull, env=env, timeout=30).returncode != 0
+    assert not list(local.glob("nexcal-*"))
+    old = snapshot(source, 4, b"previous verified copy")
+    subprocess.run(pull, env=env, check=True, timeout=30)
+    old_stat = (local / old.name / "clinic.dump").stat()
+    newest = snapshot(source, 2, b"transfer fixture\n" * 131_072)
+    interrupted = subprocess.Popen(pull, env={**env, "TEST_SLOW": "1"})
+    try:
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline and interrupted.poll() is None:
+            partial_bytes = sum(p.stat().st_size for p in local.glob(".partial-*/clinic.dump"))
+            if 0 < partial_bytes < (newest / "clinic.dump").stat().st_size:
+                transport_pid = int((work / "ssh.pid").read_text())
+                subprocess.run(pull, env=env, check=True, timeout=5)
+                assert not (local / newest.name).exists()
+                os.kill(transport_pid, signal.SIGKILL)
+                break
+            time.sleep(0.02)
+        else:
+            raise AssertionError("No in-flight partial download observed")
+        assert interrupted.wait(timeout=15) != 0
+    finally:
+        if interrupted.poll() is None:
+            interrupted.kill()
+            interrupted.wait()
+
+    assert list(local.glob("nexcal-*")) == [local / old.name]
+    assert (local / old.name / "clinic.dump").read_bytes() == b"previous verified copy"
+    health = subprocess.check_output(["sh", str(SCRIPTS / "check-backup.sh"), str(local)], text=True)
+    assert old.name in health
+    subprocess.run(pull, env=env, check=True, timeout=30)
+    for filename in ("clinic.dump", "backup-started-at.utc", "SHA256SUMS"):
+        assert (local / newest.name / filename).read_bytes() == (newest / filename).read_bytes()
+    new_stat = (local / newest.name / "clinic.dump").stat()
+    subprocess.run(pull, env=env, check=True, timeout=30)
+    assert {p.name for p in local.glob("nexcal-*")} == {old.name, newest.name}
+    for name, before in [(old.name, old_stat), (newest.name, new_stat)]:
+        after = (local / name / "clinic.dump").stat()
+        assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert newest.name in subprocess.check_output(
+        ["sh", str(SCRIPTS / "check-backup.sh"), str(local)], text=True)
+    # Only the pinned key changes between these two pulls.
+    known_hosts = work / "known_hosts"
+    trusted_pin = known_hosts.read_text()
+    known_hosts.write_text(trusted_pin.split()[0] + " " + (work / "client.pub").read_text())
+    waiting = snapshot(source, 1.5, b"verify host identity")
+    assert subprocess.run(pull, env=env, timeout=30).returncode != 0
+    assert not (local / waiting.name).exists()
+    known_hosts.write_text(trusted_pin)
+    subprocess.run(pull, env=env, check=True, timeout=30)
+    assert (local / waiting.name / "clinic.dump").read_bytes() == b"verify host identity"
+    broken = snapshot(source, 1, b"original archive")
+    (broken / "clinic.dump").write_bytes(b"truncated")
+    changed_time = snapshot(source, 0.5, b"original archive with changed timestamp")
+    (changed_time / "backup-started-at.utc").write_text("2000-01-01T00:00:00Z\n")
+    valid = snapshot(source, 0, b"following valid archive")
+    assert subprocess.run(pull, env=env, timeout=30).returncode != 0
+    assert not (local / broken.name).exists()
+    assert not (local / changed_time.name).exists()
+    assert (local / valid.name / "clinic.dump").read_bytes() == b"following valid archive"
+    print(f"Interrupted after {partial_bytes} bytes; valid copies survived retry and corruption.")
+
+
+if __name__ == "__main__":
+    os.umask(0o022)  # Make synthetic source files readable by the unprivileged SFTP account.
+    # sshd checks every parent of the chroot; /tmp is writable by other users.
+    # Use an executable filesystem too, since /run can be mounted noexec.
+    with tempfile.TemporaryDirectory(prefix="nexcal-sftp-", dir="/var/lib") as directory:
+        work = Path(directory)
+        with sftp_server(work) as (source, env):
+            check_transfers(work, source, env)

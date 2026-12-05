@@ -77,8 +77,12 @@ jobs:
       - name: Exercise backup alert and recovery email
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends monit python3-aiosmtpd
+          sudo apt-get install -y --no-install-recommends monit python3-aiosmtpd openssh-client openssh-server
           /usr/bin/python3 tests/backup-alerts.py
+      - name: Interrupt and retry a read-only SSH backup transfer
+        run: |
+          sudo install -d -m 0755 /run/sshd
+          sudo /usr/bin/python3 tests/backup-ssh-pull.py
       - id: quick_start
         run: sh tests/docker-smoke.sh
       - name: Use the tested Compose image for the receptionist study

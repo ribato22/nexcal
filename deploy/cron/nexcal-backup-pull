@@ -1,0 +1,3 @@
+# /etc/cron.d/nexcal-backup-pull on the recovery host (Debian/Ubuntu).
+# Adjust the local account, SSH alias, source directory and recovery directory.
+17,47 * * * * nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/pull-backups.py nexcal-klinik /srv/nexcal-backups /srv/cadangan/klinik

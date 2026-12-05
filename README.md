@@ -465,7 +465,7 @@ The clinic can run the Docker installation itself or ask an IT partner to operat
 
 Agree who maintains HTTPS, installs updates, monitors backups and performs a recovery drill. The clinic owner manages practitioners, schedules and payment review in NexCal. Keep the domain and a recoverable copy of the database accessible to the clinic if its operator changes. [Backup and restore guide](docs/backup-and-restore.md)
 
-Operators can receive an email if the recovery host's latest backup is over 26 hours old or fails its checksum, and another when a valid copy arrives. [Set up backup alerts](docs/backup-and-restore.md#peringatan-email-untuk-pengelola)
+The recovery host can pull completed backups over SSH on a schedule. Operators can receive an email if its latest backup is over 26 hours old or fails its checksum, and another when a valid copy arrives. [Schedule backup transfers](docs/backup-and-restore.md#ambil-cadangan-otomatis-lewat-ssh) · [Set up backup alerts](docs/backup-and-restore.md#peringatan-email-untuk-pengelola)
 
 ---
 

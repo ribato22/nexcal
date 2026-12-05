@@ -30,6 +30,53 @@ Untuk menjadwalkan backup harian pukul 02.00 menurut waktu server, sesuaikan pat
 
 Keep the archive, UTC timestamp and checksums together in encrypted storage with access restricted to your recovery operators. The archive contains private patient details, management links, password hashes and integration credentials stored in the database. Keep a separate protected copy of the deployment environment file, secret-manager entries and the deployed NexCal revision or image digest. Custom PostgreSQL roles and grants managed outside the stock Compose installation also need their own recovery record.
 
+## Ambil cadangan otomatis lewat SSH
+
+Server klinik membuat cadangan dengan `backup.sh`. Server pemulihan mengambil direktori cadangan yang sudah selesai lewat SFTP dan menyimpannya di penyimpanan milik server pemulihan. Contoh ini menggunakan Linux, Python 3.8 atau lebih baru, klien OpenSSH, dan cron. Siapkan satu direktori tujuan privat per klinik.
+
+**Di server klinik**, sediakan akun SFTP khusus dengan akses baca ke direktori cadangan yang diekspor. `backup.sh` membuat direktori dan berkas privat. Pastikan akun pembaca dapat menelusuri direktori induk serta membaca ketiga berkas setiap cadangan baru. Jika akun pembuat dan pembaca berbeda, berikan izin baca khusus akun pembaca saat menerbitkan setiap cadangan. Contoh berikut memakai ACL Linux, akun pembaca `nexcal-backup-read`, dan direktori induk yang sudah ada. Berikan izin menelusuri direktori leluhur bila diperlukan.
+
+```sh
+setfacl -m u:nexcal-backup-read:rx /srv/nexcal-backups
+snapshot=$(sh scripts/backup.sh /srv/nexcal-backups) &&
+  setfacl -m u:nexcal-backup-read:r-- "$snapshot/clinic.dump" "$snapshot/backup-started-at.utc" "$snapshot/SHA256SUMS" &&
+  setfacl -m u:nexcal-backup-read:rx "$snapshot"
+```
+
+Jalankan bagian pembuatan cadangan dan pemberian izin berkas dalam jadwal pencadangan klinik. Untuk akun yang dikhususkan bagi SFTP, pengelola SSH dapat menggunakan `ForceCommand internal-sftp -R` dan `DisableForwarding yes` di blok `Match User` akun tersebut. Daftarkan kunci publik akun penarik pada server klinik. [Opsi SFTP baca-saja](https://man.openbsd.org/sftp-server.8) · [Konfigurasi akun OpenSSH](https://man.openbsd.org/sshd_config)
+
+**Di server pemulihan**, gunakan akun lokal pengelola cadangan. Contoh memakai akun `nexcal-recovery` yang sudah dibuat. Simpan kunci privat khusus di akun ini dan daftarkan kunci host server klinik di `~/.ssh/known_hosts` setelah mencocokkan sidik jarinya dengan pengelola klinik. Tetapkan alias pada `~/.ssh/config` milik akun yang sama, misalnya:
+
+```sshconfig
+Host nexcal-klinik
+    HostName klinik.example.org
+    User nexcal-backup-read
+    IdentityFile ~/.ssh/id_ed25519_nexcal
+    IdentitiesOnly yes
+```
+
+Dari checkout yang memuat [skrip penarik](../scripts/pull-backups.py), pasang skrip lalu uji satu kali sebagai pengguna yang akan menjalankan cron. Ganti nama akun, alias, dan jalur sesuai instalasi. Jalur sumber adalah jalur yang terlihat dari sesi SFTP.
+
+```sh
+sudo install -D -m 0755 scripts/pull-backups.py /usr/local/lib/nexcal/pull-backups.py
+sudo install -m 0755 scripts/check-backup.sh /usr/local/lib/nexcal/check-backup.sh
+sudo install -d -m 0700 -o nexcal-recovery /srv/cadangan/klinik
+sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/pull-backups.py nexcal-klinik /srv/nexcal-backups /srv/cadangan/klinik
+sudo -Hu nexcal-recovery /bin/sh /usr/local/lib/nexcal/check-backup.sh /srv/cadangan/klinik
+```
+
+Pada Debian atau Ubuntu dengan layanan cron aktif, sesuaikan [contoh jadwal penyalinan](../deploy/cron/nexcal-backup-pull), lalu pasang berkas tersebut di server pemulihan:
+
+```sh
+sudo install -m 0644 deploy/cron/nexcal-backup-pull /etc/cron.d/nexcal-backup-pull
+```
+
+Jadwal contoh berjalan pada menit 17 dan 47 setiap jam. Jika koneksi terputus, salinan lengkap sebelumnya tetap tersedia. Pada percobaan berikutnya, pengunduhan arsip yang terputus dimulai dari awal. Salinan baru mendapat nama akhirnya setelah checksum arsip dan waktu pencadangan cocok. Menjalankan perintah lagi mempertahankan salinan yang sudah terbit. Jika satu cadangan rusak, penarik tetap mencoba cadangan berikutnya dan melaporkan kegagalan dengan kode keluar 1.
+
+Penarik juga mengenali arsip lama dengan manifest yang hanya mencantumkan `clinic.dump`. Arsip tersebut dapat dipulihkan, tetapi pemeriksaan usia memerlukan cadangan dengan `backup-started-at.utc`. Jika pemeriksaan mendeteksi kerusakan pada salinan yang sudah terbit, pindahkan direktori yang rusak ke lokasi karantina, lalu jalankan penarik lagi untuk mengambil salinan dengan nama asli.
+
+Gunakan [peringatan cadangan](#peringatan-email-untuk-pengelola) agar pengelola tahu bila salinan terakhir melewati 26 jam. Saat server klinik mati, gunakan direktori di **server pemulihan** sebagai `archive_dir` pada [prosedur pemulihan ke volume baru](#restore-into-a-fresh-volume).
+
 ## Pantau usia salinan di host pemulihan
 
 Jalankan pemeriksaan ini dari Linux atau WSL pada host yang menyimpan salinan cadangan. Berikan direktori induk untuk satu klinik dan pertahankan nama direktori buatan `backup.sh` saat menyalin. Selama transfer, gunakan nama sementara berawalan `.partial-` lalu ganti ke nama asli ketika salinan selesai.
