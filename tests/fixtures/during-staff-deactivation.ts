@@ -1,9 +1,14 @@
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 
 /** Commit deactivation only once the concurrent action is waiting for this transaction. */
 export async function duringStaffDeactivation<T>(db: PrismaClient, staffId: string, action: () => Promise<T>) {
+  return duringLockedChange(db, tx => tx.user.update({ where: { id: staffId }, data: { deactivatedAt: new Date() } }), action);
+}
+
+/** Start the staff action before the change commits, and wait until its query reaches the locked row. */
+export async function duringLockedChange<T>(db: PrismaClient, change: (tx: Prisma.TransactionClient) => Promise<unknown>, action: () => Promise<T>) {
   const { inFlight } = await db.$transaction(async tx => {
-    await tx.user.update({ where: { id: staffId }, data: { deactivatedAt: new Date() } });
+    await change(tx);
     const inFlight = Promise.allSettled([action()]);
     for (let attempt = 0; attempt < 100; attempt++) {
       const [{ waiting }] = await tx.$queryRaw<{ waiting: boolean }[]>`
@@ -12,7 +17,7 @@ export async function duringStaffDeactivation<T>(db: PrismaClient, staffId: stri
       if (waiting) return { inFlight };
       await new Promise(resolve => setTimeout(resolve, 15));
     }
-    throw new Error("The staff action did not wait for the deactivation row lock");
+    throw new Error("The staff action did not wait for the row lock");
   });
   const [result] = await inFlight;
   if (result.status === "rejected") throw result.reason;

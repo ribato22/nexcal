@@ -169,7 +169,7 @@ Patients get a unique management link (`/booking/manage/[token]`) to:
 - 📊 **Analytics Dashboard** — Revenue, trends, top services, staff performance
 - 📋 **Booking Management** — Filter, search, manage with payment status badges
 - **Reminder follow-up** — In **Reservasi**, select **Hari ini dan besok** and **Pengingat perlu diperiksa** to find failed WhatsApp reminders. Check the MultiWA history when delivery is uncertain. [Reminder guide](docs/reminder-pilot.md)
-- ✅ **Status Actions** — Confirm (with payment guard), Complete, Cancel, No-Show
+- ✅ **Status Actions** — Confirm (with payment guard), Complete, Cancel, No-Show. If reception moves the visit while the menu is open, the owner or practitioner must review the updated appointment and choose the action again. This also applies if reception moves the visit back to its original time.
 - 💰 **Mark as Paid** — Manual payment confirmation for cash/transfer payments
 - 🗓️ **Schedule Editor** — Operating hours with multiple sessions per day
 - 📅 **Date Overrides** — Block holidays, vacations, special dates

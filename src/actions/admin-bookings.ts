@@ -41,6 +41,7 @@ export interface BookingWithService {
   canTransferAtDesk: boolean;
   returnVisitServiceId: string | null;
   id: string;
+  scheduleRevision: number;
   status: string;
   confirmationRequested: boolean;
   whatsappReminderOptIn: boolean;
@@ -140,6 +141,7 @@ async function findBookingRows(
     ...pagination,
     select: {
       id: true,
+      rescheduleCount: true,
       status: true,
       confirmationRequested: true,
       whatsappReminderOptIn: true,
@@ -176,13 +178,13 @@ async function findBookingRows(
   });
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
-  return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentRefId, ...booking }) => {
+  return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentRefId, rescheduleCount, ...booking }) => {
     const upcoming = ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now();
     const { id: serviceId, userId: serviceProviderId, ...serviceType } = booking.serviceType;
     const canBookReturn = serviceType.isActive && serviceProviderId === booking.user.id
       && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
     return { ...booking, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
-      returnVisitServiceId: canBookReturn ? serviceId : null,
+      scheduleRevision: rescheduleCount, returnVisitServiceId: canBookReturn ? serviceId : null,
       canRescheduleAtDesk: upcoming && !booking.user.deactivatedAt,
       canTransferAtDesk: upcoming && Boolean(booking.user.deactivatedAt),
       date: toDatabaseDate(booking.startTime), amountReceived: totalReceived(receipts) };
@@ -285,6 +287,7 @@ export async function checkMidtransStatusAction(bookingId: string, danaTransacti
 
 const updateStatusSchema = z.object({
   bookingId: z.string().min(1, "Booking ID wajib diisi."),
+  scheduleRevision: z.string().regex(/^(0|[1-9]\d*)$/).transform(Number).pipe(z.int32().nonnegative()),
   status: z.enum(["CONFIRMED", "CANCELLED", "COMPLETED", "NO_SHOW"]),
   cancelReason: z.string().max(500).optional(),
 });
@@ -294,9 +297,11 @@ export interface UpdateStatusResult {
   error: string | null;
 }
 
+const scheduleChanged = { success: false, scheduleChanged: true, error: "Jadwal reservasi berubah. Periksa jadwal terbaru sebelum memilih tindakan lagi." } as const;
+
 export async function updateBookingStatus(
   formData: FormData
-): Promise<UpdateStatusResult> {
+): Promise<UpdateStatusResult & { scheduleChanged?: true }> {
   try {
     const scope = await getDataScope();
     if (!scope) {
@@ -305,60 +310,55 @@ export async function updateBookingStatus(
 
     const raw = {
       bookingId: formData.get("bookingId") as string,
+      scheduleRevision: formData.get("scheduleRevision"),
       status: formData.get("status") as string,
       cancelReason: (formData.get("cancelReason") as string) || undefined,
     };
 
     const parsed = updateStatusSchema.safeParse(raw);
     if (!parsed.success) {
+      if (parsed.error.issues.some(issue => issue.path[0] === "scheduleRevision")) return scheduleChanged;
       return {
         success: false,
         error: parsed.error.issues[0]?.message || "Data tidak valid.",
       };
     }
 
-    const { bookingId, status, cancelReason } = parsed.data;
+    const { bookingId, status, cancelReason, scheduleRevision } = parsed.data;
+    const result = await prisma.$transaction(async tx => {
+      if (!(await lockBookingForStaff(tx, bookingId, scope.currentUserId))) {
+        return { success: false, error: "Reservasi tidak ditemukan atau akses telah berubah." };
+      }
+      // The receptionist may have moved the visit away and back to the original time.
+      const booking = await tx.booking.findUniqueOrThrow({
+        where: { id: bookingId },
+        select: {
+          status: true, rescheduleCount: true,
+          dpAmount: true, totalPrice: true, paymentStatus: true,
+          receipts: { select: { amount: true } },
+          serviceType: { select: { isVirtual: true } },
+        },
+      });
+      if (booking.rescheduleCount !== scheduleRevision) return scheduleChanged;
+      if (booking.status === status) return { success: true, error: null };
+      if (status === "CONFIRMED" && booking.status !== "PENDING") {
+        return { success: false, error: "Hanya reservasi yang menunggu dapat dikonfirmasi." };
+      }
+      if ((status === "CANCELLED" && booking.status !== "PENDING" && booking.status !== "CONFIRMED") ||
+          ((status === "COMPLETED" || status === "NO_SHOW") && booking.status !== "CONFIRMED")) {
+        return { success: false, error: "Status reservasi telah berubah. Muat ulang daftar reservasi." };
+      }
 
-    // Ambil booking — RBAC: OWNER bisa akses semua booking org, STAFF hanya miliknya
-    const booking = await prisma.booking.findFirst({
-      where: { id: bookingId, ...scope.userFilter },
-      select: {
-        status: true,
-        dpAmount: true, totalPrice: true, paymentStatus: true,
-        receipts: { select: { amount: true } },
-        serviceType: { select: { isVirtual: true } },
-      },
-    });
+      const depositReceived = booking.paymentStatus === "PARTIAL" && booking.dpAmount > 0 &&
+        totalReceived(booking.receipts) >= booking.dpAmount;
+      if (status === "CONFIRMED" && booking.totalPrice > 0 && booking.paymentStatus !== "PAID" && !depositReceived) {
+        return { success: false, error: "Catat pembayaran atau verifikasi DP sebelum mengonfirmasi reservasi." };
+      }
 
-    if (!booking) {
-      return { success: false, error: "Reservasi tidak ditemukan." };
-    }
-
-    if (booking.status === status) return { success: true, error: null };
-    if (status === "CONFIRMED" && booking.status !== "PENDING") {
-      return { success: false, error: "Hanya reservasi yang menunggu dapat dikonfirmasi." };
-    }
-    if ((status === "CANCELLED" && booking.status !== "PENDING" && booking.status !== "CONFIRMED") ||
-        ((status === "COMPLETED" || status === "NO_SHOW") && booking.status !== "CONFIRMED")) {
-      return { success: false, error: "Status reservasi telah berubah. Muat ulang daftar reservasi." };
-    }
-
-    // Payment guard: prevent confirming unpaid bookings
-    const depositReceived = booking.paymentStatus === "PARTIAL" && booking.dpAmount > 0 &&
-      totalReceived(booking.receipts) >= booking.dpAmount;
-    if (status === "CONFIRMED" && booking.totalPrice > 0 && booking.paymentStatus !== "PAID" && !depositReceived) {
-      return {
-        success: false,
-        error: "Catat pembayaran atau verifikasi DP sebelum mengonfirmasi reservasi.",
-      };
-    }
-
-    const requiresMeet = status === "CONFIRMED" && booking.serviceType.isVirtual;
-    const changed = await prisma.$transaction(async tx => {
-      if (!(await lockBookingForStaff(tx, bookingId, scope.currentUserId))) return false;
+      const requiresMeet = status === "CONFIRMED" && booking.serviceType.isVirtual;
       const updated = await tx.booking.updateMany({
         where: {
-          id: bookingId, status: booking.status,
+          id: bookingId, status: booking.status, rescheduleCount: scheduleRevision,
           ...(status === "CONFIRMED" && { paymentStatus: booking.paymentStatus, serviceType: { isVirtual: booking.serviceType.isVirtual } }),
         },
         data: {
@@ -368,9 +368,10 @@ export async function updateBookingStatus(
           cancelReason: status === "CANCELLED" ? (cancelReason || null) : null,
         },
       });
-      return updated.count === 1;
+      return updated.count === 1 ? { success: true, error: null }
+        : { success: false, error: "Status reservasi atau akses telah berubah. Muat ulang daftar reservasi." };
     });
-    if (!changed) return { success: false, error: "Status reservasi atau akses telah berubah. Muat ulang daftar reservasi." };
+    if (!result.success) return result;
 
     revalidatePath("/admin/bookings");
     revalidatePath("/admin/dashboard");
