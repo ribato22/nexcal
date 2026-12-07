@@ -2,10 +2,12 @@
 
 import asyncio
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
@@ -49,7 +51,7 @@ async def check_healthy(command):
 
 def publish(root, hours_ago, dump, corrupt=False):
     stamp = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
-    name = f"nexcal-{stamp:%Y%m%dT%H%M%SZ}-fixture"
+    name = f"nexcal-{stamp:%Y%m%dT%H%M%SZ}-fixture0"
     partial = root / (".partial-" + name)
     partial.mkdir()
     timestamp = f"{stamp:%Y-%m-%dT%H:%M:%SZ}\n".encode()
@@ -63,19 +65,11 @@ def publish(root, hours_ago, dump, corrupt=False):
         with (partial / "clinic.dump").open("ab") as archive:
             archive.write(b"altered in transit")
     partial.rename(root / name)
+    return root / name
 
 
-async def exercise(work, dump):
-    backups = work / "backups"
-    backups.mkdir()
-    publish(backups, 27, dump)
-    (backups / ".partial-nexcal-ongoing").mkdir()
-    checker = work / "check-backup.sh"
-    shutil.copyfile(REPO / "scripts/check-backup.sh", checker)
-    rule = (REPO / "deploy/monit/nexcal-backup").read_text()
-    rule = rule.replace("/usr/local/lib/nexcal/check-backup.sh", str(checker))
-    rule = rule.replace("/srv/cadangan/klinik", str(backups))
-
+@asynccontextmanager
+async def monitor(work, rule):
     inbox = Inbox()
     smtp = await asyncio.get_running_loop().create_server(lambda: SMTP(inbox), "127.0.0.1", 0)
     async with smtp:
@@ -91,17 +85,7 @@ async def exercise(work, dump):
         with (work / "log").open("w+") as log:
             daemon = subprocess.Popen([*command, "-I"], stdout=log, stderr=subprocess.STDOUT)
             try:
-                await inbox.expect("Status failed", "melebihi 26 jam")
-                await inbox.expect_no_repeat()
-                publish(backups, 3, dump)
-                await inbox.expect("Status succeeded", "Cadangan terverifikasi")
-                await check_healthy(command)
-                publish(backups, 2, dump, corrupt=True)
-                await inbox.expect("Status failed", "Checksum")
-                await inbox.expect_no_repeat()
-                publish(backups, 1, dump)
-                await inbox.expect("Status succeeded", "Cadangan terverifikasi")
-                await check_healthy(command)
+                yield inbox, command
             except Exception:
                 log.seek(0)
                 print(log.read(), file=sys.stderr)
@@ -116,8 +100,66 @@ async def exercise(work, dump):
                     raise
 
 
+async def exercise(work, dump):
+    backups = work / "backups"
+    backups.mkdir()
+    publish(backups, 27, dump)
+    (backups / ".partial-nexcal-ongoing").mkdir()
+    checker = work / "check-backup.sh"
+    shutil.copyfile(REPO / "scripts/check-backup.sh", checker)
+    rule = (REPO / "deploy/monit/nexcal-backup").read_text()
+    rule = rule.replace("/usr/local/lib/nexcal/check-backup.sh", str(checker))
+    rule = rule.replace("/srv/cadangan/klinik", str(backups))
+    async with monitor(work, rule) as (inbox, command):
+        await inbox.expect("Status failed", "melebihi 26 jam")
+        await inbox.expect_no_repeat()
+        publish(backups, 3, dump)
+        await inbox.expect("Status succeeded", "Cadangan terverifikasi")
+        await check_healthy(command)
+        publish(backups, 2, dump, corrupt=True)
+        await inbox.expect("Status failed", "Checksum")
+        await inbox.expect_no_repeat()
+        publish(backups, 1, dump)
+        await inbox.expect("Status succeeded", "Cadangan terverifikasi")
+        await check_healthy(command)
+
+
+async def weekly(work):
+    # This fixture controls the drill's exit status; the PostgreSQL integration test
+    # exercises the same weekly entry point with a real archive.
+    runner = work / "weekly-restore.py"
+    shutil.copyfile(REPO / "scripts/weekly-restore.py", runner)
+    (work / "restore-drill.sh").write_text('test -f "$1/restore-succeeds"\n')
+    backups = work / "backups"
+    backups.mkdir()
+    archive = publish(backups, 1, b"weekly monitoring fixture")
+    state = work / "weekly-state"
+    run = [sys.executable, str(runner), "run", str(backups), str(state)]
+    rule = (REPO / "deploy/monit/nexcal-weekly-restore").read_text()
+    rule = rule.replace("/usr/local/lib/nexcal/weekly-restore.py", str(runner))
+    rule = rule.replace("/var/lib/nexcal/weekly-restore", str(state))
+    assert subprocess.run(run).returncode != 0
+    async with monitor(work, rule) as (inbox, _):
+        await inbox.expect("Status failed", "Uji pulih gagal")
+        await inbox.expect_no_repeat()
+        (archive / "restore-succeeds").touch()
+        subprocess.run(run, check=True)
+        await inbox.expect("Status succeeded", "Uji pulih berhasil")
+        status_file = state / "status.json"
+        data = json.loads(status_file.read_text())
+        old = (datetime.now(timezone.utc) - timedelta(days=9)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data["last_success_at"] = data["last"]["started_at"] = data["last"]["finished_at"] = old
+        status_file.write_text(json.dumps(data))
+        await inbox.expect("Status failed", "lebih dari 8 hari")
+        subprocess.run(run, check=True)
+        await inbox.expect("Status succeeded", "Uji pulih berhasil")
+
+
 if __name__ == "__main__":
     dump = Path(sys.argv[1]).read_bytes() if len(sys.argv) == 2 else b"synthetic backup"
     with tempfile.TemporaryDirectory(prefix="nexcal-alerts-", dir="/tmp") as directory:
         asyncio.run(exercise(Path(directory), dump))
     print("Stale and corrupt archives each alerted once and recovered with the next valid backup.")
+    with tempfile.TemporaryDirectory(prefix="nexcal-weekly-alerts-", dir="/tmp") as directory:
+        asyncio.run(weekly(Path(directory)))
+    print("Failed and overdue restore drills alerted and recovered via the weekly Monit rule.")

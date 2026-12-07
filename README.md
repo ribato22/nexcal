@@ -467,6 +467,8 @@ Agree who maintains HTTPS, installs updates, monitors backups and performs a rec
 
 The recovery host can pull completed backups over SSH on a schedule. Operators can receive an email if its latest backup is over 26 hours old or fails its checksum, and another when a valid copy arrives. [Schedule backup transfers](docs/backup-and-restore.md#ambil-cadangan-otomatis-lewat-ssh) · [Set up backup alerts](docs/backup-and-restore.md#peringatan-email-untuk-pengelola)
 
+Operators can also schedule a weekly PostgreSQL restore of the latest local copy and receive an email if the drill fails or becomes overdue. [Schedule and monitor a weekly restore](docs/backup-and-restore.md#jadwalkan-uji-pulih-mingguan)
+
 ---
 
 ## 📄 License
