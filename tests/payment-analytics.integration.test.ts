@@ -416,7 +416,7 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     const future = await getBookings({ inactiveUpcoming: true });
     assert.deepEqual(future.rows.map(row => row.id), [deposit.id]);
     assert.equal(future.rows[0].canRescheduleAtDesk, false);
-    assert.match((await getRescheduleTimes(deposit.managementToken, "2026-02-04")).error ?? "", /nonaktif/i);
+    assert.match((await getRescheduleTimes(deposit.managementToken, "2026-02-04", deposit.rescheduleCount)).error ?? "", /nonaktif/i);
     assert.ok((await getBookings({ reviewOnly: true })).rows.some(row => row.id === cancelled.id));
     await assert.rejects(prisma.booking.delete({ where: { id: deposit.id } }), { code: "P2003" });
   });

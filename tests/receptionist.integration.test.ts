@@ -39,7 +39,8 @@ test("a clinic receptionist searches and moves visits across practitioners with 
 
   const { createStaffAction, getStaffMembers, updateStaffAction } = await import("../src/actions/staff");
   const { getBookings, markAsPaidAction } = await import("../src/actions/admin-bookings");
-  const { getReceptionTimes, rescheduleBookingAtDesk, getBookingByToken, rescheduleBookingByPatient } = await import("../src/actions/booking-manage");
+  const { getReceptionTimes, rescheduleBookingAtDesk, getBookingByToken, getRescheduleTimes, rescheduleBookingByPatient, cancelBookingByPatient } =
+    await import("../src/actions/booking-manage");
   const { getOrgSettings, saveMultiwaSettings } = await import("../src/actions/settings");
   const { getReceiptReport } = await import("../src/actions/analytics");
   const { GET: exportReport } = await import("../src/app/api/reports/receipts/route");
@@ -179,9 +180,20 @@ test("a clinic receptionist searches and moves visits across practitioners with 
         [visit.userId, visit.serviceTypeId, "11:00", 1, 1]);
     }
     assert.equal((await rescheduleBookingAtDesk(a.id, initialStart, day, "11:30")).success, false);
-    assert.equal((await getBookingByToken(a.managementToken))?.rescheduleCount, 0);
-    assert.ok((await rescheduleBookingByPatient(a.managementToken, day, "11:30")).success);
-    assert.equal((await rescheduleBookingByPatient(a.managementToken, day, "09:30")).success, false);
+    // Even if the desk puts the appointment back at the original hour, the old patient tab is stale.
+    const afterFirstMove = await getBookingByToken(a.managementToken);
+    assert.ok(afterFirstMove);
+    assert.ok((await rescheduleBookingAtDesk(a.id, afterFirstMove.startTime.toISOString(), day, "09:00")).success);
+    const current = await getBookingByToken(a.managementToken);
+    assert.ok(current);
+    assert.equal(current.startTime.toISOString(), initialStart);
+    assert.equal(current.rescheduleCount, 0);
+    assert.equal(current.scheduleRevision, 2);
+    assert.equal((await getRescheduleTimes(a.managementToken, day, a.rescheduleCount)).scheduleChanged, true);
+    assert.equal((await rescheduleBookingByPatient(a.managementToken, day, "11:30", a.rescheduleCount)).scheduleChanged, true);
+    assert.equal((await cancelBookingByPatient(a.managementToken, a.rescheduleCount)).scheduleChanged, true);
+    assert.ok((await rescheduleBookingByPatient(a.managementToken, day, "11:30", current.scheduleRevision)).success);
+    assert.equal((await rescheduleBookingByPatient(a.managementToken, day, "09:30", current.scheduleRevision + 1)).success, false);
   });
 
   await t.test("the desk cannot edit team, configure integrations, collect payments or export finance", async () => {
