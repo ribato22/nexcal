@@ -135,8 +135,8 @@ jobs:
           node-version: '22'
       - name: Upgrade a clinic from the verified previous release
         env:
-          PREVIOUS_VERSION: '2.17.0'
-          PREVIOUS_ARCHIVE_SHA256: 2d880609f4618af8992291cfb29820e5cdc7150a81d5c7166da7563e7020ebe8
+          PREVIOUS_VERSION: '2.18.0'
+          PREVIOUS_ARCHIVE_SHA256: f0ebe823e9a4c03c8293f3f1af0b8231a8ad1a1d95bf7234ae51cc2b61fab131
         run: |
           npm ci --ignore-scripts
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"

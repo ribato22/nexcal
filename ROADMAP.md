@@ -1,17 +1,18 @@
 # NexCal roadmap
 
-## 2.18.0 — self-hosted clinics
+## 2.19.0 — self-hosted clinics
 
 One installation serves one independent practice. The patient chooses a practitioner and time. Staff follow the appointment and collect its balance. The owner reviews individual receipts and gross receipts for the practice.
 
-| Available in the 2.18 release line | What a clinic can do |
+| Available in the 2.19 release line | What a clinic can do |
 |---|---|
 | Scheduling and Buku Janji | Owners and receptionists can reschedule an upcoming visit with an active practitioner, or transfer one from a deactivated practitioner after the patient agrees. The visit keeps its booking ID and payment history. Set practitioner hours and service buffer times, import blocked times from an ICS calendar, and test the first available appointment from the dashboard. |
 | Payments | Collect a Midtrans deposit, settle the balance at the cashier, and review the two receipts on one booking. Owners can find upcoming visits with missing checkout links from their dashboard, recover a link on the original booking, and check a payment with Midtrans when a receipt is missing. |
 | Cash closing | Record how refunds were paid, save the daily drawer count and reopen it from monthly history. Owners can inspect later transactions and their cash impact, then record a dated review note. Another transaction flags the day for a fresh review. |
 | Integrations | Link a practitioner's Google Calendar, generate Google Meet for virtual services, offer opt-in WhatsApp reminders through MultiWA and send signed booking webhooks. Staff can find reminders that need attention for today's and tomorrow's visits. |
 | Operations | Install the tagged container or build from source, create the first owner and recover an existing owner's access from the host. Verify the clinic's HTTPS address and callback URLs, check database readiness, and run the backup, freshness check and restore-drill commands. |
-| Recovery and training | Compare receipt counts, refunds and closing records during a restore drill. Prepare an isolated clinic in one command for each participant in the receptionist return-visit study. |
+| Recovery and training | Schedule SSH copies and weekly PostgreSQL restore drills on a recovery host. Receive alerts when a copy or drill fails or becomes overdue. Compare receipt counts, refunds and closing records during a restore drill. |
+| Return visits | Receptionists can open the calendar for the same practitioner and service from an earlier visit. The practice clinic lets staff rehearse choosing an alternative time when the requested slot is full. |
 
 See the [changelog](CHANGELOG.md) for the release history and the [installation guide](README.md#self-hosting-guide) for supported deployment paths.
 
@@ -22,7 +23,7 @@ See the [changelog](CHANGELOG.md) for the release history and the [installation 
 
 ## Candidates for a future release
 
-The receptionist shortcut on `main` opens the previous visit's practitioner and service at the calendar. The [return-visit study](docs/return-visit-study.md) compares the shortcut with manual selection when the preferred time is full.
+The [return-visit study](docs/return-visit-study.md) compares the shortcut in v2.19.0 with manual selection when the preferred time is full.
 
 | Candidate | Question to validate with clinics |
 |---|---|

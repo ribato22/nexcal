@@ -44,6 +44,7 @@ const password = randomUUID();
 const bookingId = "upgrade-booking";
 const login = "owner@example.invalid";
 const practitionerLogin = "practitioner@example.invalid";
+const receptionistLogin = "receptionist@example.invalid";
 const practitionerName = "Dr. Simulasi Upgrade";
 const patient = "Pasien Simulasi Upgrade";
 let browser;
@@ -224,6 +225,73 @@ async function openAccount(context, email, secret = password) {
   await page.getByRole("button", { name: "Masuk", exact: true }).click();
   await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
   return page;
+}
+
+function prepareReturnVisit() {
+  appNode(`
+    const { PrismaClient } = require("@prisma/client");
+    const { PrismaPg } = require("@prisma/adapter-pg");
+    const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
+    (async () => {
+      const original = await db.booking.findUniqueOrThrow({ where: { id: ${JSON.stringify(bookingId)} }, include: { user: true } });
+      await db.user.create({ data: { name: "Resepsionis Simulasi", email: ${JSON.stringify(receptionistLogin)},
+        role: "RECEPTIONIST", organizationId: original.user.organizationId, hashedPassword: original.user.hashedPassword } });
+      const startTime = new Date(original.startTime);
+      startTime.setHours(10, 30, 0, 0);
+      await db.booking.create({ data: { id: "occupied-return-slot", userId: original.userId, serviceTypeId: original.serviceTypeId,
+        patientName: "Pasien slot penuh", patientPhone: "0000000001", date: original.date, startTime,
+        endTime: new Date(+startTime + 30 * 60_000), status: "CONFIRMED", totalPrice: 350000 } });
+    })().finally(() => db.$disconnect());
+  `);
+  return occupiedReturnSlot();
+}
+
+function occupiedReturnSlot() {
+  return sql("SELECT to_jsonb(b) FROM bookings b WHERE id = 'occupied-return-slot'");
+}
+
+async function checkReceptionistReturnVisit(baseline, occupiedBefore) {
+  const context = await browser.newContext({ timezoneId: "Asia/Jakarta", locale: "id-ID" });
+  try {
+    const page = await context.newPage();
+    await page.goto(origin + "/admin/bookings");
+    await page.getByLabel("Email", { exact: true }).fill(receptionistLogin);
+    await page.getByLabel("Kata sandi", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Masuk", exact: true }).click();
+    await page.getByRole("button", { name: "Detail reservasi " + patient, exact: true }).click();
+    const link = page.getByRole("link", { name: "Pesan kunjungan berikutnya", exact: true });
+    const url = new URL(await link.getAttribute("href"), origin);
+    assert.deepEqual([...url.searchParams].sort(), [["practitioner", baseline.booking.user_id], ["service", baseline.booking.service_type_id]]);
+    await link.click();
+    const calendar = page.getByRole("region", { name: "Tanggal reservasi" });
+    await calendar.waitFor();
+    const date = new Date(baseline.booking.date + "T12:00:00Z");
+    const day = calendar.getByRole("button", { name: new Intl.DateTimeFormat("id-ID", { dateStyle: "full", timeZone: "Asia/Jakarta" }).format(date), exact: true });
+    if (!await day.count()) await calendar.getByRole("button", { name: "Bulan berikutnya" }).click();
+    await day.click();
+    const slots = page.getByRole("region", { name: "Pilih waktu" });
+    const occupied = slots.getByRole("button", { name: "10:30 Tidak tersedia", exact: true });
+    await occupied.waitFor();
+    assert.ok(await occupied.isDisabled());
+    await slots.getByRole("button", { name: "11:00", exact: true }).click();
+    await page.getByRole("button", { name: "Lanjut isi data diri" }).click();
+    await page.getByLabel("Nama lengkap").fill(patient);
+    await page.getByLabel("Nomor WhatsApp").fill("080000000000");
+    await page.getByRole("button", { name: "Konfirmasi reservasi" }).click();
+    await page.getByRole("heading", { name: "Reservasi tercatat.", exact: true }).waitFor();
+    assert.deepEqual(snapshot(3), baseline);
+    assert.equal(occupiedReturnSlot(), occupiedBefore);
+    const created = JSON.parse(sql(`SELECT to_jsonb(r) FROM (SELECT id, user_id, service_type_id, patient_name, date, start_time,
+      total_price, dp_amount, payment_status, management_token, payment_url FROM bookings WHERE id NOT IN ('upgrade-booking', 'occupied-return-slot')) r`));
+    assert.deepEqual([created.user_id, created.service_type_id, created.patient_name, created.date, created.start_time, created.total_price, created.payment_status],
+      [baseline.booking.user_id, baseline.booking.service_type_id, patient, baseline.booking.date, JSON.parse(occupiedBefore).end_time, 350000, "UNPAID"]);
+    assert.equal(sql("SELECT count(*) FROM payment_receipts"), "2");
+    assert.equal(created.dp_amount, 175000);
+    assert.equal(created.payment_url, "https://app.sandbox.midtrans.com/snap/v4/redirection/upgrade-checkout-" + created.id);
+    await checkCheckoutRedirect(page, page.getByRole("link", { name: /Bayar DP/ }), created);
+    console.log(JSON.stringify({ phase: "receptionist-return-visit", original: bookingId, newBooking: created.id, occupied: "10:30", booked: "11:00",
+      originalReceipts: baseline.receipts.length, originalGross: baseline.gross, newReceipts: 0 }));
+  } finally { await context.close(); }
 }
 
 async function account(context) {
@@ -528,6 +596,7 @@ try {
     "2.15.0": { next: "2.16.0", migrations: ["20261204100000_daily_cash_closings"] },
     "2.16.0": { next: "2.17.0", migrations: ["20261204110000_cash_closing_reviews"] },
     "2.17.0": { next: "2.18.0", migrations: [] },
+    "2.18.0": { next: "2.19.0", migrations: [] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
@@ -541,8 +610,10 @@ try {
   const checkCashClosing = before.version === "2.15.0";
   const checkClosingReview = before.version === "2.16.0";
   const checkRestore = before.version === "2.17.0";
+  const checkReturnVisit = before.version === "2.18.0";
+  const simulateCheckout = checkCheckout || checkCheckoutRetry || checkReturnVisit;
   const needsCashRefund = checkCashClosing || checkClosingReview;
-  const usesCashFixture = needsCashRefund || checkRestore;
+  const usesCashFixture = needsCashRefund || checkRestore || checkReturnVisit;
   const existingAttribution = checkRecovery || checkFollowUp || checkCheckout || checkCheckoutRetry || checkRefundMethod || usesCashFixture;
   const supportsCashierMethod = checkDeactivation || existingAttribution;
   assert.equal(before.imageId, fromId);
@@ -559,7 +630,7 @@ try {
       await db.user.create({data:{name:"Kasir Simulasi",email:${JSON.stringify(login)},role:"OWNER",hashedPassword,organizationId:org.id}});
       const user = await db.user.create({data:{name:${JSON.stringify(practitionerName)},email:${JSON.stringify(practitionerLogin)},
         role:"STAFF",hashedPassword,organizationId:org.id}});
-      const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30,dpPercentage:${checkCheckout || checkCheckoutRetry ? 50 : 0}}});
+      const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30,dpPercentage:${simulateCheckout ? 50 : 0}}});
       const start = new Date(); start.setDate(start.getDate()+${checkFollowUp ? 1 : 3}); start.setHours(9,0,0,0);
       await db.schedule.create({data:{userId:user.id,dayOfWeek:start.getDay(),startTime:"09:00",endTime:"12:00"}});
       await db.booking.create({data:{id:${JSON.stringify(bookingId)},userId:user.id,serviceTypeId:svc.id,
@@ -622,9 +693,10 @@ try {
   console.log(JSON.stringify({ phase: "before", ...before, ...baseline, dashboard: dashboardBefore }));
   const recoveredDatabase = checkRestore ? restoreFixtureBackup(baseline) : null;
   const missingCheckout = checkCheckoutRetry ? await checkPublicCheckout(baseline, true) : null;
-  const bookingCount = missingCheckout ? 2 : 1;
+  const occupiedBefore = checkReturnVisit ? prepareReturnVisit() : null;
+  const bookingCount = missingCheckout || occupiedBefore ? 2 : 1;
   env.NEXCAL_IMAGE = toImage;
-  env.NEXCAL_TEST_MIDTRANS_CHECKOUT = checkCheckout || checkCheckoutRetry ? "1" : "0";
+  env.NEXCAL_TEST_MIDTRANS_CHECKOUT = simulateCheckout ? "1" : "0";
   env.NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT = missingCheckout?.id ?? "";
   boot();
   const after = deployment();
@@ -730,6 +802,7 @@ try {
   if (checkClosingReview) await reviewFixtureDay(reportPage, baseline, depositReceipt, savedClosing);
   if (checkRecovery) await checkOwnerOperations(context, practitionerContext, originalOwner, originalPractitioner, baseline, grossExport);
   if (checkFollowUp) await checkClinicFollowUp(reportPage, baseline, grossExport);
+  if (checkReturnVisit) await checkReceptionistReturnVisit(baseline, occupiedBefore);
   if (checkCheckout) await checkPublicCheckout(baseline);
   if (missingCheckout) await checkOwnerCheckoutRetry(reportPage, missingCheckout, baseline, checkCheckoutQueue);
   if (checkRefundMethod) {

@@ -1,10 +1,10 @@
 # Uji kunjungan ulang dengan resepsionis
 
-Tujuan sesi ini adalah mengetahui apakah resepsionis dapat menyiapkan kunjungan berikutnya untuk pasien, layanan, dan praktisi yang sama saat jam yang diminta sudah terisi. Di alur biasa peserta memilih praktisi dan layanan dari portal. Alur pintas membuka kalender dari **Pesan kunjungan berikutnya** di detail reservasi. Pada versi aplikasi yang memuat fitur ini, sesi `prototipe` menggunakan tombol aplikasi dan sesi `biasa` menyembunyikannya selama latihan. Pada image latihan v2.18.0, skrip studi masih menyediakan tombol prototipe. Kedua alur meminta peserta memilih jam, mengisi nama dan nomor uji, lalu memeriksa tagihan.
+Tujuan sesi ini adalah mengetahui apakah resepsionis dapat menyiapkan kunjungan berikutnya untuk pasien, layanan, dan praktisi yang sama saat jam yang diminta sudah terisi. Di alur biasa peserta memilih praktisi dan layanan dari portal. Alur pintas membuka kalender dari **Pesan kunjungan berikutnya** di detail reservasi. Pada v2.19.0, sesi `prototipe` menggunakan tombol aplikasi dan sesi `biasa` menyembunyikannya selama latihan. Pada image latihan v2.18.0, skrip studi masih menyediakan tombol prototipe. Kedua alur meminta peserta memilih jam, mengisi nama dan nomor uji, lalu memeriksa tagihan.
 
 ## Persiapan fasilitator
 
-Untuk komputer baru, ikuti [langkah instalasi dari folder kosong](../README.md#klinik-latihan-resepsionis) sampai `npm ci` selesai. Image rilis memakai Linux x86-64, sehingga komputer ARM memerlukan emulasi yang mendukung image tersebut. Dari direktori checkout v2.18.0 pada komputer fasilitator, jalankan perintah berikut untuk menyiapkan klinik satu peserta.
+Untuk komputer baru, ikuti [langkah instalasi dari folder kosong](../README.md#klinik-latihan-resepsionis) sampai `npm ci` selesai. Image rilis memakai Linux x86-64, sehingga komputer ARM memerlukan emulasi yang mendukung image tersebut. Dari direktori checkout v2.19.0 pada komputer fasilitator, jalankan perintah berikut untuk menyiapkan klinik satu peserta.
 
 ```sh
 node scripts/start-return-visit-clinic.mjs

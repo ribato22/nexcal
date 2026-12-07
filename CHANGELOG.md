@@ -1,5 +1,12 @@
 # NexCal changelog
 
+## 2.19.0
+
+- Resepsionis dapat memilih **Pesan kunjungan berikutnya** dari detail reservasi lama. Kalender membuka praktisi dan layanan yang sama dengan jadwal dan tarif terkini. Jam yang sudah terisi ditandai **Tidak tersedia**. Resepsionis mengisi kembali identitas pasien saat menyiapkan reservasi baru.
+- Server pemulihan dapat mengambil cadangan lewat SSH sesuai jadwal. Jika transfer terputus, salinan lengkap sebelumnya tetap tersedia. Percobaan ulang memeriksa checksum sebelum menerbitkan salinan baru. [Panduan penyalinan SSH](https://github.com/ribato22/nexcal/blob/v2.19.0/docs/backup-and-restore.md#ambil-cadangan-otomatis-lewat-ssh)
+- Pengelola dapat memasang peringatan untuk salinan yang rusak atau berusia lebih dari 26 jam, serta menjadwalkan uji pulih mingguan ke PostgreSQL sementara. Monit dapat mengirim email saat uji gagal, terlewat, lalu kembali berhasil. [Panduan uji pulih mingguan](https://github.com/ribato22/nexcal/blob/v2.19.0/docs/backup-and-restore.md#jadwalkan-uji-pulih-mingguan)
+- v2.19.0 memakai skema basis data v2.18.0. Klinik dapat memakai volume PostgreSQL yang sama dan memeriksa kembali booking beserta kuitansinya setelah upgrade. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.19.0/docs/upgrades.md)
+
 ## 2.18.0
 
 - Fasilitator dapat menyiapkan klinik latihan dengan `node scripts/start-return-visit-clinic.mjs` dari checkout rilis. Setiap resepsionis mendapat akun, jadwal dan basis data sendiri untuk mencoba kunjungan ulang Ayu dengan Dr. Intan. [Panduan latihan](https://github.com/ribato22/nexcal/blob/v2.18.0/docs/return-visit-study.md)

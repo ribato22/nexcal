@@ -2,4 +2,4 @@
 services:
   app:
     build: !reset null
-    image: ${NEXCAL_IMAGE:-ghcr.io/ribato22/nexcal:2.18.0}
+    image: ${NEXCAL_IMAGE:-ghcr.io/ribato22/nexcal:2.19.0}
