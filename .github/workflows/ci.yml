@@ -101,7 +101,8 @@ jobs:
           sudo /usr/bin/python3 tests/backup-ssh-pull.py
       - id: quick_start
         run: sh tests/docker-smoke.sh
-      - name: Use the tested Compose image for the receptionist study
+      - name: Tag the tested Compose image for browser tests
+        id: versioned_image
         env:
           POSTGRES_PASSWORD: ci-config-only
           AUTH_SECRET: ci-config-only
@@ -109,11 +110,16 @@ jobs:
         run: |
           image=$(docker compose -f docker-compose.prod.yml -f docker-compose.image.yml config --format json | jq -er '.services.app.image')
           docker tag "$BUILT_IMAGE" "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts
       - run: node --test tests/return-visit-clinic.docker.test.mjs
+      - name: Book the first appointment over HTTPS and reopen its private link after restart
+        env:
+          NEXCAL_SMOKE_IMAGE: ${{ steps.versioned_image.outputs.image }}
+        run: node --test tests/https-first-booking.docker.test.mjs
 
   publish:
     name: Publish release image
@@ -144,16 +150,18 @@ jobs:
             --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}" .
       - name: Exercise the tagged image with Compose
         run: sh tests/docker-smoke.sh
-      - name: Set up Node for the upgrade rehearsal
+      - name: Set up Node for the release rehearsals
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Verify the patient's HTTPS journey on the tagged image
+        run: node --test tests/https-first-booking.docker.test.mjs
       - name: Upgrade a clinic from the verified previous release
         env:
           PREVIOUS_VERSION: '2.18.0'
           PREVIOUS_ARCHIVE_SHA256: f0ebe823e9a4c03c8293f3f1af0b8231a8ad1a1d95bf7234ae51cc2b61fab131
         run: |
-          npm ci --ignore-scripts
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"
           mkdir -p "$previous"
           (
