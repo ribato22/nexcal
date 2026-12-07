@@ -66,3 +66,15 @@ docker compose -f docker-compose.prod.yml -f docker-compose.image.yml exec app \
 ```
 
 HTTP 503 dari readiness berarti aplikasi belum bisa membaca PostgreSQL. HTML atau pengalihan ke halaman login pada rute pemeriksaan biasanya menunjukkan upstream atau aturan akses proxy perlu diperiksa. Jika pemeriksaan hanya gagal dari jaringan luar, tinjau DNS, firewall, dan sertifikat publik.
+
+## Uji reservasi pada image Docker
+
+Sebelum menerbitkan image, CI memasang klinik kosong, menambahkan layanan gratis dan jam praktik, lalu membuat satu reservasi lewat HTTPS. Tes membuka tautan dari halaman konfirmasi di browser tanpa sesi login, memulai ulang aplikasi, lalu membuka lagi tautan yang sama. Layanan, praktisi, tanggal dan jam harus cocok, dan hanya satu reservasi boleh tercatat.
+
+Untuk mengulang uji di komputer dengan Docker Compose, Chrome, OpenSSL dan dependensi proyek (`npm ci --ignore-scripts`), siapkan image NexCal pilihan serta `postgres:16-alpine` di Docker lokal. Jalankan dari checkout yang memuat tes ini.
+
+```sh
+NEXCAL_SMOKE_IMAGE=ghcr.io/ribato22/nexcal:2.19.0 node --test tests/https-first-booking.docker.test.mjs
+```
+
+Tes memakai domain dan sertifikat sementara pada komputer penguji. Untuk memeriksa DNS dan sertifikat publik milik klinik, jalankan pemeriksa HTTPS dari jaringan luar seperti dijelaskan di atas.

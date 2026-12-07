@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { prepareLocalHttps } from "./fixtures/local-https.mjs";
 
 const run = promisify(execFile);
 const script = fileURLToPath(new URL("../scripts/check-public-https.mjs", import.meta.url));
@@ -15,19 +16,8 @@ const script = fileURLToPath(new URL("../scripts/check-public-https.mjs", import
 test("operator verifies the clinic's public HTTPS routes", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "nexcal-https-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const key = join(dir, "tls.key");
-  const cert = join(dir, "tls.crt");
   const host = "reservasi.example.test";
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-    "-subj", "/CN=" + host, "-addext", "subjectAltName=DNS:" + host, "-keyout", key, "-out", cert], { stdio: "ignore" });
-  // Only the isolated child resolves the fixture domain on loopback.
-  const lookup = join(dir, "fixture-dns.cjs");
-  await writeFile(lookup, `const dns = require("node:dns");
-    dns.lookup = (host, options, cb) => {
-      if (host !== "${host}") throw Error("Unexpected destination");
-      if (options.all) cb(null, [{ address: "127.0.0.1", family: 4 }]);
-      else cb(null, "127.0.0.1", 4);
-    };`);
+  const { key, cert, lookup } = await prepareLocalHttps(dir, host);
   let scenario = "ok";
   const seen = [];
   const server = createServer({ key: await readFile(key), cert: await readFile(cert) }, (req, res) => {
