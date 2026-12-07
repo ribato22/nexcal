@@ -111,6 +111,37 @@ Monit menjalankan pemeriksaan setiap lima siklus. Jika `set daemon 120`, pemerik
 
 Jika cadangan terlambat, periksa kapan pencadangan dan transfer terakhir selesai. Jika checksum gagal, kirim ulang salinan lengkap dari sumber tepercaya atau buat cadangan baru. Status sehat menunjukkan usia dan checksum salinan sudah sesuai. Gunakan uji pulih di bawah untuk memeriksa apakah PostgreSQL bisa memulihkan isinya.
 
+### Pantau ruang disk server pemulihan
+
+Pasang peringatan ini pada host Linux yang menerima salinan SSH. Gunakan Monit dan relay email yang disiapkan pada [langkah sebelumnya](#peringatan-email-untuk-pengelola). Dari checkout NexCal yang memuat aturan ini, tentukan disk tempat salinan disimpan. Jika host juga menjalankan latihan pemulihan, jalankan perintah Docker dengan akun dan konteks Docker lokal yang dipakai latihan.
+
+```sh
+findmnt -n -o MAJ:MIN,TARGET --target /srv/cadangan/klinik
+docker_root=$(docker info --format '{{.DockerRootDir}}')
+sudo findmnt -n -o MAJ:MIN,TARGET --target "$docker_root/volumes"
+```
+
+Lakukan pemeriksaan saat disk tujuan terpasang. Kolom `TARGET` menunjukkan titik kait yang harus ditulis pada `with path`, termasuk jika hasilnya `/`. Bandingkan nomor `MAJ:MIN` pada host yang sama. Jika nomornya sama, aktifkan **satu aturan** untuk disk bersama. Jika berbeda, aktifkan juga aturan kedua untuk disk volume Docker. Jika Docker berjalan di host lain, periksa titik kait dan pasang aturan kedua di host tersebut.
+
+1. Salin [aturan disk cadangan](../deploy/monit/nexcal-backup-disk) dan sesuaikan titik kait, alamat email, serta batas ruang bebas. Contoh memakai **15%**. Pilih batas yang memberi waktu untuk menambah kapasitas sebelum transfer berikutnya. Sisakan juga ruang untuk satu basis data hasil pemulihan jika memakai disk bersama.
+
+   ```sh
+   sudo install -m 0600 deploy/monit/nexcal-backup-disk /etc/monit/conf-available/nexcal-backup-disk
+   sudoedit /etc/monit/conf-available/nexcal-backup-disk
+   sudo ln -s /etc/monit/conf-available/nexcal-backup-disk /etc/monit/conf-enabled/nexcal-backup-disk
+   ```
+
+2. Untuk disk pemulihan terpisah, ulangi tiga perintah di atas dengan [`nexcal-restore-disk`](../deploy/monit/nexcal-restore-disk) menggantikan `nexcal-backup-disk`. Gunakan titik kait disk volume Docker dan sesuaikan batasnya dengan ukuran basis data setelah dipulihkan.
+
+3. Periksa konfigurasi, muat aturan, lalu lihat status setelah siklus pemeriksaan. Untuk disk pemulihan terpisah, periksa juga `sudo monit status nexcal-restore-disk`.
+
+   ```sh
+   sudo monit -t && sudo systemctl reload monit
+   sudo monit status nexcal-backup-disk
+   ```
+
+Monit memeriksa ruang bebas setiap lima siklus. Pengelola mendapat satu email saat ruang turun di bawah batas dan satu email pemulihan saat kembali mencapai batas. Jika titik kait yang dipantau hilang, Monit mengirim peringatan tersendiri. Saat ruang menipis, periksa pemakaian disk dan tambah kapasitas atau pindahkan salinan ke media yang sudah diverifikasi. Kedua aturan hanya membaca status disk.
+
 ## Uji pulih cadangan dengan satu perintah
 
 Dari checkout NexCal di Linux atau WSL, berikan direktori cadangan klinik kepada skrip berikut. Siapkan Docker dengan ruang kosong untuk arsip dan satu salinan basis data yang dipulihkan.

@@ -1,0 +1,7 @@
+# Pasang jika Docker menyimpan basis data latihan di filesystem terpisah dari salinan SSH.
+# Sesuaikan mount point, batas ruang bebas, dan alamat email pengelola.
+check filesystem nexcal-restore-disk with path "/var/lib/docker"
+    every 5 cycles
+    if space free < 15% then alert
+    if does not exist then alert
+    alert operator@example.invalid only on { resource, nonexist }

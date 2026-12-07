@@ -1,13 +1,15 @@
 """Exercise the shipped Monit rule with real checksums and loopback-only SMTP."""
 
+import argparse
 import asyncio
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
@@ -28,10 +30,12 @@ class Inbox:
         self.messages.put_nowait((envelope.rcpt_tos, message))
         return "250 OK"
 
-    async def expect(self, event, reason):
+    async def expect(self, event, reason, service=None):
         recipients, message = await asyncio.wait_for(self.messages.get(), timeout=30)
         assert recipients == ["operator@example.invalid"], recipients
         assert event in message["Subject"], message["Subject"]
+        if service:
+            assert service in message["Subject"], message["Subject"]
         body = message.get_content()
         assert reason in body, body
         print(f"{message['Subject']} ({reason})", flush=True)
@@ -155,8 +159,99 @@ async def weekly(work):
         await inbox.expect("Status succeeded", "Uji pulih berhasil")
 
 
+def small_tmpfs(path):
+    path = path.resolve(strict=True)
+    fs_type = subprocess.check_output(["stat", "-f", "-c", "%T", path], text=True).strip()
+    space = shutil.disk_usage(path)
+    if not path.is_mount() or fs_type != "tmpfs" or not 0 < space.total <= 16 * 1024**2:
+        raise ValueError(f"Use a dedicated tmpfs of at most 16 MiB for the disk pressure test: {path}")
+    return path
+
+
+@contextmanager
+def low_space(fixture):
+    # Allocate only on a verified small memory filesystem, outside any backup generation.
+    space = shutil.disk_usage(fixture)
+    assert space.free > space.total * 0.85
+    filler = fixture / "disk-test-allocation"
+    with filler.open("xb") as stream:
+        try:
+            os.posix_fallocate(stream.fileno(), 0, space.total * 9 // 10)
+            free = shutil.disk_usage(fixture).free
+            assert free < space.total * 0.15
+            print(f"{fixture}: {free} of {space.total} bytes free", flush=True)
+            yield
+        finally:
+            filler.unlink()
+    recovered = shutil.disk_usage(fixture).free
+    assert recovered > space.total * 0.85
+    print(f"{fixture}: recovered to {recovered} of {space.total} bytes free", flush=True)
+
+
+def archive_fingerprints(copies):
+    generations = {}
+    for archive in copies.iterdir():
+        files = {}
+        for path in archive.iterdir():
+            info = path.stat()
+            files[path.name] = (info.st_ino, info.st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest())
+        generations[archive.name] = files
+    return generations
+
+
+async def disk_alerts(copies_disk, restore_disk):
+    copies_disk, restore_disk = small_tmpfs(copies_disk), small_tmpfs(restore_disk)
+    assert copies_disk.stat().st_dev != restore_disk.stat().st_dev, "Supply two separate tmpfs mounts"
+    copies_service, restore_service = "nexcal-backup-disk", "nexcal-restore-disk"
+    copies_rule = (REPO / "deploy/monit" / copies_service).read_text().replace("/srv/cadangan", str(copies_disk))
+    restore_rule = (REPO / "deploy/monit" / restore_service).read_text().replace("/var/lib/docker", str(restore_disk))
+    with (tempfile.TemporaryDirectory(dir=copies_disk) as copies_fixture,
+          tempfile.TemporaryDirectory(dir=restore_disk) as restore_fixture):
+        copies = Path(copies_fixture) / "clinic"
+        copies.mkdir()
+        for age in (3, 2, 1):
+            publish(copies, age, f"fixture from {age} hours ago".encode())
+        before = archive_fingerprints(copies)
+        assert len(before) == 3 and all(len(files) == 3 for files in before.values())
+        with tempfile.TemporaryDirectory() as work:
+            async with monitor(Path(work), copies_rule + "\n" + restore_rule) as (inbox, _):
+                await inbox.expect_no_repeat()  # Both disks start healthy.
+                with low_space(Path(copies_fixture)):
+                    await inbox.expect("Resource limit matched", "space", copies_service)
+                    with low_space(Path(restore_fixture)):
+                        await inbox.expect("Resource limit matched", "space", restore_service)
+                        await inbox.expect_no_repeat()
+                    await inbox.expect("Resource limit succeeded", "space", restore_service)
+                    await inbox.expect_no_repeat()
+                await inbox.expect("Resource limit succeeded", "space", copies_service)
+                await inbox.expect_no_repeat()
+        assert archive_fingerprints(copies) == before
+        print("Separate disks: exactly two alerts and two recoveries, all three generations unchanged.", flush=True)
+        # When copies and restore scratch space share a filesystem, install just one rule.
+        shared_restore = Path(copies_fixture) / "restore"
+        shared_restore.mkdir()
+        assert shared_restore.stat().st_dev == copies.stat().st_dev
+        with tempfile.TemporaryDirectory() as work:
+            async with monitor(Path(work), copies_rule) as (inbox, _):
+                with low_space(shared_restore):
+                    await inbox.expect("Resource limit matched", "space", copies_service)
+                    await inbox.expect_no_repeat()
+                await inbox.expect("Resource limit succeeded", "space", copies_service)
+                await inbox.expect_no_repeat()
+        assert archive_fingerprints(copies) == before
+        digest = hashlib.sha256(json.dumps(before, sort_keys=True).encode()).hexdigest()
+        print(f"Shared disk: exactly one alert and one recovery, all nine backup files unchanged ({digest}).", flush=True)
+
+
 if __name__ == "__main__":
-    dump = Path(sys.argv[1]).read_bytes() if len(sys.argv) == 2 else b"synthetic backup"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dump", nargs="?", type=Path)
+    parser.add_argument("--space-only", nargs=2, type=Path, metavar=("COPIES_TMPFS", "RESTORE_TMPFS"))
+    args = parser.parse_args()
+    if args.space_only:
+        asyncio.run(disk_alerts(*args.space_only))
+        sys.exit(0)
+    dump = args.dump.read_bytes() if args.dump else b"synthetic backup"
     with tempfile.TemporaryDirectory(prefix="nexcal-alerts-", dir="/tmp") as directory:
         asyncio.run(exercise(Path(directory), dump))
     print("Stale and corrupt archives each alerted once and recovered with the next valid backup.")
