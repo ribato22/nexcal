@@ -39,6 +39,7 @@ export interface BookingWithService {
   hasActiveMidtransCheckout?: boolean;
   canRescheduleAtDesk: boolean;
   canTransferAtDesk: boolean;
+  returnVisitServiceId: string | null;
   id: string;
   status: string;
   confirmationRequested: boolean;
@@ -164,7 +165,7 @@ async function findBookingRows(
         select: { recordedAt: true, recordedByName: true, fromProviderName: true, toProviderName: true,
           oldStart: true, newStart: true, patientAgreed: true, previousCalendarNeedsReview: true } },
       serviceType: {
-        select: { name: true, duration: true, color: true, isActive: true },
+        select: { id: true, userId: true, name: true, duration: true, color: true, isActive: true },
       },
       // OWNER sees provider name per booking
       user: {
@@ -177,7 +178,11 @@ async function findBookingRows(
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
   return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentRefId, ...booking }) => {
     const upcoming = ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now();
-    return { ...booking, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
+    const { id: serviceId, userId: serviceProviderId, ...serviceType } = booking.serviceType;
+    const canBookReturn = serviceType.isActive && serviceProviderId === booking.user.id
+      && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
+    return { ...booking, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
+      returnVisitServiceId: canBookReturn ? serviceId : null,
       canRescheduleAtDesk: upcoming && !booking.user.deactivatedAt,
       canTransferAtDesk: upcoming && Boolean(booking.user.deactivatedAt),
       date: toDatabaseDate(booking.startTime), amountReceived: totalReceived(receipts) };

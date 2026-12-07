@@ -1,6 +1,6 @@
 # Uji kunjungan ulang dengan resepsionis
 
-Tujuan sesi ini adalah mengetahui apakah resepsionis dapat menyiapkan kunjungan berikutnya untuk pasien, layanan, dan praktisi yang sama saat jam yang diminta sudah terisi. Di alur biasa peserta memilih praktisi dan layanan dari portal. Prototipe lokal menambahkan tombol **Pesan kunjungan berikutnya** pada detail Ayu dan memilih kembali praktisi serta layanannya. Kedua alur meminta peserta memilih jam, mengisi nama dan nomor uji, lalu memeriksa tagihan.
+Tujuan sesi ini adalah mengetahui apakah resepsionis dapat menyiapkan kunjungan berikutnya untuk pasien, layanan, dan praktisi yang sama saat jam yang diminta sudah terisi. Di alur biasa peserta memilih praktisi dan layanan dari portal. Alur pintas membuka kalender dari **Pesan kunjungan berikutnya** di detail reservasi. Pada versi aplikasi yang memuat fitur ini, sesi `prototipe` menggunakan tombol aplikasi dan sesi `biasa` menyembunyikannya selama latihan. Pada image latihan v2.18.0, skrip studi masih menyediakan tombol prototipe. Kedua alur meminta peserta memilih jam, mengisi nama dan nomor uji, lalu memeriksa tagihan.
 
 ## Persiapan fasilitator
 

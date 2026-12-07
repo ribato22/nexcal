@@ -45,12 +45,12 @@ function findActiveService(serviceTypeId: string) {
 export async function getAvailableSlotsAction(
   dateStr: string,
   serviceTypeId: string
-): Promise<{ slots: (TimeSlot & { reminderEligible: boolean })[]; error: string | null }> {
+): Promise<{ slots: (TimeSlot & { reminderEligible: boolean })[]; error: string | null; serviceUnavailable?: true }> {
   try {
     const service = await findActiveService(serviceTypeId);
 
     if (!service) {
-      return { slots: [], error: "Layanan sudah tidak tersedia. Muat ulang halaman untuk memilih layanan lain." };
+      return { slots: [], error: "Layanan sudah tidak tersedia. Muat ulang halaman untuk memilih layanan lain.", serviceUnavailable: true };
     }
 
     const targetDate = parse(dateStr, "yyyy-MM-dd", new Date());
@@ -72,7 +72,7 @@ export async function getAvailableSlotsAction(
 export async function getNearestSlotsAction(serviceTypeId: string) {
   try {
     const service = await findActiveService(serviceTypeId);
-    if (!service) return { suggestions: [], error: "Layanan sudah tidak tersedia." };
+    if (!service) return { suggestions: [], error: "Layanan sudah tidak tersedia.", serviceUnavailable: true };
     const suggestions = await readNearestProviderSlots(service, service.user.calendarFeedUrl);
     return { suggestions, error: null };
   } catch (error) {

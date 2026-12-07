@@ -84,15 +84,18 @@ test("a receptionist rehearses a return visit when 10:30 is occupied", { timeout
           await detail.getByRole("heading", { name: patient }).waitFor();
           assert.equal(await detail.getByRole("button", { name: "Simpan jadwal" }).count(), 0);
           if (variant === "prototipe") {
-            await detail.getByRole("button", { name: "Pesan kunjungan berikutnya" }).click();
+            await detail.getByRole("link", { name: "Pesan kunjungan berikutnya" }).click();
           } else {
+            assert.equal(await detail.getByRole("link", { name: "Pesan kunjungan berikutnya" }).count(), 0);
             await detail.getByRole("button", { name: "Tutup detail reservasi" }).click();
             await page.getByRole("link", { name: "Portal reservasi" }).click();
             await page.getByRole("button", { name: provider, exact: true }).click();
             await page.getByRole("button", { name: new RegExp(service) }).click();
             await page.getByRole("button", { name: "Pilih jadwal", exact: true }).click();
           }
-          await page.getByText("Pilih lewat kalender", { exact: true }).click();
+          if (!await page.getByRole("region", { name: "Tanggal reservasi" }).isVisible()) {
+            await page.getByText("Pilih lewat kalender", { exact: true }).click();
+          }
           if (!targetDate.startsWith(format(new Date(), "yyyy-MM"))) await page.getByRole("button", { name: "Bulan berikutnya" }).click();
           await page.getByRole("button", { name: targetLabel, exact: true }).click();
           const slots = page.getByRole("region", { name: "Pilih waktu" });

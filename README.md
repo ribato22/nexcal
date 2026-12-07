@@ -81,6 +81,8 @@ Open **Dashboard → Tinjau pembayaran** to find bookings with a payment that ne
 
 **Front desk.** An owner can open **Tim Staf → Tambah Staf** and choose **Resepsionis**. Under **Reservasi**, the receptionist can choose **Hari ini** or **Besok** in the clinic's time zone and search appointments across practitioners. Results show up to 25 visits per page. Open a visit to save a new date and time. The patient keeps their own rescheduling allowance. Cash collection, financial reports and integration settings require a separate authorized account.
 
+For a return visit, the receptionist opens the previous appointment under **Reservasi** and selects **Pesan kunjungan berikutnya**. The calendar opens with the same practitioner and service selected and shows their current availability. Choose an available time, enter the patient's details and check the current price before confirming the new booking. The previous visit keeps its appointment time and payment history.
+
 Owners can also choose **Reservasi → Jadwalkan ulang** for an upcoming visit with an active practitioner. The booking keeps its original deposit and receipts.
 
 Choose **Tim Staf → Nonaktifkan staf** when a team member leaves. This ends account access and removes the practitioner from public booking. Owners and receptionists can open **Reservasi → Kunjungan praktisi nonaktif** to contact patients with upcoming appointments. Once the patient agrees, select **Alihkan kunjungan** and choose an available time with a practitioner who offers the same service, duration, price and visit format.
