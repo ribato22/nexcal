@@ -1,5 +1,12 @@
 # NexCal changelog
 
+## 2.19.1
+
+- Jika klinik memindahkan janji saat portal pasien terbuka, pasien melihat jadwal terbaru sebelum memilih ulang tindakan batal atau ubah jadwal. Perpindahan oleh klinik tetap menyisakan jatah perubahan pasien.
+- Pemilik dan praktisi perlu meninjau jadwal terbaru sebelum mengubah status dari menu lama. Jika dua resepsionis membuka kunjungan yang sama, pilihan jam dari formulir lama ditolak, termasuk ketika rekan mereka mengembalikan janji ke jam semula.
+- Pengelola server pemulihan dapat memasang peringatan ruang disk untuk penyimpanan salinan SSH dan volume latihan pemulihan. [Panduan peringatan ruang disk](https://github.com/ribato22/nexcal/blob/v2.19.1/docs/backup-and-restore.md#pantau-ruang-disk-server-pemulihan)
+- Rilis Docker menguji reservasi dari instalasi baru lewat HTTPS dan membuka kembali tautan pribadi pasien setelah aplikasi dimulai ulang. Upgrade dari v2.19.0 memakai volume dan skema PostgreSQL yang sama. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.19.1/docs/upgrades.md#upgrade-from-2190-to-2191)
+
 ## 2.19.0
 
 - Resepsionis dapat memilih **Pesan kunjungan berikutnya** dari detail reservasi lama. Kalender membuka praktisi dan layanan yang sama dengan jadwal dan tarif terkini. Jam yang sudah terisi ditandai **Tidak tersedia**. Resepsionis mengisi kembali identitas pasien saat menyiapkan reservasi baru.
