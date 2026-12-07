@@ -9,7 +9,6 @@ function studySession({ prototype }) {
     event.stopImmediatePropagation();
   }, true);
 
-  if (!prototype) return;
   const observe = callback => {
     const observer = new MutationObserver(callback);
     observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["open", "aria-pressed"] });
@@ -18,7 +17,14 @@ function studySession({ prototype }) {
   observe(() => {
     if (location.pathname !== "/admin/bookings") return;
     const detail = document.querySelector('dialog[open][aria-label="Detail reservasi"] .ops-visit');
-    if (!detail || detail.querySelector("[data-study-action]")) return;
+    if (!detail) return;
+    const shortcut = detail.querySelector("[data-return-visit-link]");
+    if (shortcut) {
+      if (!prototype) shortcut.style.display = "none";
+      return;
+    }
+    // Older study images use the local prototype for this comparison.
+    if (!prototype || detail.querySelector("[data-study-action]")) return;
     const [service, provider] = (detail.querySelector("header p")?.textContent || "").split(" · ");
     if (!service || provider !== studyProvider || detail.querySelector("h2")?.textContent !== "Ayu Simulasi") return;
     const button = document.createElement("button");
@@ -34,7 +40,7 @@ function studySession({ prototype }) {
     footer.append(button);
     detail.append(footer);
   });
-  if (location.pathname === "/") {
+  if (prototype && location.pathname === "/") {
     const service = sessionStorage.getItem(selectionKey);
     if (!service) return;
     sessionStorage.removeItem(selectionKey);

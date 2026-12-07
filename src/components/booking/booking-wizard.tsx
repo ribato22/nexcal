@@ -2,6 +2,7 @@
 
 import { useActionState, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { addDays, addMonths, eachDayOfInterval, endOfMonth, endOfWeek, format, getDay, isBefore, isSameDay, parseISO, startOfMonth, startOfWeek, subMonths } from "date-fns";
 import { id as localeId } from "date-fns/locale";
 import { createBookingAction, type BookingResult } from "@/actions/booking";
@@ -11,26 +12,31 @@ import { DetailLine, PatientHeader } from "./patient-header";
 
 interface Provider { id: string; name: string; clinicName: string | null }
 type Service = Awaited<ReturnType<typeof getActiveServices>>[number];
+export type ReturnVisitSelection = { practitioner: string; service: string; services: Service[] } | "unavailable" | null;
 type TimeSlot = Awaited<ReturnType<typeof getAvailableSlotsAction>>["slots"][number];
 type Stage = "Layanan" | "Jadwal" | "Data diri";
 const stages: Stage[] = ["Layanan", "Jadwal", "Data diri"];
 const fullDate = (day: Date) => format(day, "EEEE, d MMMM yyyy", { locale: localeId });
 type SuggestedTime = Awaited<ReturnType<typeof getNearestSlotsAction>>["suggestions"][number];
 
-function NearestSlots({ serviceId, zone, selected, onSelect }: {
+function NearestSlots({ serviceId, zone, selected, onSelect, onUnavailable }: {
   serviceId: string; zone: string; selected: string | null; onSelect: (slot: SuggestedTime) => void;
+  onUnavailable?: () => void;
 }) {
   const [result, setResult] = useState<Awaited<ReturnType<typeof getNearestSlotsAction>> | null>(null);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let active = true;
     getNearestSlotsAction(serviceId).then(value => {
-      if (active) setResult(value);
+      if (active) {
+        setResult(value);
+        if (value.serviceUnavailable) onUnavailable?.();
+      }
     }).catch(() => {
       if (active) setResult({ suggestions: [], error: "Jadwal terdekat belum dapat dimuat." });
     });
     return () => { active = false; };
-  }, [serviceId, retry]);
+  }, [serviceId, retry, onUnavailable]);
   return <section className="pt-nearest" aria-label="Jadwal terdekat">
     <h3>Jadwal terdekat <small className="pt-help">({zone})</small></h3>
     {!result ? <p role="status" className="pt-help">Memeriksa ketersediaan…</p>
@@ -106,7 +112,7 @@ function CalendarPicker({ selected, todayLabel, onSelect }: { selected: Date | n
   );
 }
 
-function BookingSuccess({ summary, schedulingZone }: { summary: NonNullable<BookingResult["summary"]>; schedulingZone: string }) {
+function BookingSuccess({ summary, schedulingZone, onStartOver }: { summary: NonNullable<BookingResult["summary"]>; schedulingZone: string; onStartOver: () => void }) {
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => { title.current?.focus(); }, []);
   const total = summary.totalPrice ?? 0;
@@ -134,27 +140,33 @@ function BookingSuccess({ summary, schedulingZone }: { summary: NonNullable<Book
           : <p className="pt-note">{missingCheckoutMessage}</p>)}
         {summary.manageUrl && <div className="pt-manage-link"><a href={summary.manageUrl} className="pt-secondary">Kelola Reservasi Anda <Arrow /></a><p className="pt-help">Simpan tautan ini untuk melihat status, mengubah jadwal, atau membatalkan reservasi.</p></div>}
       </section>
-      <button type="button" className="pt-text-button" onClick={() => window.location.reload()}>Buat reservasi lain <Arrow /></button>
+      <button type="button" className="pt-text-button" onClick={onStartOver}>Buat reservasi lain <Arrow /></button>
     </main>
   );
 }
 
-export function BookingWizard({ providers, schedulingZone, todayLabel }: { providers: Provider[]; schedulingZone: string; todayLabel: string }) {
-  const [providerId, setProviderId] = useState<string | null>(providers.length === 1 ? providers[0].id : null);
-  const [services, setServices] = useState<Service[]>([]);
-  const [servicesLoading, setServicesLoading] = useState(providers.length === 1);
+export function BookingWizard({ providers, schedulingZone, todayLabel, returnVisit }: {
+  providers: Provider[]; schedulingZone: string; todayLabel: string; returnVisit: ReturnVisitSelection;
+}) {
+  const selection = returnVisit && returnVisit !== "unavailable" ? returnVisit : null;
+  const singleProvider = !returnVisit && providers.length === 1 ? providers[0].id : null;
+  const [providerId, setProviderId] = useState<string | null>(selection?.practitioner ?? singleProvider);
+  const [services, setServices] = useState<Service[]>(selection?.services ?? []);
+  const [serviceRequest, setServiceRequest] = useState<{ id: string } | null>(singleProvider ? { id: singleProvider } : null);
+  const [servicesLoading, setServicesLoading] = useState(!!singleProvider);
   const [serviceError, setServiceError] = useState(false);
-  const [serviceRetry, setServiceRetry] = useState(0);
-  const [serviceId, setServiceId] = useState<string | null>(null);
+  const [serviceId, setServiceId] = useState<string | null>(selection?.service ?? null);
   const [date, setDate] = useState<Date | null>(null);
   const [time, setTime] = useState<string | null>(null);
   const [slots, setSlots] = useState<TimeSlot[]>([]);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [slotError, setSlotError] = useState<string | null>(null);
   const [slotRetry, setSlotRetry] = useState(0);
-  const [stage, setStage] = useState<Stage>("Layanan");
+  const [stage, setStage] = useState<Stage>(selection ? "Jadwal" : "Layanan");
   const [direction, setDirection] = useState<"initial" | "forward" | "back">("initial");
-  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [calendarOpen, setCalendarOpen] = useState(!!selection);
+  // Availability enforces expired payment holds. A return link waits for a person to request it.
+  const [showNearest, setShowNearest] = useState(!selection);
   const [suggested, setSuggested] = useState<SuggestedTime | null>(null);
   const [details, setDetails] = useState({ name: "", phone: "", notes: "" });
   const [reminderSelection, setReminderSelection] = useState("");
@@ -163,26 +175,29 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
   const stageIndex = stages.indexOf(stage);
   const provider = providers.find(item => item.id === providerId);
   const service = services.find(item => item.id === serviceId);
+  const router = useRouter();
+  const refreshReturnVisit = selection && selection.service === serviceId ? router.refresh : undefined;
+  const showProviderChoices = providers.length > 1 || (providers.length === 1 && returnVisit === "unavailable");
   const reminderKey = service?.reminderOrganizationId && date && time ? `${service.reminderOrganizationId}/${service.id}/${format(date, "yyyy-MM-dd")}/${time}/${details.phone}` : "";
   const showReminder = !!reminderKey && slots.some(slot => slot.startTime === time && slot.reminderEligible);
   const clinic = providers[0]?.clinicName && providers.every(item => item.clinicName === providers[0].clinicName) ? providers[0].clinicName : null;
   const StageHeading = providers.length ? "h2" : "h1";
   const headings = {
-    Layanan: providers.length > 1 ? "Pilih praktisi" : "Pilih layanan",
+    Layanan: showProviderChoices ? "Pilih praktisi" : "Pilih layanan",
     Jadwal: "Pilih jadwal",
     "Data diri": "Data diri Anda",
   };
 
   useEffect(() => {
-    if (!providerId) return;
+    if (!serviceRequest) return;
     let active = true;
-    getActiveServices(providerId).then(items => {
+    getActiveServices(serviceRequest.id).then(items => {
       if (active) { setServices(items); setServicesLoading(false); }
     }).catch(() => {
       if (active) { setServiceError(true); setServicesLoading(false); }
     });
     return () => { active = false; };
-  }, [providerId, serviceRetry]);
+  }, [serviceRequest]);
 
   useEffect(() => {
     if (!serviceId || !date) return;
@@ -191,16 +206,18 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
       if (active) {
         setSlots(data.slots); setSlotError(data.error); setSlotsLoading(false);
         setTime(previous => data.slots.some(slot => slot.available && slot.startTime === previous) ? previous : null);
+        if (data.serviceUnavailable) refreshReturnVisit?.();
       }
     }).catch(() => {
       if (active) { setSlotError("Jadwal belum dapat dimuat. Silakan coba lagi."); setSlotsLoading(false); setTime(null); }
     });
     return () => { active = false; };
-  }, [serviceId, date, slotRetry]);
+  }, [serviceId, date, slotRetry, refreshReturnVisit]);
 
   function chooseProvider(id: string) {
     if (id === providerId) return;
     setProviderId(id); setServiceId(null); setDate(null); setTime(null); setServices([]); setSlots([]);
+    setCalendarOpen(false); setSuggested(null); setServiceRequest({ id });
     setServicesLoading(true); setServiceError(false);
   }
   function chooseDate(day: Date) {
@@ -221,6 +238,7 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
     setTime(slot.startTime);
   }
   function moveTo(next: Stage) {
+    if (next === "Jadwal") setShowNearest(true);
     setDirection(stages.indexOf(next) < stageIndex ? "back" : "forward");
     setStage(next);
     requestAnimationFrame(() => choiceHeading.current?.focus());
@@ -229,7 +247,8 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
   return (
     <div className="pt-world">
       <PatientHeader clinic={clinic} />
-      {result.success && result.summary ? <BookingSuccess summary={result.summary} schedulingZone={schedulingZone} /> : (
+      {result.success && result.summary ? <BookingSuccess summary={result.summary} schedulingZone={schedulingZone}
+        onStartOver={() => { if (returnVisit) router.push("/"); else window.location.reload(); }} /> : (
         <main className="pt-frame pt-booking">
           {providers.length > 0 && <section className="pt-hero" aria-labelledby="booking-intro">
             <div className="pt-hero-copy">
@@ -254,16 +273,17 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
               </StageHeading>
               {stage === "Layanan" && <>
                 {!providers.length && <p className="pt-note">Belum ada layanan yang dapat dipesan. Silakan hubungi pengelola.</p>}
-                {providers.length > 1 && <div className="pt-providers">
+                {returnVisit === "unavailable" && !providerId && <p role="status" className="pt-note">Praktisi atau layanan pada tautan ini tidak tersedia. Silakan pilih kembali.</p>}
+                {showProviderChoices && <div className="pt-providers">
                   {providers.map(person => <button className="pt-provider" key={person.id} type="button" aria-pressed={providerId === person.id} onClick={() => chooseProvider(person.id)}>
                     <span className="pt-initial" aria-hidden="true">{person.name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]).join("")}</span>
                     <span className="pt-option-copy"><strong>{person.name}</strong>{person.clinicName && <small>{person.clinicName}</small>}</span>
                     <span className="pt-radio" aria-hidden="true" />
                   </button>)}
                 </div>}
-                {provider && <div className={providers.length > 1 ? "pt-services" : undefined}>
-                  {providers.length > 1 && <h3>Pilih layanan</h3>}
-                  {servicesLoading ? <p role="status" className="pt-note">Memuat layanan…</p> : serviceError ? <div role="alert" className="pt-note">Layanan belum dapat dimuat. <button type="button" onClick={() => { setServiceError(false); setServicesLoading(true); setServiceRetry(value => value + 1); }}>Coba lagi</button></div> : !services.length ? <p className="pt-note">Belum ada layanan tersedia untuk praktisi ini.</p> : <div className="pt-services-list">
+                {provider && <div className={showProviderChoices ? "pt-services" : undefined}>
+                  {showProviderChoices && <h3>Pilih layanan</h3>}
+                  {servicesLoading ? <p role="status" className="pt-note">Memuat layanan…</p> : serviceError ? <div role="alert" className="pt-note">Layanan belum dapat dimuat. <button type="button" onClick={() => { setServiceError(false); setServicesLoading(true); setServiceRequest({ id: provider.id }); }}>Coba lagi</button></div> : !services.length ? <p className="pt-note">Belum ada layanan tersedia untuk praktisi ini.</p> : <div className="pt-services-list">
                     {services.map(item => <button aria-pressed={item.id === serviceId} type="button" className="pt-service" key={item.id} onClick={() => {
                       if (item.id !== serviceId) { setServiceId(item.id); setDate(null); setTime(null); setSlots([]); setCalendarOpen(false); setSuggested(null); }
                     }}>
@@ -276,8 +296,10 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
                 </div>}
               </>}
               {stage === "Jadwal" && <>
-                {serviceId && <NearestSlots key={serviceId} serviceId={serviceId} zone={schedulingZone}
-                  selected={date && time ? format(date, "yyyy-MM-dd") + "T" + time : null} onSelect={chooseSuggested} />}
+                {selection && service && provider && <p className="pt-help">{provider.name} · {service.name}</p>}
+                {serviceId && (showNearest ? <NearestSlots key={serviceId} serviceId={serviceId} zone={schedulingZone}
+                  selected={date && time ? format(date, "yyyy-MM-dd") + "T" + time : null} onSelect={chooseSuggested} onUnavailable={refreshReturnVisit} />
+                  : <button type="button" className="pt-text-button" onClick={() => setShowNearest(true)}>Lihat jadwal terdekat <Arrow /></button>)}
                 <details className="pt-calendar-disclosure" open={calendarOpen} onToggle={event => setCalendarOpen(event.currentTarget.open)}>
                   <summary><svg className="pt-calendar-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="2.5" y="4" width="15" height="13.5" rx="2" /><path d="M6 2.5V6m8-3.5V6M3 8.5h14" /></svg>
                     Pilih lewat kalender

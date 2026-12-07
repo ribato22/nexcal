@@ -135,7 +135,8 @@ function MidtransStatusCheck({ booking, keepInDetail }: {
   </form>;
 }
 
-function BookingDetail({ booking, timeZone, onClose, onRescheduled, onTransfer, keepCheckedInDetail }: {
+function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, onTransfer, keepCheckedInDetail }: {
+  reception: boolean;
   booking: BookingWithService; timeZone: string; onClose: () => void; onRescheduled?: () => void; onTransfer?: () => void;
   keepCheckedInDetail?: (row: BookingWithService) => void;
 }) {
@@ -154,6 +155,14 @@ function BookingDetail({ booking, timeZone, onClose, onRescheduled, onTransfer, 
         <p>{formatBookingTime(booking.startTime, timeZone)} – {formatBookingTime(booking.endTime, timeZone)} {timeZone}</p>
         <StatusBadge status={booking.status} />
         {onTransfer && <div><button type="button" className="ops-detail-trigger" onClick={onTransfer}>Alihkan kunjungan</button></div>}
+        {reception && (booking.returnVisitServiceId
+          ? <div><Link data-return-visit-link="" className="ops-detail-trigger" prefetch={false}
+              href={"/?" + new URLSearchParams({ practitioner: booking.user.id, service: booking.returnVisitServiceId })}>
+              Pesan kunjungan berikutnya
+            </Link></div>
+          : <p>{booking.user.deactivatedAt
+              ? "Praktisi ini sudah nonaktif. Pilih praktisi lain di portal reservasi untuk kunjungan berikutnya."
+              : "Layanan ini sudah tidak tersedia pada praktisi tersebut untuk kunjungan berikutnya."}</p>)}
       </section>
       {onRescheduled && booking.canRescheduleAtDesk &&
         <section><h3>Jadwalkan ulang</h3><ReceptionReschedule key={booking.startTime.toISOString()} id={booking.id} startTime={booking.startTime} timeZone={timeZone} onSaved={onRescheduled} /></section>}
@@ -699,7 +708,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
       {transfer && <BookingTransferDialog key={transfer.id} booking={transfer} timeZone={timeZone} onClose={() => setTransferId(null)} onSaved={providerName => {
         setNotice(`Kunjungan ${transfer.patientName} dialihkan ke ${providerName}.`); setTransferId(null); router.refresh();
       }} />}
-      {selected && <BookingDetail key={selected.id} booking={selected} timeZone={timeZone} onClose={() => {
+      {selected && <BookingDetail key={selected.id} booking={selected} timeZone={timeZone} reception={reception} onClose={() => {
         setDetail(null);
         if (missingCheckout && !bookings.some(b => b.id === selected.id)) {
           requestAnimationFrame(() => document.getElementById("booking-list-title")?.focus());
