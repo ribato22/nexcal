@@ -93,9 +93,10 @@ test("a receptionist rehearses a return visit when 10:30 is occupied", { timeout
             await page.getByRole("button", { name: new RegExp(service) }).click();
             await page.getByRole("button", { name: "Pilih jadwal", exact: true }).click();
           }
-          if (!await page.getByRole("region", { name: "Tanggal reservasi" }).isVisible()) {
+          if (variant === "biasa") {
             await page.getByText("Pilih lewat kalender", { exact: true }).click();
           }
+          await page.getByRole("region", { name: "Tanggal reservasi" }).waitFor();
           if (!targetDate.startsWith(format(new Date(), "yyyy-MM"))) await page.getByRole("button", { name: "Bulan berikutnya" }).click();
           await page.getByRole("button", { name: targetLabel, exact: true }).click();
           const slots = page.getByRole("region", { name: "Pilih waktu" });
