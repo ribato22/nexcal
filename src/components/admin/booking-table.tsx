@@ -223,13 +223,20 @@ function BookingStatus({ booking }: { booking: BookingWithService }) {
 // Action Menu (per row)
 // ============================================================
 
-function ActionMenu({ booking }: { booking: BookingWithService }) {
+function ActionMenu({ booking, timeZone, onConflict }: {
+  booking: BookingWithService; timeZone: string; onConflict: (bookingId: string | null) => void;
+}) {
   const { id: bookingId, status: currentStatus, paymentStatus, totalPrice, amountReceived, dpAmount } = booking;
   const reviewDialog = useRef<HTMLDialogElement>(null);
   const router = useRouter();
   const reviewTitleId = useId();
   const [decision, setDecision] = useState<"RECORDED_ONLY" | "CASH_SETTLED" | null>(null);
-  const [open, setOpen] = useState(false);
+  const [menuRevision, setMenuRevision] = useState<number | null>(null);
+  const [rejectedRevision, setRejectedRevision] = useState<number | null>(null);
+  const open = menuRevision !== null;
+  const revisionChanged = open && menuRevision !== booking.scheduleRevision;
+  const staleOnServer = open && menuRevision === rejectedRevision;
+  const needsScheduleReview = open && (revisionChanged || staleOnServer);
   const [showCancel, setShowCancel] = useState(false);
   const [showSettlement, setShowSettlement] = useState(false);
   const [method, setMethod] = useState<CashierMethod | null>(null);
@@ -237,21 +244,45 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
   const [isPending, startTransition] = useTransition();
   const [actionError, setActionError] = useState<string | null>(null);
 
+  function openCurrentSchedule() {
+    setMenuRevision(booking.scheduleRevision);
+    onConflict(null);
+    setShowCancel(false);
+    setCancelReason("");
+    setActionError(null);
+  }
+
+  function closeMenu() {
+    setMenuRevision(null);
+    onConflict(null);
+    setShowCancel(false);
+    setCancelReason("");
+    setActionError(null);
+  }
+
   const handleAction = (status: string, reason?: string) => {
+    if (menuRevision === null || needsScheduleReview || isPending) return;
     setActionError(null);
     startTransition(async () => {
       const fd = new FormData();
       fd.set("bookingId", bookingId);
       fd.set("status", status);
+      fd.set("scheduleRevision", String(menuRevision));
       if (reason) fd.set("cancelReason", reason);
       const result = await updateBookingStatus(fd);
       if (result && !result.success && result.error) {
+        if (result.scheduleChanged) {
+          setRejectedRevision(menuRevision);
+          onConflict(bookingId);
+          setShowCancel(false);
+          setCancelReason("");
+          router.refresh();
+          return;
+        }
         setActionError(result.error);
         return; // keep menu open so admin sees the error
       }
-      setOpen(false);
-      setShowCancel(false);
-      setCancelReason("");
+      closeMenu();
     });
   };
 
@@ -282,42 +313,44 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
   const canReview = paymentStatus === "REVIEW" && booking.legacyPaymentReview;
 
   // Tentukan aksi yang tersedia berdasarkan status saat ini
-  const actions: { label: string; status: string; className: string; handler?: () => void }[] = [];
+  type Action = { label: string; status: string; className: string; handler?: () => void };
+  const paymentActions: Action[] = [];
+  const visitActions: Action[] = [];
 
   if (canSettle) {
-    actions.push({
+    paymentActions.push({
       label: `Catat pelunasan kasir ${formatRupiah(balance)}`, status: "MARK_PAID",
       className: "text-emerald-700 hover:bg-emerald-50", handler: () => {
-        setOpen(false);
-        setActionError(null);
+        closeMenu();
         setMethod(null);
         setShowSettlement(true);
       },
     });
   }
   if (canReview) {
-    actions.push({
+    paymentActions.push({
       label: "Rekonsiliasi pembayaran lama", status: "REVIEW", className: "text-slate-700 hover:bg-slate-50",
     });
   }
   if (currentStatus === "PENDING") {
-    actions.push(
+    visitActions.push(
       ...(!booking.confirmationRequested ? [{ label: "Konfirmasi", status: "CONFIRMED", className: canConfirm ? "text-green-700 hover:bg-green-50" : "text-slate-400 cursor-not-allowed" }] : []),
       { label: "Batalkan", status: "CANCEL_PROMPT", className: "text-red-700 hover:bg-red-50" },
     );
   }
   if (currentStatus === "CONFIRMED") {
-    actions.push(
+    visitActions.push(
       { label: "Tandai Selesai", status: "COMPLETED", className: "text-blue-700 hover:bg-blue-50" },
       { label: "Tidak Hadir", status: "NO_SHOW", className: "text-slate-700 hover:bg-slate-50" },
       { label: "Batalkan", status: "CANCEL_PROMPT", className: "text-red-700 hover:bg-red-50" },
     );
   }
 
-  if (actions.length === 0 && amountReceived <= 0) return null;
+  const actions = needsScheduleReview ? paymentActions : [...paymentActions, ...visitActions];
+  if (actions.length === 0 && amountReceived <= 0 && !needsScheduleReview) return null;
 
   return (
-    <div className="relative" data-dialog-host onKeyDown={event => { if (event.key === "Escape" && open) { setOpen(false); event.currentTarget.querySelector<HTMLButtonElement>("button[aria-expanded]")?.focus(); } }}>
+    <div className="relative" data-dialog-host onKeyDown={event => { if (event.key === "Escape" && open) { closeMenu(); event.currentTarget.querySelector<HTMLButtonElement>("button[aria-expanded]")?.focus(); } }}>
       {showSettlement && <OperationsDialog label="Pelunasan kasir" onClose={() => setShowSettlement(false)}>
         <div className="ops-visit text-left">
           <header><div><h2>Pelunasan kasir</h2><p>{booking.patientName} · {booking.serviceType.name}</p></div></header>
@@ -383,7 +416,7 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
         type="button"
         aria-label={`Aksi reservasi ${booking.patientName}`}
         aria-expanded={open}
-        onClick={() => { setOpen(!open); setShowCancel(false); setActionError(null); }}
+        onClick={open ? closeMenu : openCurrentSchedule}
         className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
       >
         <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
@@ -394,9 +427,27 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
       {open && (
         <>
           {/* Backdrop */}
-          <div className="fixed inset-0 z-10" onClick={() => { setOpen(false); setShowCancel(false); setActionError(null); }} />
+          <div className="fixed inset-0 z-10" onClick={closeMenu} />
 
           <div className="ops-dropdown absolute right-0 z-20 mt-1 w-64">
+            {(visitActions.length > 0 || needsScheduleReview) && <div className="border-b border-[var(--nc-line)] px-4 py-3 text-sm">
+              {needsScheduleReview && <p role="alert" className="mb-1 font-semibold">Jadwal reservasi berubah.</p>}
+              {staleOnServer && !revisionChanged
+                ? <>
+                  <p role="status">{isPending ? "Memuat jadwal terbaru…" : "Jadwal terbaru belum tersedia."}</p>
+                  {!isPending && <button type="button" className="ops-detail-trigger" onClick={() => startTransition(() => router.refresh())}>
+                    Muat ulang jadwal
+                  </button>}
+                </>
+                : <>
+                  <p>{new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone }).format(booking.startTime)}</p>
+                  <p className="font-semibold">Pukul {formatBookingTime(booking.startTime, timeZone)} – {formatBookingTime(booking.endTime, timeZone)} {timeZone}</p>
+                  <p>{booking.user.name}</p>
+                  {needsScheduleReview && <button type="button" className="ops-detail-trigger" onClick={openCurrentSchedule}>
+                    Tinjau jadwal terbaru
+                  </button>}
+                </>}
+            </div>}
             {/* Error Banner */}
             {actionError && (
               <div className="border-b border-red-100 bg-red-50 p-3">
@@ -410,7 +461,7 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
                 </button>
               </div>
             )}
-            {!showCancel ? (
+            {!showCancel || needsScheduleReview ? (
               <div className="py-1">
                 {amountReceived > 0 && <Link href={`/admin/reports?booking=${encodeURIComponent(bookingId)}`}
                   className="block px-4 py-2.5 text-sm font-medium text-[var(--nc-accent)]">
@@ -426,8 +477,7 @@ function ActionMenu({ booking }: { booking: BookingWithService }) {
                         setShowCancel(true);
                       } else if (action.status === "REVIEW") {
                         setDecision(null);
-                        setActionError(null);
-                        setOpen(false);
+                        closeMenu();
                         reviewDialog.current?.showModal();
                       } else if (action.handler) {
                         action.handler();
@@ -579,6 +629,10 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
   const reception = role === "RECEPTIONIST";
   const canManageSchedule = reception || role === "OWNER";
   const [notice, setNotice] = useState("");
+  const [conflictedId, setConflictedId] = useState<string | null>(null);
+  const listNotice = conflictedId && !bookings.some(b => b.id === conflictedId)
+    ? "Jadwal reservasi berubah dan kunjungan tersebut sudah di luar daftar ini. Periksa filter dan cari kembali reservasinya."
+    : notice;
   const [detail, setDetail] = useState<{ id: string; checked?: BookingWithService } | null>(null);
   const [transferId, setTransferId] = useState<string | null>(null);
   // A verified payment or a recovered link may move the open booking out of the list.
@@ -611,7 +665,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
     </div>;
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 py-16 dark:border-slate-700">
-        {notice && <p role="status" className="ops-notice">{notice}</p>}
+        {listNotice && <p role="status" className="ops-notice">{listNotice}</p>}
         <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-50 dark:bg-slate-800">
           <svg className="h-7 w-7 text-slate-400" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" d="M20.25 7.5l-.625 10.632a2.25 2.25 0 01-2.247 2.118H6.622a2.25 2.25 0 01-2.247-2.118L3.75 7.5m6 4.125l2.25 2.25m0 0l2.25 2.25M12 13.875l2.25-2.25M12 13.875l-2.25 2.25M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z" />
@@ -625,7 +679,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
 
   return (
     <div className="ops-booking-list">
-      {notice && <p role="status" className="ops-sheet-head">{notice}</p>}
+      {listNotice && <p role="status" className="ops-sheet-head">{listNotice}</p>}
       <table className="ops-booking-table">
         <thead><tr>
           <th scope="col">Pasien &amp; layanan</th>
@@ -653,7 +707,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
                 {reminderAttention && <div className="ops-reminder-result"><WhatsAppReminder booking={b} timeZone={timeZone} /></div>}
               </td>
               <td className="text-xs"><PaymentDetails booking={b} /></td>
-              <td>{scheduleAction(b)}{!reception && <ActionMenu booking={b} />}</td>
+              <td>{scheduleAction(b)}{!reception && <ActionMenu booking={b} timeZone={timeZone} onConflict={setConflictedId} />}</td>
             </tr>
           ))}
         </tbody>
@@ -672,7 +726,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
               </div>
               <div className="flex items-center gap-2">
                 {reception ? <StatusBadge status={b.status} /> : <BookingStatus booking={b} />}
-                {!reception && <ActionMenu booking={b} />}
+                {!reception && <ActionMenu booking={b} timeZone={timeZone} onConflict={setConflictedId} />}
               </div>
             </div>
             {scheduleAction(b)}

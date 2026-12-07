@@ -4,7 +4,7 @@ import Module, { createRequire } from "node:module";
 import test from "node:test";
 import { addWeeks, format, nextMonday } from "date-fns";
 import nextCache from "next/cache";
-import { duringStaffDeactivation } from "./fixtures/during-staff-deactivation";
+import { duringLockedChange, duringStaffDeactivation } from "./fixtures/during-staff-deactivation";
 
 test("patient and admin actions keep virtual bookings pending until Meet is ready", async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Use a migrated, disposable PostgreSQL database");
@@ -53,6 +53,7 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   const command = new FormData();
   command.set("bookingId", bookingId);
   command.set("status", "CONFIRMED");
+  command.set("scheduleRevision", String(fresh.rescheduleCount));
   userId = "unrelated-staff";
   assert.equal((await updateBookingStatus(command)).success, false);
   userId = provider.id;
@@ -81,6 +82,8 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   assert.equal(afterMove.confirmationRequested, true);
   assert.equal(format(afterMove.startTime, "HH:mm"), "10:30");
   assert.equal(afterMove.status, "PENDING");
+  assert.equal((await updateBookingStatus(command)).scheduleChanged, true);
+  command.set("scheduleRevision", String(afterMove.rescheduleCount));
 
   // Older rows can contain a leftover Meet URL even while pending or cancelled.
   await prisma.booking.update({ where: { id: bookingId }, data: { meetingUrl: "https://meet.google.com/abc-defg-hij" } });
@@ -97,6 +100,7 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
     startTime, endTime: new Date(+startTime + 1800000), patientName: "Test Patient", patientPhone: "0000000000",
   } });
   command.set("bookingId", other.id);
+  command.set("scheduleRevision", String(other.rescheduleCount));
   assert.ok((await updateBookingStatus(command)).success);
   const meet = "https://meet.google.com/abc-defg-hij";
   await prisma.booking.update({ where: { id: other.id }, data: { status: "CONFIRMED", meetingUrl: meet, confirmationRequested: false } });
@@ -117,6 +121,30 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   assert.equal((await getBookingByToken(legacy.managementToken))?.meetingUrl, null);
   command.set("bookingId", legacy.id);
   command.set("status", "CANCELLED");
+  await t.test("older and malformed status forms must be reviewed, including for revision zero", async () => {
+    command.delete("scheduleRevision");
+    for (const revision of [null, "", "-1", "0.5", "0e0", "2147483648"]) {
+      if (revision !== null) command.set("scheduleRevision", revision);
+      const result = await updateBookingStatus(command);
+      assert.equal(result.success, false);
+      assert.equal(result.scheduleChanged, true);
+    }
+    assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: legacy.id } })).status, "CONFIRMED");
+  });
+  command.set("scheduleRevision", String(legacy.rescheduleCount));
+  await t.test("an in-flight status change checks the revision after the receptionist's updates commit", async () => {
+    const where = { id: legacy.id };
+    const deskMove = { rescheduleCount: { increment: 1 }, deskRescheduleCount: { increment: 1 } };
+    const result = await duringLockedChange(prisma, async tx => {
+      await tx.booking.update({ where, data: { ...deskMove, startTime: new Date(+legacy.startTime + 3600000), endTime: new Date(+legacy.endTime + 3600000) } });
+      await tx.booking.update({ where, data: { ...deskMove, startTime: legacy.startTime, endTime: legacy.endTime } });
+    }, () => updateBookingStatus(command));
+    assert.equal(result.success, false);
+    assert.equal(result.scheduleChanged, true);
+    const latest = await prisma.booking.findUniqueOrThrow({ where });
+    assert.deepEqual([latest.status, latest.startTime, latest.rescheduleCount], ["CONFIRMED", legacy.startTime, 2]);
+    command.set("scheduleRevision", String(latest.rescheduleCount));
+  });
   const raced = await duringStaffDeactivation(prisma, provider.id, () => updateBookingStatus(command));
   assert.equal(raced.success, false);
   assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: legacy.id } })).status, "CONFIRMED");
