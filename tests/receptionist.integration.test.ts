@@ -5,6 +5,7 @@ import test from "node:test";
 import { addDays, addMinutes, addWeeks, format, nextMonday, parse, startOfDay } from "date-fns";
 import type { Prisma } from "@prisma/client";
 import nextCache from "next/cache";
+import { duringLockedChange } from "./fixtures/during-staff-deactivation";
 
 test("a clinic receptionist searches and moves visits across practitioners with booking-only access", async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Use a migrated, disposable PostgreSQL database");
@@ -73,8 +74,8 @@ test("a clinic receptionist searches and moves visits across practitioners with 
     const { rows } = await getBookings({ search: fixture });
     assert.deepEqual(rows.map(row => row.id).sort(), [a.id, b.id].sort());
     assert.ok(rows.every(row => !("managementToken" in row)));
-    assert.equal((await getReceptionTimes(foreign.id, foreign.startTime.toISOString(), day)).times.length, 0);
-    assert.equal((await rescheduleBookingAtDesk(foreign.id, foreign.startTime.toISOString(), day, "11:00")).success, false);
+    assert.equal((await getReceptionTimes(foreign.id, foreign.startTime.toISOString(), day, foreign.rescheduleCount)).times.length, 0);
+    assert.equal((await rescheduleBookingAtDesk(foreign.id, foreign.startTime.toISOString(), day, "11:00", foreign.rescheduleCount)).success, false);
   });
 
   await t.test("1,000 visits paginate in clinic time with stable ties and scoped search, status and payment filters", async t => {
@@ -167,23 +168,37 @@ test("a clinic receptionist searches and moves visits across practitioners with 
 
   await t.test("slot conflicts, retries and the patient's change allowance are preserved", async () => {
     const initialStart = a.startTime.toISOString();
-    const times = await getReceptionTimes(a.id, initialStart, day);
+    const times = await getReceptionTimes(a.id, initialStart, day, a.rescheduleCount);
     assert.equal(times.error, null);
     assert.ok(times.times.includes("11:00"));
     assert.ok(!times.times.includes("10:30"));
-    assert.equal((await rescheduleBookingAtDesk(a.id, initialStart, day, "10:30")).success, false);
+    // Forms already open during an upgrade have no schedule revision.
+    // @ts-expect-error Exercise the old slot request.
+    assert.equal((await getReceptionTimes(a.id, initialStart, day)).scheduleChanged, true);
+    // @ts-expect-error Exercise the old save request.
+    assert.equal((await rescheduleBookingAtDesk(a.id, initialStart, day, "11:30")).scheduleChanged, true);
+    assert.equal((await rescheduleBookingAtDesk(a.id, initialStart, day, "11:30", NaN)).scheduleChanged, true);
+    assert.equal((await rescheduleBookingAtDesk(a.id, initialStart, day, "10:30", a.rescheduleCount)).success, false);
     for (const visit of [a, b]) {
-      const result = await rescheduleBookingAtDesk(visit.id, visit.startTime.toISOString(), day, "11:00");
+      const result = await rescheduleBookingAtDesk(visit.id, visit.startTime.toISOString(), day, "11:00", visit.rescheduleCount);
       assert.ok(result.success, result.error);
       const moved = await prisma.booking.findUniqueOrThrow({ where: { id: visit.id } });
       assert.deepEqual([moved.userId, moved.serviceTypeId, format(moved.startTime, "HH:mm"), moved.rescheduleCount, moved.deskRescheduleCount],
         [visit.userId, visit.serviceTypeId, "11:00", 1, 1]);
     }
-    assert.equal((await rescheduleBookingAtDesk(a.id, initialStart, day, "11:30")).success, false);
-    // Even if the desk puts the appointment back at the original hour, the old patient tab is stale.
+    const staleTimes = () => getReceptionTimes(a.id, initialStart, day, a.rescheduleCount);
+    assert.equal((await staleTimes()).scheduleChanged, true);
+    assert.equal((await rescheduleBookingAtDesk(a.id, initialStart, day, "11:30", a.rescheduleCount)).scheduleChanged, true);
+    // Returning to the original hour invalidates both the old desk and patient forms.
     const afterFirstMove = await getBookingByToken(a.managementToken);
     assert.ok(afterFirstMove);
-    assert.ok((await rescheduleBookingAtDesk(a.id, afterFirstMove.startTime.toISOString(), day, "09:00")).success);
+    assert.ok((await rescheduleBookingAtDesk(a.id, afterFirstMove.startTime.toISOString(), day, "09:00", afterFirstMove.scheduleRevision)).success);
+    const staleDeskMove = await rescheduleBookingAtDesk(a.id, initialStart, day, "11:30", a.rescheduleCount);
+    assert.equal(staleDeskMove.success, false, "The original desk form must remain stale after the appointment returns to its original hour");
+    assert.equal(staleDeskMove.scheduleChanged, true);
+    const afterRoundTrip = await staleTimes();
+    assert.equal(afterRoundTrip.scheduleChanged, true);
+    assert.deepEqual(afterRoundTrip.times, []);
     const current = await getBookingByToken(a.managementToken);
     assert.ok(current);
     assert.equal(current.startTime.toISOString(), initialStart);
@@ -194,6 +209,22 @@ test("a clinic receptionist searches and moves visits across practitioners with 
     assert.equal((await cancelBookingByPatient(a.managementToken, a.rescheduleCount)).scheduleChanged, true);
     assert.ok((await rescheduleBookingByPatient(a.managementToken, day, "11:30", current.scheduleRevision)).success);
     assert.equal((await rescheduleBookingByPatient(a.managementToken, day, "09:30", current.scheduleRevision + 1)).success, false);
+  });
+
+  await t.test("a desk save that overlaps another move checks the revision after acquiring the schedule lock", async () => {
+    const visit = await makeVisit(a.userId, a.serviceTypeId, "Overlapping desk move", "09:30");
+    const start = visit.startTime.toISOString();
+    const result = await duringLockedChange(prisma, async tx => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${visit.userId} FOR NO KEY UPDATE`;
+      const change = { rescheduleCount: { increment: 1 }, deskRescheduleCount: { increment: 1 } };
+      const where = { id: visit.id };
+      await tx.booking.update({ where, data: { ...change, startTime: addMinutes(visit.startTime, 90), endTime: addMinutes(visit.endTime, 90) } });
+      await tx.booking.update({ where, data: { ...change, startTime: visit.startTime, endTime: visit.endTime } });
+    }, () => rescheduleBookingAtDesk(visit.id, start, day, "10:00", visit.rescheduleCount));
+    assert.equal(result.success, false);
+    assert.equal(result.scheduleChanged, true);
+    const saved = await prisma.booking.findUniqueOrThrow({ where: { id: visit.id } });
+    assert.deepEqual([saved.startTime, saved.status, saved.rescheduleCount, saved.deskRescheduleCount], [visit.startTime, "CONFIRMED", 2, 2]);
   });
 
   await t.test("the desk cannot edit team, configure integrations, collect payments or export finance", async () => {
@@ -221,15 +252,15 @@ test("a clinic receptionist searches and moves visits across practitioners with 
     const ledger = () => prisma.paymentReceipt.findMany({ where: { bookingId: visit.id }, orderBy: { id: "asc" } });
     const deposit = await ledger();
     const originalStart = visit.startTime.toISOString();
-    const slots = await getReceptionTimes(visit.id, originalStart, day);
+    const slots = await getReceptionTimes(visit.id, originalStart, day, visit.rescheduleCount);
     assert.equal(slots.error, null);
     assert.ok(slots.times.includes("10:30"));
     assert.ok(!slots.times.includes("11:00"));
-    assert.equal((await rescheduleBookingAtDesk(visit.id, originalStart, day, "11:00")).success, false);
-    assert.equal((await rescheduleBookingAtDesk(foreign.id, foreign.startTime.toISOString(), day, "11:30")).success, false);
-    const result = await rescheduleBookingAtDesk(visit.id, originalStart, day, "10:30");
+    assert.equal((await rescheduleBookingAtDesk(visit.id, originalStart, day, "11:00", visit.rescheduleCount)).success, false);
+    assert.equal((await rescheduleBookingAtDesk(foreign.id, foreign.startTime.toISOString(), day, "11:30", foreign.rescheduleCount)).success, false);
+    const result = await rescheduleBookingAtDesk(visit.id, originalStart, day, "10:30", visit.rescheduleCount);
     assert.ok(result.success, result.error);
-    assert.equal((await rescheduleBookingAtDesk(visit.id, originalStart, day, "11:30")).success, false);
+    assert.equal((await rescheduleBookingAtDesk(visit.id, originalStart, day, "11:30", visit.rescheduleCount)).success, false);
     const partial = await prisma.booking.findUniqueOrThrow({ where: { id: visit.id } });
     assert.deepEqual([partial.paymentStatus, partial.totalPrice, partial.dpAmount, partial.deskRescheduleCount], ["PARTIAL", 350000, 175000, 1]);
     assert.deepEqual(await ledger(), deposit);
@@ -237,7 +268,7 @@ test("a clinic receptionist searches and moves visits across practitioners with 
     const settled = await ledger();
     assert.equal(settled.length, 2);
     assert.equal(settled.reduce((total, receipt) => total + receipt.amount, 0), 350000);
-    assert.ok((await rescheduleBookingAtDesk(visit.id, partial.startTime.toISOString(), day, "11:30")).success);
+    assert.ok((await rescheduleBookingAtDesk(visit.id, partial.startTime.toISOString(), day, "11:30", partial.rescheduleCount)).success);
     const moved = await prisma.booking.findUniqueOrThrow({ where: { id: visit.id } });
     assert.deepEqual([moved.userId, moved.serviceTypeId, moved.managementToken, moved.paymentStatus, moved.totalPrice,
       moved.dpAmount, format(moved.startTime, "HH:mm"), moved.deskRescheduleCount],
@@ -252,12 +283,12 @@ test("a clinic receptionist searches and moves visits across practitioners with 
     await prisma.booking.update({ where: { id: pending.id }, data: {
       status: "PENDING", paymentGateway: "MIDTRANS", paymentDueAt: deadline, dpAmount: 175000, totalPrice: 350000,
     } });
-    assert.ok((await rescheduleBookingAtDesk(pending.id, pending.startTime.toISOString(), day, "09:30")).success);
+    assert.ok((await rescheduleBookingAtDesk(pending.id, pending.startTime.toISOString(), day, "09:30", pending.rescheduleCount)).success);
     const moved = await prisma.booking.findUniqueOrThrow({ where: { id: pending.id } });
     assert.equal(moved.paymentDueAt?.getTime(), deadline.getTime());
     await prisma.booking.update({ where: { id: pending.id }, data: { paymentDueAt: new Date(Date.now() - 50) } });
-    assert.deepEqual((await getReceptionTimes(pending.id, moved.startTime.toISOString(), day)).times, []);
-    assert.equal((await rescheduleBookingAtDesk(pending.id, moved.startTime.toISOString(), day, "10:00")).success, false);
+    assert.deepEqual((await getReceptionTimes(pending.id, moved.startTime.toISOString(), day, moved.rescheduleCount)).times, []);
+    assert.equal((await rescheduleBookingAtDesk(pending.id, moved.startTime.toISOString(), day, "10:00", moved.rescheduleCount)).success, false);
     assert.equal((await getBookingByToken(pending.managementToken))?.status, "CANCELLED");
   });
 
@@ -273,9 +304,9 @@ test("a clinic receptionist searches and moves visits across practitioners with 
       schedules: { create: { dayOfWeek: 1, startTime: "09:00", endTime: "12:00" } } } });
     const service = await prisma.serviceType.create({ data: { userId: owner.id, name: "Solo", duration: 30 } });
     const visit = await makeVisit(owner.id, service.id, "Solo visit");
-    assert.deepEqual((await getReceptionTimes(foreign.id, foreign.startTime.toISOString(), day)).times, []);
-    assert.equal((await rescheduleBookingAtDesk(foreign.id, foreign.startTime.toISOString(), day, "11:00")).success, false);
-    assert.ok((await rescheduleBookingAtDesk(visit.id, visit.startTime.toISOString(), day, "11:00")).success);
+    assert.deepEqual((await getReceptionTimes(foreign.id, foreign.startTime.toISOString(), day, foreign.rescheduleCount)).times, []);
+    assert.equal((await rescheduleBookingAtDesk(foreign.id, foreign.startTime.toISOString(), day, "11:00", foreign.rescheduleCount)).success, false);
+    assert.ok((await rescheduleBookingAtDesk(visit.id, visit.startTime.toISOString(), day, "11:00", visit.rescheduleCount)).success);
   });
 
   await t.test("conversion preserves active practitioner visits and retires subscription and setup visibility", async () => {
@@ -306,7 +337,7 @@ test("a clinic receptionist searches and moves visits across practitioners with 
 
   actor = providers[0];
   assert.deepEqual((await getBookings({ search: fixture })).rows.map(row => row.id), [a.id]);
-  assert.equal((await getReceptionTimes(b.id, b.startTime.toISOString(), day)).times.length, 0);
+  assert.equal((await getReceptionTimes(b.id, b.startTime.toISOString(), day, b.rescheduleCount)).times.length, 0);
   actor = desk;
   await prisma.user.update({ where: { id: desk.id }, data: { organizationId: null } });
   try { await assert.rejects(getBookings(), /Unauthorized/); }

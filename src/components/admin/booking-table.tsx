@@ -135,12 +135,15 @@ function MidtransStatusCheck({ booking, keepInDetail }: {
   </form>;
 }
 
-function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, onTransfer, keepCheckedInDetail }: {
+function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, onConflict, onTransfer, keepCheckedInDetail }: {
   reception: boolean;
   booking: BookingWithService; timeZone: string; onClose: () => void; onRescheduled?: () => void; onTransfer?: () => void;
+  onConflict: (bookingId: string | null) => void;
   keepCheckedInDetail?: (row: BookingWithService) => void;
 }) {
   const visitDay = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone });
+  const dayLabel = visitDay.format(booking.startTime);
+  const timeLabel = `${formatBookingTime(booking.startTime, timeZone)} – ${formatBookingTime(booking.endTime, timeZone)} ${timeZone}`;
   const reminder = booking.whatsappReminder;
   return <OperationsDialog label="Detail reservasi" onClose={onClose}>
     <div className="ops-visit">
@@ -151,8 +154,8 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
         </button>
       </header>
       <section className="ops-visit-date">
-        <h3>Jadwal kunjungan</h3><strong>{visitDay.format(booking.startTime)}</strong>
-        <p>{formatBookingTime(booking.startTime, timeZone)} – {formatBookingTime(booking.endTime, timeZone)} {timeZone}</p>
+        <h3>Jadwal kunjungan</h3><strong>{dayLabel}</strong>
+        <p>{timeLabel}</p>
         <StatusBadge status={booking.status} />
         {onTransfer && <div><button type="button" className="ops-detail-trigger" onClick={onTransfer}>Alihkan kunjungan</button></div>}
         {reception && (booking.returnVisitServiceId
@@ -165,7 +168,9 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
               : "Layanan ini sudah tidak tersedia pada praktisi tersebut untuk kunjungan berikutnya."}</p>)}
       </section>
       {onRescheduled && booking.canRescheduleAtDesk &&
-        <section><h3>Jadwalkan ulang</h3><ReceptionReschedule key={booking.startTime.toISOString()} id={booking.id} startTime={booking.startTime} timeZone={timeZone} onSaved={onRescheduled} /></section>}
+        <section><h3>Jadwalkan ulang</h3><ReceptionReschedule id={booking.id} startTime={booking.startTime} timeZone={timeZone}
+          scheduleRevision={booking.scheduleRevision} scheduleLabel={`${dayLabel}, pukul ${timeLabel}`}
+          onConflict={onConflict} onSaved={onRescheduled} /></section>}
       <section><h3>Pembayaran</h3><PaymentDetails booking={booking} />
         {keepCheckedInDetail && booking.paymentGateway === "MIDTRANS" && <>
           <MidtransCheckoutLink booking={booking} keepInDetail={keepCheckedInDetail} />
@@ -762,7 +767,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
       {transfer && <BookingTransferDialog key={transfer.id} booking={transfer} timeZone={timeZone} onClose={() => setTransferId(null)} onSaved={providerName => {
         setNotice(`Kunjungan ${transfer.patientName} dialihkan ke ${providerName}.`); setTransferId(null); router.refresh();
       }} />}
-      {selected && <BookingDetail key={selected.id} booking={selected} timeZone={timeZone} reception={reception} onClose={() => {
+      {selected && <BookingDetail key={selected.id} booking={selected} timeZone={timeZone} reception={reception} onConflict={setConflictedId} onClose={() => {
         setDetail(null);
         if (missingCheckout && !bookings.some(b => b.id === selected.id)) {
           requestAnimationFrame(() => document.getElementById("booking-list-title")?.focus());
