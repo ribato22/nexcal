@@ -471,6 +471,8 @@ The recovery host can pull completed backups over SSH on a schedule. Operators c
 
 Operators can also schedule a weekly PostgreSQL restore of the latest local copy and receive an email if the drill fails or becomes overdue. [Schedule and monitor a weekly restore](docs/backup-and-restore.md#jadwalkan-uji-pulih-mingguan)
 
+The recovery host can email the operator when free space runs low on the backup disk or on a separate disk used for PostgreSQL restore drills. [Set up disk space alerts](docs/backup-and-restore.md#pantau-ruang-disk-server-pemulihan)
+
 ---
 
 ## 📄 License

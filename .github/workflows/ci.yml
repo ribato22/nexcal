@@ -80,6 +80,21 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends monit python3-aiosmtpd openssh-client openssh-server
           /usr/bin/python3 tests/backup-alerts.py
+      - name: Exercise disk space alerts on two small memory filesystems
+        run: |
+          disks=$(mktemp -d)
+          mkdir "$disks/copies" "$disks/restore"
+          cleanup() {
+            for path in "$disks/restore" "$disks/copies"; do
+              if mountpoint -q "$path"; then sudo umount "$path"; fi
+            done
+            rmdir "$disks/restore" "$disks/copies" "$disks"
+          }
+          trap cleanup EXIT
+          for path in "$disks/copies" "$disks/restore"; do
+            sudo mount -t tmpfs -o size=8m,mode=1777 tmpfs "$path"
+          done
+          /usr/bin/python3 tests/backup-alerts.py --space-only "$disks/copies" "$disks/restore"
       - name: Interrupt and retry a read-only SSH backup transfer
         run: |
           sudo install -d -m 0755 /run/sshd
