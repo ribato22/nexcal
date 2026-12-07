@@ -162,8 +162,8 @@ jobs:
         run: node --test tests/https-first-booking.docker.test.mjs
       - name: Upgrade a clinic from the verified previous release
         env:
-          PREVIOUS_VERSION: '2.18.0'
-          PREVIOUS_ARCHIVE_SHA256: f0ebe823e9a4c03c8293f3f1af0b8231a8ad1a1d95bf7234ae51cc2b61fab131
+          PREVIOUS_VERSION: '2.19.0'
+          PREVIOUS_ARCHIVE_SHA256: 68b33716e92b71f8169333e7d275c285eac4689c656ef938d45f2d5d3f3503e8
         run: |
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"
           mkdir -p "$previous"

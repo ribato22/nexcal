@@ -53,6 +53,7 @@ function deployment() {
   const app = compose(["ps", "-q", "app"]);
   const db = compose(["ps", "-q", "db"]);
   return {
+    dbContainer: db,
     imageId: docker(["inspect", "-f", "{{.Image}}", app]),
     version: appNode('console.log(require("./package.json").version)'),
     volume: docker(["inspect", "-f", '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}', db]),
@@ -78,6 +79,27 @@ function snapshot(expectedBookings = 1, id = bookingId) {
   const balanceDue = booking.total_price - gross;
   assert.equal(balanceDue, 0);
   return { booking, receipts, gross, balanceDue };
+}
+
+// The desk may move this visit several times. Compare every other ledger field
+// with the original paid visit and verify that only its current slot is held.
+function checkReviewedVisit(baseline, hour, revision) {
+  const current = snapshot();
+  const { start_time: originalStart, end_time: originalEnd, ...originalVisit } = baseline.booking;
+  const { start_time: start, end_time: end, ...currentVisit } = current.booking;
+  assert.deepEqual(currentVisit, originalVisit);
+  assert.deepEqual(current.receipts, baseline.receipts);
+  const shift = (hour - 9) * 3_600_000;
+  assert.equal(Date.parse(start + "Z"), Date.parse(originalStart + "Z") + shift);
+  assert.equal(Date.parse(end + "Z"), Date.parse(originalEnd + "Z") + shift);
+  const counts = sql("SELECT reschedule_count, desk_reschedule_count FROM bookings WHERE id = 'upgrade-booking'");
+  assert.equal(counts, revision + "|" + revision, "desk moves must leave the patient change allowance intact");
+  const occupied = sql(`SELECT s.h FROM (VALUES (9), (11), (13)) AS s(h)
+    JOIN bookings b ON b.status IN ('PENDING','CONFIRMED')
+    AND (b.start_time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta') < b.date + make_interval(hours => s.h, mins => 30)
+    AND (b.end_time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta') > b.date + make_interval(hours => s.h)
+    WHERE b.user_id = (SELECT user_id FROM bookings WHERE id = 'upgrade-booking') ORDER BY s.h`);
+  assert.equal(occupied, String(hour), "only the booking's current half-hour is occupied");
 }
 
 function restoreFixtureBackup(baseline) {
@@ -597,6 +619,7 @@ try {
     "2.16.0": { next: "2.17.0", migrations: ["20261204110000_cash_closing_reviews"] },
     "2.17.0": { next: "2.18.0", migrations: [] },
     "2.18.0": { next: "2.19.0", migrations: [] },
+    "2.19.0": { next: "2.19.1", migrations: [] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
@@ -611,9 +634,10 @@ try {
   const checkClosingReview = before.version === "2.16.0";
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
+  const checkStaleReview = before.version === "2.19.0";
   const simulateCheckout = checkCheckout || checkCheckoutRetry || checkReturnVisit;
   const needsCashRefund = checkCashClosing || checkClosingReview;
-  const usesCashFixture = needsCashRefund || checkRestore || checkReturnVisit;
+  const usesCashFixture = needsCashRefund || checkRestore || checkReturnVisit || checkStaleReview;
   const existingAttribution = checkRecovery || checkFollowUp || checkCheckout || checkCheckoutRetry || checkRefundMethod || usesCashFixture;
   const supportsCashierMethod = checkDeactivation || existingAttribution;
   assert.equal(before.imageId, fromId);
@@ -632,7 +656,7 @@ try {
         role:"STAFF",hashedPassword,organizationId:org.id}});
       const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30,dpPercentage:${simulateCheckout ? 50 : 0}}});
       const start = new Date(); start.setDate(start.getDate()+${checkFollowUp ? 1 : 3}); start.setHours(9,0,0,0);
-      await db.schedule.create({data:{userId:user.id,dayOfWeek:start.getDay(),startTime:"09:00",endTime:"12:00"}});
+      await db.schedule.create({data:{userId:user.id,dayOfWeek:start.getDay(),startTime:"09:00",endTime:${JSON.stringify(checkStaleReview ? "14:00" : "12:00")}}});
       await db.booking.create({data:{id:${JSON.stringify(bookingId)},userId:user.id,serviceTypeId:svc.id,
         patientName:${JSON.stringify(patient)},patientPhone:"0000000000",date:new Date(Date.UTC(start.getFullYear(),start.getMonth(),start.getDate())),
         startTime:start,endTime:new Date(+start+1800000),totalPrice:350000,dpAmount:175000,paymentGateway:"MIDTRANS"}});
@@ -694,6 +718,12 @@ try {
   const recoveredDatabase = checkRestore ? restoreFixtureBackup(baseline) : null;
   const missingCheckout = checkCheckoutRetry ? await checkPublicCheckout(baseline, true) : null;
   const occupiedBefore = checkReturnVisit ? prepareReturnVisit() : null;
+  let verifyStaleReview;
+  if (checkStaleReview) {
+    const { prepareStaleReview } = await import("./fixtures/upgrade-schedule-review.mjs");
+    checkReviewedVisit(baseline, 9, 0);
+    verifyStaleReview = await prepareStaleReview({ browser, origin, password, practitionerLogin, patient, bookingId, baseline, sql, appNode });
+  }
   const bookingCount = missingCheckout || occupiedBefore ? 2 : 1;
   env.NEXCAL_IMAGE = toImage;
   env.NEXCAL_TEST_MIDTRANS_CHECKOUT = simulateCheckout ? "1" : "0";
@@ -703,6 +733,7 @@ try {
   assert.equal(after.version, upgrade.next);
   assert.notEqual(after.version, before.version);
   assert.equal(after.imageId, toId);
+  assert.equal(after.dbContainer, before.dbContainer);
   assert.equal(after.volume, before.volume);
   assert.ok(before.migrations.every(m => after.migrations.includes(m)));
   const migrationsInImage = JSON.parse(appNode(`
@@ -803,6 +834,11 @@ try {
   if (checkRecovery) await checkOwnerOperations(context, practitionerContext, originalOwner, originalPractitioner, baseline, grossExport);
   if (checkFollowUp) await checkClinicFollowUp(reportPage, baseline, grossExport);
   if (checkReturnVisit) await checkReceptionistReturnVisit(baseline, occupiedBefore);
+  if (verifyStaleReview) {
+    await verifyStaleReview((hour, revision) => checkReviewedVisit(baseline, hour, revision));
+    assert.deepEqual(await reports(reportPage, baseline), grossExport);
+    await checkDashboard(reportPage, baseline);
+  }
   if (checkCheckout) await checkPublicCheckout(baseline);
   if (missingCheckout) await checkOwnerCheckoutRetry(reportPage, missingCheckout, baseline, checkCheckoutQueue);
   if (checkRefundMethod) {

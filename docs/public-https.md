@@ -36,14 +36,14 @@ Jika klinik sudah menjalankan reverse proxy pada host, arahkan domain HTTPS ke u
 
 ## Periksa pemasangan dan salin alamat integrasi
 
-Untuk menguji akses dari jaringan luar, jalankan image v2.19.0 dari komputer Linux amd64 dengan Docker. Ganti domain dengan alamat klinik. Perintah ini menjalankan pemeriksa HTTPS sebagai proses tunggal.
+Untuk menguji akses dari jaringan luar, jalankan image v2.19.1 dari komputer Linux amd64 dengan Docker. Ganti domain dengan alamat klinik. Perintah ini menjalankan pemeriksa HTTPS sebagai proses tunggal.
 
 ```sh
-docker run --rm --entrypoint node ghcr.io/ribato22/nexcal:2.19.0 \
+docker run --rm --entrypoint node ghcr.io/ribato22/nexcal:2.19.1 \
   scripts/check-public-https.mjs https://reservasi.example.org
 ```
 
-Jika komputer tersebut sudah memiliki checkout v2.19.0 dan Node.js 22 atau lebih baru, jalankan skrip langsung dari direktori proyek.
+Jika komputer tersebut sudah memiliki checkout v2.19.1 dan Node.js 22 atau lebih baru, jalankan skrip langsung dari direktori proyek.
 
 ```sh
 node scripts/check-public-https.mjs https://reservasi.example.org
@@ -74,7 +74,7 @@ Sebelum menerbitkan image, CI memasang klinik kosong, menambahkan layanan gratis
 Untuk mengulang uji di komputer dengan Docker Compose, Chrome, OpenSSL dan dependensi proyek (`npm ci --ignore-scripts`), siapkan image NexCal pilihan serta `postgres:16-alpine` di Docker lokal. Jalankan dari checkout yang memuat tes ini.
 
 ```sh
-NEXCAL_SMOKE_IMAGE=ghcr.io/ribato22/nexcal:2.19.0 node --test tests/https-first-booking.docker.test.mjs
+NEXCAL_SMOKE_IMAGE=ghcr.io/ribato22/nexcal:2.19.1 node --test tests/https-first-booking.docker.test.mjs
 ```
 
 Tes memakai domain dan sertifikat sementara pada komputer penguji. Untuk memeriksa DNS dan sertifikat publik milik klinik, jalankan pemeriksa HTTPS dari jaringan luar seperti dijelaskan di atas.
