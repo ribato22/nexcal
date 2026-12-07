@@ -141,6 +141,32 @@ Setiap opsi dapat dipakai sendiri. Misalnya, `--receipts 2` memeriksa jumlah kui
 
 Arsip lama menampilkan **tidak tersedia** untuk data yang belum didukung versinya. Jika Anda meminta pembanding untuk data tersebut, atau jika nilainya berbeda, skrip menyebutkan bagian yang gagal dan keluar dengan kode selain nol. Arsip rusak atau kegagalan pemulihan juga menghasilkan kode galat. Latihan ini memakai kontainer baru tanpa akses jaringan, memakai volume tersendiri, dan menghapus keduanya saat selesai. Untuk menyiapkan basis data pengganti yang akan dipakai klinik, ikuti prosedur berikut.
 
+### Jadwalkan uji pulih mingguan
+
+Di server pemulihan Linux, jadwalkan pemulihan cadangan lengkap terbaru ke PostgreSQL 16 sementara. Pilih waktu setelah penyalinan SSH dan saat ruang disk cukup untuk satu basis data tambahan. Contoh berjalan setiap Minggu pukul 04.15 waktu server. Tetap aktifkan pemeriksaan usia 26 jam agar operator juga mengetahui jika server klinik berhenti mengirim cadangan baru.
+
+Pilih akun lokal yang dapat membaca salinan dan sudah bisa menjalankan Docker untuk latihan. Contoh memakai `nexcal-recovery`. Dari checkout yang memuat fitur ini, pasang skrip dan siapkan lokasi status privat yang berbeda untuk setiap klinik. Untuk Docker rootless, gunakan alamat socket Docker milik akun itu dalam lingkungan cron dan ketika menguji manual.
+
+```sh
+sudo install -D -m 0755 scripts/weekly-restore.py /usr/local/lib/nexcal/weekly-restore.py
+sudo install -m 0755 scripts/restore-drill.sh /usr/local/lib/nexcal/restore-drill.sh
+sudo install -d -m 0700 -o nexcal-recovery /var/lib/nexcal/weekly-restore
+sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py run /srv/cadangan/klinik /var/lib/nexcal/weekly-restore
+sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py check /var/lib/nexcal/weekly-restore
+```
+
+Periksa hasil percobaan pertama, nama cadangan, waktu UTC dan durasinya. Jika latihan gagal, lihat keluaran perintah `run` untuk pesan dari Docker atau PostgreSQL. Pilih jadwal, akun dan jalur yang sesuai pada [contoh cron](../deploy/cron/nexcal-weekly-restore). Untuk mengaktifkan email, sesuaikan alamat pengelola dan direktori status pada [aturan Monit](../deploy/monit/nexcal-weekly-restore). Gunakan relay SMTP yang sama dengan [peringatan cadangan](#peringatan-email-untuk-pengelola).
+
+```sh
+sudo install -m 0644 deploy/cron/nexcal-weekly-restore /etc/cron.d/nexcal-weekly-restore
+sudo install -m 0600 deploy/monit/nexcal-weekly-restore /etc/monit/conf-available/nexcal-weekly-restore
+sudoedit /etc/monit/conf-available/nexcal-weekly-restore
+sudo ln -s /etc/monit/conf-available/nexcal-weekly-restore /etc/monit/conf-enabled/nexcal-weekly-restore
+sudo monit -t && sudo systemctl reload monit
+```
+
+Monit mengirim peringatan saat latihan gagal atau ketika sudah lebih dari delapan hari sejak keberhasilan terakhir. Jeda satu hari memberi kelonggaran sesudah jadwal mingguan. Jika status kembali sehat setelah latihan berikutnya, pengelola menerima satu email pemulihan. Untuk mengulang setelah memperbaiki penyebabnya, jalankan lagi perintah `run` dan `check` di atas. Angka pembanding seperti `1 350000 --paid-bookings 1 --receipts 2` hanya digunakan saat catatan untuk cadangan tersebut memang diketahui.
+
 ## Restore into a fresh volume
 
 Use the same NexCal revision and PostgreSQL major version as the source. Set `archive_dir` to the directory recovered from backup storage. The commands create a new Compose project and start only its database. The source app and its volume continue serving the clinic.

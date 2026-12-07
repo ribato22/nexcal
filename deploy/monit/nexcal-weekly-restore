@@ -1,0 +1,5 @@
+check program nexcal-weekly-restore with path "/usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py check /var/lib/nexcal/weekly-restore"
+    with timeout 30 seconds
+    every 5 cycles
+    if status != 0 then alert
+    alert operator@example.invalid only on { status, timeout }

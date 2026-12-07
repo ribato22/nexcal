@@ -96,9 +96,11 @@ test("a receptionist rehearses a return visit when 10:30 is occupied", { timeout
           if (!targetDate.startsWith(format(new Date(), "yyyy-MM"))) await page.getByRole("button", { name: "Bulan berikutnya" }).click();
           await page.getByRole("button", { name: targetLabel, exact: true }).click();
           const slots = page.getByRole("region", { name: "Pilih waktu" });
-          const occupied = slots.getByRole("button", { name: "10:30", exact: true });
+          await slots.getByRole("heading", { name: "Jam kunjungan (Asia/Jakarta)", exact: true }).waitFor();
+          const occupied = slots.getByRole("button", { name: "10:30 Tidak tersedia", exact: true });
           await occupied.waitFor();
           assert.ok(await occupied.isDisabled());
+          assert.ok(await occupied.getByText("Tidak tersedia", { exact: true }).isVisible());
           if (directory && variant === "prototipe") {
             await occupied.scrollIntoViewIfNeeded();
             await page.screenshot({ path: join(directory, "slot-kunjungan-ulang-" + screen + ".png"),

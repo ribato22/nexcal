@@ -285,10 +285,16 @@ export function BookingWizard({ providers, schedulingZone, todayLabel }: { provi
                   </summary>
                   {calendarOpen && <CalendarPicker selected={date} onSelect={chooseDate} todayLabel={todayLabel} />}
                 {calendarOpen && date && <section className="pt-times" aria-label="Pilih waktu">
-                  <h3>Waktu tersedia <small className="pt-help">({schedulingZone})</small></h3>
+                  <h3>Jam kunjungan <small className="pt-help">({schedulingZone})</small></h3>
                   {slotsLoading ? <p role="status" className="pt-note">Memuat jadwal…</p> : slotError ? <div role="alert" className="pt-note">{slotError} <button onClick={() => {setSlotsLoading(true); setSlotRetry(value => value + 1);}}>Coba lagi</button></div>
-                    : slots.some(slot => slot.available) ? <div className="pt-time-grid">{slots.map(slot => <button key={slot.startTime} type="button" aria-pressed={slot.startTime === time} disabled={!slot.available} onClick={() => { setSuggested(null); setTime(slot.startTime); }}>{slot.startTime}</button>)}</div>
-                    : <p role="status" className="pt-note">{slots.length ? "Semua slot telah terisi." : "Tidak ada jadwal operasional pada tanggal ini."} Pilih tanggal lain.</p>}
+                    : slots.some(slot => slot.available) ? <div className="pt-time-grid">{slots.map(slot => (
+                      <button key={slot.startTime} type="button" aria-pressed={slot.startTime === time} disabled={!slot.available}
+                        onClick={() => { setSuggested(null); setTime(slot.startTime); }}>
+                        {slot.startTime}
+                        {!slot.available && <small>Tidak tersedia</small>}
+                      </button>
+                    ))}</div>
+                    : <p role="status" className="pt-note">{slots.length ? "Tidak ada jam yang tersedia." : "Tidak ada jadwal operasional pada tanggal ini."} Pilih tanggal lain.</p>}
                 </section>}
                 </details>
                 {!calendarOpen && slotsLoading && <p role="status" className="pt-help pt-slot-feedback">Memeriksa jadwal pilihan…</p>}

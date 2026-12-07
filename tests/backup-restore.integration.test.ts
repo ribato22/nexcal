@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import Module, { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -128,6 +128,35 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     assert.equal(failed.stdout.trim(), "");
     assert.deepEqual(readdirSync(backupRoot).sort(), successful);
   });
+  await t.test("weekly drill rejects a checksum-valid unreadable archive and recovers on the next copy",
+    { skip: process.platform !== "linux" }, () => {
+      const copies = join(root, "recovery copies");
+      const state = join(root, "weekly state");
+      const broken = join(copies, "nexcal-20240101T010000Z-broken00");
+      const latest = join(copies, "nexcal-20240101T010001Z-healthy0");
+      const weekly = (...args: string[]) => spawnSync("python3", ["scripts/weekly-restore.py", ...args], { encoding: "utf8" });
+      mkdirSync(broken, { recursive: true });
+      const stamp = readFileSync(join(dir, "backup-started-at.utc"), "utf8");
+      const files = { "clinic.dump": "unreadable PostgreSQL archive", "backup-started-at.utc": stamp };
+      const entries = Object.entries(files).map(([file, contents]) => {
+        writeFileSync(join(broken, file), contents);
+        return `${createHash("sha256").update(contents).digest("hex")}  ${file}\n`;
+      });
+      writeFileSync(join(broken, "SHA256SUMS"), entries.join(""));
+      assert.ok(execFileSync("sh", ["scripts/check-backup.sh", copies], { encoding: "utf8" }).includes(basename(broken)));
+      const rejected = weekly("run", copies, state);
+      assert.equal(rejected.status, 1, rejected.stderr);
+      assert.match(rejected.stderr, /pg_restore:/);
+      assert.equal(weekly("check", state).status, 1);
+      cpSync(dir, latest, { recursive: true });
+      const result = weekly("run", copies, state, "1", "350000", "--paid-bookings", "1", "--receipts", "2");
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /Jumlah kuitansi: 2\b/);
+      assert.match(result.stdout, /Penerimaan bruto bertanggal \(IDR\): 350000\b/);
+      const health = weekly("check", state);
+      assert.equal(health.status, 0, health.stderr);
+      assert.ok(health.stdout.includes(basename(latest)), health.stdout);
+    });
   await t.test("operator drill validates the snapshot, totals and expected counts", { skip: !hasShell }, () => {
     const manifest = join(dir, "SHA256SUMS");
     const metadata = join(dir, "backup-started-at.utc");
