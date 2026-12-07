@@ -34,11 +34,16 @@ interface Props {
   rescheduleCount: number;
   earliestDate: string;
   schedulingZone: string;
+  scheduleRevision: number;
+  scheduleLabel: string;
 }
 
-export default function PatientPortalClient({ token, canCancel, canReschedule, reason, bookingStatus, rescheduleCount, earliestDate, schedulingZone }: Props) {
+type PatientAction = "reschedule" | "cancel";
+
+export default function PatientPortalClient({ token, canCancel, canReschedule, reason, bookingStatus, rescheduleCount, earliestDate, schedulingZone, scheduleRevision, scheduleLabel }: Props) {
   const router = useRouter();
-  const [action, setAction] = useState<"reschedule" | "cancel" | null>(null);
+  const [intent, setIntent] = useState<{ action: PatientAction; revision: number } | null>(null);
+  const [rejectedRevision, setRejectedRevision] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -50,33 +55,50 @@ export default function PatientPortalClient({ token, canCancel, canReschedule, r
   const feedback = useRef<HTMLParagraphElement>(null);
   const rescheduleButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
-  const previousAction = useRef<typeof action>(null);
+  const previousAction = useRef<PatientAction | null>(null);
   const active = ["PENDING", "CONFIRMED"].includes(bookingStatus);
+  // A server refresh can update the appointment while its old confirmation form is open.
+  const changedWhileEditing = intent !== null && intent.revision !== scheduleRevision;
+  const action = intent && !changedWhileEditing ? intent.action : null;
+  const waitingForSchedule = rejectedRevision === scheduleRevision;
+  const reviewSchedule = rejectedRevision !== null || (changedWhileEditing && !loading);
 
   useEffect(() => {
     if (action) {
+      if (previousAction.current !== action) heading.current?.focus();
       previousAction.current = action;
-      heading.current?.focus();
-    } else if (previousAction.current) {
+    } else if (success || reviewSchedule) {
+      feedback.current?.focus();
+      previousAction.current = null;
+    } else if (previousAction.current && !loading) {
       const trigger = previousAction.current === "reschedule" ? rescheduleButton : cancelButton;
-      (success ? feedback.current : trigger.current)?.focus();
+      trigger.current?.focus();
       previousAction.current = null;
     }
-  }, [action, success]);
+  }, [action, success, reviewSchedule, loading]);
 
-  function edit(next: typeof action) {
+  function edit(next: PatientAction | null) {
     lookup.current++;
     setDate(""); setTime(""); setChoices(null);
-    setAction(next); setError(""); setSuccess("");
+    setIntent(next ? { action: next, revision: scheduleRevision } : null);
+    setRejectedRevision(null); setError(""); setSuccess("");
+  }
+
+  function reviewLatest(revision: number) {
+    edit(null);
+    setRejectedRevision(revision);
+    router.refresh();
   }
 
   async function loadTimes(day: string) {
     const request = ++lookup.current;
     setDate(day); setTime(""); setChoices(null);
-    if (!day) return;
+    if (!day || !intent || changedWhileEditing) return;
     try {
-      const result = await getRescheduleTimes(token, day);
-      if (request === lookup.current) setChoices(result);
+      const result = await getRescheduleTimes(token, day, intent.revision);
+      if (request !== lookup.current) return;
+      if (result.scheduleChanged) { reviewLatest(intent.revision); return; }
+      setChoices(result);
     } catch {
       if (request === lookup.current) setChoices({ times: [], error: "Jadwal belum dapat dimuat. Periksa koneksi dan coba lagi." });
     }
@@ -84,29 +106,37 @@ export default function PatientPortalClient({ token, canCancel, canReschedule, r
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (loading || !action) return;
+    if (loading || !action || !intent) return;
     setError(""); setSuccess(""); setLoading(true);
+    lookup.current++;
     try {
-      const result = action === "cancel" ? await cancelBookingByPatient(token) : await rescheduleBookingByPatient(token, date, time);
+      const result = action === "cancel" ? await cancelBookingByPatient(token, intent.revision)
+        : await rescheduleBookingByPatient(token, date, time, intent.revision);
+      if (result.scheduleChanged) { reviewLatest(intent.revision); return; }
       if (!result.success) {
         setError(result.error || "Perubahan belum tersimpan. Silakan coba lagi.");
         if (action === "reschedule") void loadTimes(date);
         return;
       }
       setSuccess(action === "cancel" ? "Reservasi berhasil dibatalkan." : "Jadwal berhasil diubah.");
-      setAction(null); setDate(""); setTime(""); router.refresh();
+      setIntent(null); setDate(""); setTime(""); router.refresh();
     } catch {
       setError("Perubahan belum dapat dikirim. Periksa koneksi dan coba lagi.");
     } finally { setLoading(false); }
   }
 
-  if (!active && !success) return null;
+  if (!active && !success && !reviewSchedule) return null;
   return <div className="pt-management">
     {success && <p ref={feedback} tabIndex={-1} className="pt-note" role="status">{success}</p>}
+    {reviewSchedule && <p ref={feedback} tabIndex={-1} className="pt-note" role="alert">
+      Jadwal reservasi Anda sudah berubah. {waitingForSchedule
+        ? <>Memuat jadwal terbaru… <button type="button" onClick={() => router.refresh()}>Muat ulang jadwal</button></>
+        : <>Jadwal terbaru Anda adalah {scheduleLabel}. Periksa jadwal ini sebelum memilih tindakan baru.</>}
+    </p>}
     {active && <>
       {reason && <p className="pt-note">{reason}</p>}
       {!canReschedule && canCancel && rescheduleCount >= 1 && <p className="pt-help">Anda sudah pernah mengubah jadwal. Untuk bantuan, hubungi pengelola.</p>}
-      {!action && (canCancel || canReschedule) && <div className="pt-options">
+      {!action && !loading && !waitingForSchedule && (canCancel || canReschedule) && <div className="pt-options">
         {canReschedule && <button ref={rescheduleButton} type="button" className="pt-secondary" onClick={() => edit("reschedule")}>Jadwalkan ulang</button>}
         {canCancel && <button ref={cancelButton} type="button" className="pt-text-button pt-danger-text" onClick={() => edit("cancel")}>Batalkan reservasi</button>}
       </div>}

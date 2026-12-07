@@ -24,6 +24,8 @@ export default async function ManageBookingPage({ params }: { params: Promise<{ 
   const modification = patientBookingPermissions(booking);
   const date = fromDatabaseDate(booking.date);
   const schedulingZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const dayLabel = format(date, "EEEE, d MMMM yyyy", { locale: localeId });
+  const timeLabel = `${formatBookingTime(booking.startTime, schedulingZone)} – ${formatBookingTime(booking.endTime, schedulingZone)} ${schedulingZone}`;
   const active = ["PENDING", "CONFIRMED"].includes(booking.status);
   return (
     <div className="pt-world">
@@ -37,7 +39,7 @@ export default async function ManageBookingPage({ params }: { params: Promise<{ 
           <section className="pt-sheet" aria-label="Detail reservasi">
             <div className="pt-appointment">
               <time dateTime={format(date, "yyyy-MM-dd")}><span>{format(date, "MMM", { locale: localeId })}</span><strong>{format(date, "d")}</strong></time>
-              <div><h2>{booking.serviceType.name}</h2><p>{format(date, "EEEE, d MMMM yyyy", { locale: localeId })}</p><p>{formatBookingTime(booking.startTime, schedulingZone)} – {formatBookingTime(booking.endTime, schedulingZone)} {schedulingZone}</p></div>
+              <div><h2>{booking.serviceType.name}</h2><p>{dayLabel}</p><p>{timeLabel}</p></div>
             </div>
             <dl className="pt-details">
               <DetailLine label="Praktisi">{booking.user.name}</DetailLine>
@@ -57,7 +59,8 @@ export default async function ManageBookingPage({ params }: { params: Promise<{ 
                   ? "Hubungi pengelola untuk memperoleh tautan Google Meet."
                   : "Tautan Google Meet akan muncul setelah reservasi Anda dikonfirmasi."}</p>}
             {active && <PatientReminderControl token={token} optedIn={booking.whatsappReminderOptIn} />}
-            <PatientPortalClient token={token} canCancel={modification.canCancel} canReschedule={modification.canReschedule}
+            <PatientPortalClient key={booking.id} token={token} canCancel={modification.canCancel} canReschedule={modification.canReschedule}
+              scheduleRevision={booking.scheduleRevision} scheduleLabel={`${dayLabel}, pukul ${timeLabel}`}
               reason={modification.reason} bookingStatus={booking.status} rescheduleCount={booking.rescheduleCount}
               earliestDate={format(earliestPatientChange(), "yyyy-MM-dd")} schedulingZone={schedulingZone} />
           </section>

@@ -51,6 +51,7 @@ jobs:
       - run: node --import tsx --test tests/first-booking-browser.test.ts
       - run: npm run test:booking-browser
       - run: node --import tsx --test tests/receptionist-browser.test.ts
+      - run: node --import tsx --test tests/patient-schedule-review.browser.test.ts
       - run: node --import tsx --test tests/booking-transfer-browser.test.ts
       - run: node --import tsx --test tests/return-visit-study.browser.test.ts
       - run: node --import tsx --test tests/receptionist-return-booking.browser.test.ts

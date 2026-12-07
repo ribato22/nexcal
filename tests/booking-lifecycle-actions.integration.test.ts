@@ -68,7 +68,14 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   assert.equal((await updateBookingStatus(command)).success, true);
   assert.deepEqual((await read()).lifecycleJobs, accepted.lifecycleJobs);
   const token = accepted.managementToken;
-  const moved = await rescheduleBookingByPatient(token, day, "10:30");
+  // A tab opened before revisions existed sends no final argument, even for a brand-new booking.
+  // @ts-expect-error Exercise the old cancellation request.
+  assert.equal((await cancelBookingByPatient(token)).scheduleChanged, true);
+  // @ts-expect-error Exercise the old reschedule request.
+  assert.equal((await rescheduleBookingByPatient(token, day, "10:30")).scheduleChanged, true);
+  assert.equal((await cancelBookingByPatient(token, NaN)).scheduleChanged, true);
+  assert.equal((await rescheduleBookingByPatient(token, day, "10:30", -1)).scheduleChanged, true);
+  const moved = await rescheduleBookingByPatient(token, day, "10:30", accepted.rescheduleCount);
   assert.ok(moved.success, moved.error);
   const afterMove = await read();
   assert.equal(afterMove.confirmationRequested, true);
@@ -78,7 +85,7 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   // Older rows can contain a leftover Meet URL even while pending or cancelled.
   await prisma.booking.update({ where: { id: bookingId }, data: { meetingUrl: "https://meet.google.com/abc-defg-hij" } });
   assert.equal((await getBookingByToken(token))?.meetingUrl, null);
-  assert.equal((await cancelBookingByPatient(token)).success, true);
+  assert.equal((await cancelBookingByPatient(token, afterMove.rescheduleCount)).success, true);
   const cancelled = await read();
   assert.equal(cancelled.status, "CANCELLED");
   assert.equal(cancelled.confirmationRequested, false);
