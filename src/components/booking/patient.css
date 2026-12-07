@@ -126,6 +126,9 @@
 .pt-time-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 7px; }
 .pt-time-grid button { border: 1px solid var(--nc-line); }
 .pt-time-grid button:disabled { text-decoration: line-through; }
+.pt-calendar-disclosure .pt-time-grid { grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); }
+.pt-calendar-disclosure .pt-time-grid button:disabled { opacity: 1; color: var(--nc-muted); background: var(--nc-canvas); border-style: dashed; text-decoration: none; }
+.pt-time-grid small { display: block; font-size: 12px; line-height: 1.25; }
 .pt-form { display: flex; flex-direction: column; align-items: stretch; }
 .pt-form label { font-size: 14px; font-weight: 600; margin: 17px 0 7px; }
 .pt-form label:first-of-type { margin-top: 4px; }
