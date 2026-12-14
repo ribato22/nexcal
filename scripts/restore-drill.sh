@@ -5,6 +5,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
   fail 'Penggunaan: sh scripts/restore-drill.sh DIREKTORI-CADANGAN [JUMLAH-RESERVASI [BRUTO-IDR]]
   [--paid-bookings N] [--receipts N] [--refunds N] [--refund-total IDR]
+  [--net IDR] [--overpayment-reviews N] [--closed-overpayments N]
   [--closings N] [--reviews N] [--closing-variance IDR]'
 }
 nonnegative() {
@@ -15,6 +16,7 @@ backup=$1
 shift
 expected_bookings='' expected_gross='' expected_paid='' expected_receipts='' expected_refunds=''
 expected_refund_total='' expected_closings='' expected_reviews='' expected_variance=''
+expected_net='' expected_overpayment_reviews='' expected_closed_overpayments=''
 while [ "$#" -gt 0 ]; do
   case "$1" in --*) break ;; esac
   if [ -z "$expected_bookings" ]; then
@@ -36,7 +38,8 @@ while [ "$#" -gt 0 ]; do
   case "$seen" in *" $option "*) fail "Pembanding $option diberikan lebih dari sekali." ;; esac
   case "$option" in
     --paid-bookings|--receipts|--refunds|--refund-total|--closings|--reviews) nonnegative "$value" "$option" ;;
-    --closing-variance)
+    --overpayment-reviews|--closed-overpayments) nonnegative "$value" "$option" ;;
+    --closing-variance|--net)
       case "$value" in
         +*) value=${value#+}; nonnegative "$value" "$option" ;;
         -*) nonnegative "${value#-}" "$option"; [ "$value" != -0 ] || value=0 ;;
@@ -49,6 +52,9 @@ while [ "$#" -gt 0 ]; do
     --receipts) expected_receipts=$value ;;
     --refunds) expected_refunds=$value ;;
     --refund-total) expected_refund_total=$value ;;
+    --net) expected_net=$value ;;
+    --overpayment-reviews) expected_overpayment_reviews=$value ;;
+    --closed-overpayments) expected_closed_overpayments=$value ;;
     --closings) expected_closings=$value ;;
     --reviews) expected_reviews=$value ;;
     --closing-variance) expected_variance=$value ;;
@@ -100,12 +106,15 @@ docker exec "$container" pg_restore --exit-on-error --single-transaction --no-ow
   -U postgres -d postgres /tmp/clinic.dump
 
 # Older archives predate several ledger tables. An absent figure is distinct from
-# a measured zero. Keep all queries in one psql invocation and scan each table once.
+# a measured zero. Only aggregate results leave the isolated database.
 summary=$(docker exec -i "$container" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL'
 SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
                  AND table_name = 'bookings' AND column_name = 'payment_status') AS has_status,
        to_regclass('public.payment_receipts') IS NOT NULL AS has_receipts,
        to_regclass('public.payment_refunds') IS NOT NULL AS has_refunds,
+       to_regclass('public.overpayment_reviews') IS NOT NULL AS has_overpayments,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+                 AND table_name = 'bookings' AND column_name = 'midtrans_review_reason') AS has_reason,
        to_regclass('public.daily_cash_closings') IS NOT NULL AS has_closings,
        to_regclass('public.daily_cash_closing_reviews') IS NOT NULL AS has_reviews
 \gset
@@ -136,6 +145,46 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
 \else
   \echo -
 \endif
+\if :has_overpayments
+  -- Aggregate refunds first so split transfers never multiply the receipt amount.
+  WITH per_receipt AS (
+    SELECT r.booking_id, r.source, r.amount, r.received_at, coalesce(sum(f.amount), 0) AS refunded
+      FROM public.payment_receipts r LEFT JOIN public.payment_refunds f ON f.receipt_id = r.id
+     GROUP BY r.id
+  ), ledger AS (
+    SELECT booking_id, count(*) AS receipts, sum(refunded) AS refunded,
+           sum(amount) FILTER (WHERE received_at IS NOT NULL) AS dated_gross,
+           bool_and(refunded BETWEEN 0 AND amount) AS within_balance,
+           max(amount) FILTER (WHERE source = 'MANUAL') AS cashier,
+           max(amount) FILTER (WHERE source = 'MIDTRANS') AS deposit
+      FROM per_receipt GROUP BY booking_id
+  ), cases AS (
+    SELECT v.booking_id IS NOT NULL AS recorded,
+           b.payment_status = 'PAID' AND b.midtrans_review_reason IS NULL AS closed,
+           b.payment_status = 'REVIEW' AND b.midtrans_review_reason = 'GATEWAY' AS disputed,
+           b.payment_gateway = 'MIDTRANS' AND NOT b.legacy_payment_review
+             AND b.dp_amount > 0 AND b.dp_amount < b.total_price
+             AND l.cashier = b.total_price AND l.deposit = b.dp_amount AS full_plus_dp,
+           l.receipts = 2 AND l.within_balance AND l.dated_gross = v.gross
+             AND v.refunded = b.dp_amount AND v.gross - v.refunded = b.total_price
+             -- Later refunds can reduce current net without changing the owner's snapshot.
+             AND l.refunded >= v.refunded AND v.reviewed_at IS NOT NULL
+             AND btrim(v.reviewed_by_name) <> '' AND btrim(v.note) <> '' AS matches_review,
+           b.payment_status = 'PAID' AS paid
+      FROM public.bookings b
+      LEFT JOIN ledger l ON l.booking_id = b.id
+      LEFT JOIN public.overpayment_reviews v ON v.booking_id = b.id
+  )
+  SELECT count(*) FILTER (WHERE recorded), count(*) FILTER (WHERE recorded AND closed),
+         count(*) FILTER (WHERE (recorded AND (closed OR disputed) AND full_plus_dp AND matches_review) IS NOT TRUE)
+    FROM cases
+   WHERE recorded OR (paid AND full_plus_dp);
+\elif :has_reason
+  -- The reason column and the review table were introduced in the same migration.
+  \echo -|-|1
+\else
+  \echo -|-|0
+\endif
 SQL
 )
 {
@@ -144,6 +193,7 @@ SQL
   IFS='|' read -r refunds refund_total
   IFS='|' read -r closings variance
   read -r reviews
+  IFS='|' read -r overpayment_reviews closed_overpayments invalid_overpayments
 } <<EOF
 $summary
 EOF
@@ -165,6 +215,15 @@ metric 'Penerimaan bruto bertanggal (IDR)' "$gross" "$expected_gross"
 metric 'Penerimaan historis tanpa tanggal (entri)' "$undated" ''
 metric 'Jumlah pengembalian' "$refunds" "$expected_refunds"
 metric 'Total pengembalian (IDR)' "$refund_total" "$expected_refund_total"
+net='-'
+if [ "$gross" != '-' ] && [ "$refund_total" != '-' ]; then net=$((gross - refund_total)); fi
+metric 'Penerimaan neto (IDR)' "$net" "$expected_net"
+metric 'Riwayat penutupan kelebihan bayar' "$overpayment_reviews" "$expected_overpayment_reviews"
+metric 'Kasus kelebihan bayar tetap ditutup' "$closed_overpayments" "$expected_closed_overpayments"
+if [ "$invalid_overpayments" != 0 ]; then
+  printf '%s\n' 'Riwayat penutupan kelebihan bayar tidak lengkap atau tidak cocok dengan pembayaran.' >&2
+  mismatch=1
+fi
 metric 'Jumlah tutup kas' "$closings" "$expected_closings"
 metric 'Total selisih asli tutup kas (IDR)' "$variance" "$expected_variance"
 metric 'Jumlah catatan pemeriksaan' "$reviews" "$expected_reviews"
