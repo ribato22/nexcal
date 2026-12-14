@@ -45,6 +45,7 @@ model Organization {
   outboundWebhook OutboundWebhook?
   dailyCashClosings DailyCashClosing[]
   waitlistEntries WaitlistEntry[]
+  waitlistEvents WaitlistEvent[]
 
   @@map("organizations")
 }
@@ -97,6 +98,7 @@ model User {
   cashClosingReviews     DailyCashClosingReview[]
   overpaymentReviews     OverpaymentReview[]
   expiredDepositReviews  ExpiredDepositReview[]
+  waitlistEvents         WaitlistEvent[]
 
   @@map("users")
 }
@@ -135,6 +137,8 @@ model ServiceType {
 
 model WaitlistEntry {
   id             String       @id @default(cuid())
+  lastEventId    String?      @unique @map("last_event_id")
+  lastEvent      WaitlistEvent? @relation(fields: [lastEventId], references: [id], onDelete: SetNull)
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   serviceTypeId  String       @map("service_type_id")
@@ -147,6 +151,36 @@ model WaitlistEntry {
   @@unique([serviceTypeId, startTime, patientPhone])
   @@index([organizationId, startTime, createdAt])
   @@map("waitlist_entries")
+}
+
+enum WaitlistEventKind {
+  CLAIMED
+  TAKEN_OVER
+  WAITING
+  RELEASED
+  DECLINED
+  BOOKED
+  REMOVED
+}
+
+// Keep the audit trail after a patient leaves the queue. No name or phone is copied.
+model WaitlistEvent {
+  id             String            @id @default(cuid())
+  organizationId String            @map("organization_id")
+  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  entryId        String            @map("entry_id")
+  currentFor     WaitlistEntry?
+  actorId        String?           @map("actor_id")
+  actor          User?             @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  kind           WaitlistEventKind
+  startTime      DateTime          @map("start_time")
+  serviceName    String            @map("service_name")
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt      DateTime?         @map("expires_at") @db.Timestamptz(3)
+
+  @@index([organizationId, createdAt, id])
+  @@index([organizationId, expiresAt])
+  @@map("waitlist_events")
 }
 
 // ============================================================

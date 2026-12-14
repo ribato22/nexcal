@@ -126,6 +126,7 @@ test("a patient joins a full slot from desktop and mobile without duplicating th
   await staff.goto(url + "/admin/waitlist");
   await staff.getByText(name, { exact: true }).waitFor();
   await staff.getByText("Masih penuh", { exact: true }).waitFor();
-  assert.equal(await staff.locator('a[href="tel:' + international + '"]').count(), 1);
+  assert.equal(await staff.locator('a[href^="tel:"]').count(), 0);
+  assert.equal(await staff.getByRole("button", { name: "Saya hubungi" }).count(), 0);
   assert.equal(await staff.getByRole("button", { name: "Buat reservasi" }).count(), 0);
 });

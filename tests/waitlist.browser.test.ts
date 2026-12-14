@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { hash } from "bcryptjs";
 import { addDays, addMinutes, format, setHours, startOfDay } from "date-fns";
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Page, type Route } from "playwright-core";
 import { toDatabaseDate } from "../src/lib/booking-date";
 
 async function capture(page: Page, filename: string) {
@@ -18,7 +18,81 @@ async function capture(page: Page, filename: string) {
   await page.screenshot({ path: join(directory, filename), fullPage: true, animations: "disabled", style: "nextjs-portal {display:none}" });
 }
 
-test("the front desk checks a cancellation, contacts the first patient and books once after consent",
+const queue = (view: Page) => view.getByRole("region", { name: "Antrean pasien" });
+const row = (view: Page, name: string) => queue(view).getByRole("listitem").filter({ hasText: name });
+const contact = (view: Page) => queue(view).getByRole("button", { name: "Telepon pasien", exact: true });
+const alert = (view: Page) => view.getByRole("alert").filter({ hasText: /antrean|petugas|penanganan/i });
+const action = (view: Page, name: string) => view.getByRole("button", { name, exact: true });
+
+// Let both users submit the same contact decision before either server action can update the list.
+async function raceContact(pages: Page[]) {
+  const pattern = "**/admin/waitlist*";
+  const requests = pages.map(() => Promise.withResolvers<Route>());
+  const gates = requests.map(({ resolve }) => (route: Route) => {
+    const request = route.request();
+    if (request.method() !== "POST" || !request.headers()["next-action"]) return route.continue();
+    resolve(route);
+  });
+  await Promise.all(pages.map((view, i) => view.route(pattern, gates[i])));
+  const timeout = setTimeout(() => requests.forEach(r => r.reject(Error("Both contact requests must arrive"))), 30_000);
+  try {
+    await Promise.all([
+      Promise.all(requests.map(r => r.promise)).then(routes => Promise.all(routes.map(route => route.continue()))),
+      ...pages.map(view => action(view, "Saya hubungi").click()),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+    await Promise.all(pages.map((view, i) => view.unroute(pattern, gates[i])));
+  }
+  await Promise.all(pages.map(view => contact(view).or(alert(view)).first().waitFor()));
+  const results = await Promise.all(pages.map(view => contact(view).count()));
+  assert.deepEqual([...results].sort(), [0, 1], "Only one receptionist can call the first patient");
+  return results.indexOf(1);
+}
+
+async function confirmConsent(view: Page, patient: string) {
+  await action(view, "Buat reservasi").click();
+  const dialog = view.getByRole("dialog");
+  await dialog.getByText(patient, { exact: true }).waitFor();
+  assert.match((await dialog.innerText()).replace(/\s/g, ""), /Rp350\.000/);
+  assert.equal(await action(view, "Simpan reservasi").isDisabled(), true);
+  await dialog.getByRole("checkbox").check();
+}
+
+// A second tab of the same account must ask the server again before opening the phone app.
+async function releaseWithStaleTab(owner: Page) {
+  const stale = await owner.context().newPage();
+  try {
+    await stale.goto(owner.url());
+    await contact(stale).waitFor();
+    assert.doesNotMatch(await stale.content(), /812345678|href="tel:/);
+    await action(owner, "Lepaskan").click();
+    await row(owner, "Ayu Simulasi").getByRole("button", { name: "Saya hubungi" }).waitFor();
+
+    // Stop even a regressed server from passing a dialable number to the browser.
+    let responseText = "";
+    await stale.route("**/admin/waitlist*", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const response = await route.fetch();
+      responseText = await response.text();
+      if (/812345678|tel:/.test(responseText)) return route.abort();
+      await route.fulfill({ response });
+    });
+    const navigation = await stale.context().newCDPSession(stale);
+    await navigation.send("Page.enable");
+    let dialled = false;
+    navigation.on("Page.frameRequestedNavigation", ({ url }) => { if (url.startsWith("tel:")) dialled = true; });
+    await contact(stale).click();
+    await alert(stale).waitFor();
+    await action(stale, "Saya hubungi").waitFor();
+    assert.match(responseText, /antrean|penanganan/i);
+    assert.doesNotMatch(responseText, /812345678|tel:/);
+    assert.equal(dialled, false);
+    assert.equal(await contact(stale).count(), 0);
+  } finally { await stale.close(); }
+}
+
+test("two receptionists coordinate a single contact and hand off a cancelled slot safely",
   { timeout: 240_000 }, async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Use a migrated disposable database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
@@ -35,9 +109,10 @@ test("the front desk checks a cancellation, contacts the first patient and books
     } finally { await prisma.$disconnect(); }
   });
   const password = randomUUID();
-  const desk = await prisma.user.create({ data: {
-    ...members, role: "RECEPTIONIST", name: "Rani", hashedPassword: await hash(password, 4), email: randomUUID() + "@example.invalid",
-  } });
+  const hashedPassword = await hash(password, 4);
+  const desks = await Promise.all(["Rani", "Dita"].map(name => prisma.user.create({ data: {
+    ...members, role: "RECEPTIONIST", name, hashedPassword, email: randomUUID() + "@example.invalid",
+  } })));
   const startTime = setHours(addDays(startOfDay(new Date()), 3), 9);
   const provider = await prisma.user.create({ data: {
     ...members, role: "STAFF", name: "Dr. Intan", email: randomUUID() + "@example.invalid", hashedPassword: "unused",
@@ -65,14 +140,23 @@ test("the front desk checks a cancellation, contacts the first patient and books
   const browser = await chromium.launch(process.env.NEXCAL_BROWSER_EXECUTABLE
     ? { executablePath: process.env.NEXCAL_BROWSER_EXECUTABLE } : { channel: "chrome" });
   t.after(() => browser.close());
-  const page = await browser.newPage({ timezoneId: "Asia/Jakarta", locale: "id-ID", reducedMotion: "reduce",
-    viewport: { width: 1440, height: 960 } });
-  await page.goto(url + "/login");
-  await page.getByLabel("Email", { exact: true }).fill(desk.email);
-  await page.getByLabel("Kata sandi", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Masuk", exact: true }).click();
-  await page.waitForURL(/\/admin\//);
-  await page.goto(url + "/admin/waitlist");
+  async function login(index: number) {
+    const context = await browser.newContext({ timezoneId: "Asia/Jakarta", locale: "id-ID", reducedMotion: "reduce",
+      viewport: index === 0 ? { width: 1440, height: 960 } : { width: 390, height: 844 } });
+    const page = await context.newPage();
+    await page.goto(url + "/login");
+    await page.getByLabel("Email", { exact: true }).fill(desks[index].email);
+    await page.getByLabel("Kata sandi", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Masuk", exact: true }).click();
+    await page.waitForURL(/\/admin\//);
+    // Let the authenticated bookings page finish streaming before navigating away.
+    await page.getByRole("region", { name: "Daftar reservasi", exact: true }).waitFor();
+    const { user } = await (await page.request.get(url + "/api/auth/session")).json();
+    assert.deepEqual([user.email, user.role], [desks[index].email, "RECEPTIONIST"]);
+    await page.goto(url + "/admin/waitlist");
+    return page;
+  }
+  const page = await login(0);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const dialog = page.getByRole("dialog");
   async function add(name: string, phone: string) {
@@ -87,34 +171,110 @@ test("the front desk checks a cancellation, contacts the first patient and books
   }
   await add("Ayu Simulasi", "081234567801");
   await add("Bima Simulasi", "081234567802");
-  assert.equal(await page.getByText("Masih penuh", { exact: true }).count(), 2);
+  await add("Citra Simulasi", "081234567803");
+  assert.equal(await queue(page).getByText("Masih penuh", { exact: true }).count(), 3);
   assert.equal(await button("Buat reservasi").count(), 0);
+  assert.equal(await contact(page).count(), 0);
   assert.equal(await prisma.booking.count({ where: { serviceTypeId } }), 1);
   const cancelled = await prisma.booking.update({ where: { id: original.id }, data: { status: "CANCELLED" } });
   await button("Perbarui").click();
-  await page.getByText("Tersedia", { exact: true }).waitFor();
-  assert.equal(await button("Buat reservasi").count(), 1);
-  assert.equal(await page.locator('a[href="tel:+6281234567801"]').count(), 1);
+  await button("Saya hubungi").waitFor();
+  const phone = await login(1);
+  assert.notEqual(page.context(), phone.context());
+  const pages = [page, phone];
+  for (const view of pages) {
+    await row(view, "Ayu Simulasi").getByRole("button", { name: "Saya hubungi" }).waitFor();
+    assert.equal(await action(view, "Saya hubungi").count(), 1);
+    assert.equal(await contact(view).count(), 0);
+    assert.doesNotMatch(await queue(view).innerText(), /812345678/);
+    assert.equal(await action(view, "Buat reservasi").count(), 0);
+  }
+  const winner = await raceContact(pages);
+  const first = pages[winner];
+  const other = pages[1 - winner];
+  const head = () => prisma.waitlistEntry.findFirstOrThrow({ where: { ...members, patientName: "Ayu Simulasi" } });
+  const currentEvent = async () => {
+    const { lastEventId } = await head();
+    assert.ok(lastEventId);
+    return prisma.waitlistEvent.findUniqueOrThrow({ where: { id: lastEventId } });
+  };
+  const firstEvent = await currentEvent();
+  assert.deepEqual([firstEvent.kind, firstEvent.actorId], ["CLAIMED", desks[winner].id]);
+  assert.ok(firstEvent.expiresAt);
+  const expiry = format(firstEvent.expiresAt, "HH:mm");
+  const observer = row(other, "Ayu Simulasi");
+  await alert(other).waitFor();
+  await observer.getByText(new RegExp("Ditangani " + desks[winner].name)).waitFor();
+  assert.ok((await observer.innerText()).includes("Batas waktu " + expiry));
+  assert.doesNotMatch(await queue(other).innerText(), /812345678/);
+  assert.doesNotMatch(await queue(first).innerHTML(), /812345678|href="tel:/);
+  await row(first, "Ayu Simulasi").getByRole("button", { name: "Telepon pasien" }).waitFor();
+  assert.equal(await action(other, "Buat reservasi").count(), 0);
+  assert.equal(await action(other, "Keluarkan Ayu Simulasi").count(), 0);
   await capture(page, "waitlist-desktop.png");
-  await page.setViewportSize({ width: 390, height: 844 });
-  await capture(page, "waitlist-hp.png");
-  await button("Buat reservasi").click();
-  await dialog.getByText("Ayu Simulasi", { exact: true }).waitFor();
-  assert.match((await dialog.innerText()).replace(/\s/g, ""), /Rp350\.000/);
-  assert.equal(await button("Simpan reservasi").isDisabled(), true);
-  await dialog.getByRole("checkbox").check();
-  await button("Simpan reservasi").click();
-  await page.getByText("Reservasi sudah dibuat.", { exact: true }).waitFor();
-  await page.getByText("Masih penuh", { exact: true }).waitFor();
-  assert.equal(await page.getByText("Ayu Simulasi", { exact: true }).count(), 0);
+  await capture(phone, "waitlist-hp.png");
+  await action(first, "Menunggu jawaban").click();
+  await action(first, "Menunggu jawaban").waitFor({ state: "hidden" });
+  await row(first, "Ayu Simulasi").getByText(/Menunggu jawaban/).waitFor();
+  await confirmConsent(first, "Ayu Simulasi");
+  const waiting = await currentEvent();
+  assert.notEqual(waiting.id, firstEvent.id);
+  assert.equal(await prisma.booking.count({ where: { serviceTypeId, status: "CONFIRMED" } }), 0);
+
+  // Move only this test contact's deadline instead of sleeping. The first browser still has a checked consent box.
+  await prisma.waitlistEvent.update({ where: { id: waiting.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+  await action(other, "Perbarui").click();
+  await action(other, "Ambil alih").click();
+  await contact(other).waitFor();
+  const takeover = await currentEvent();
+  assert.deepEqual([takeover.kind, takeover.actorId], ["TAKEN_OVER", desks[1 - winner].id]);
+  assert.doesNotMatch(await queue(other).innerHTML(), /812345678|href="tel:/);
+  await action(first, "Simpan reservasi").click();
+  await alert(first).waitFor();
+  assert.deepEqual(await currentEvent(), takeover);
+  assert.equal(await prisma.booking.count({ where: { serviceTypeId } }), 1);
+  assert.equal(await prisma.waitlistEntry.count({ where: members }), 3);
+  await row(first, "Ayu Simulasi").getByText(new RegExp("Ditangani " + desks[1 - winner].name)).waitFor();
+  assert.equal(await contact(first).count(), 0);
+  assert.doesNotMatch(await queue(first).innerText(), /812345678/);
+  await capture(page, "waitlist-transfer-desktop.png");
+  await capture(phone, "waitlist-transfer-hp.png");
+
+  await releaseWithStaleTab(other);
+  await row(other, "Ayu Simulasi").getByRole("button", { name: "Saya hubungi" }).click();
+  await action(other, "Pasien menolak").click();
+  await other.getByRole("dialog", { name: "Konfirmasi penolakan" }).getByRole("button", { name: "Catat penolakan" }).click();
+  await row(other, "Bima Simulasi").getByRole("button", { name: "Saya hubungi" }).click();
+  await contact(other).waitFor();
+  await row(other, "Bima Simulasi").getByRole("button", { name: "Telepon pasien" }).waitFor();
+  assert.doesNotMatch(await queue(other).innerHTML(), /812345678|href="tel:/);
+  await confirmConsent(other, "Bima Simulasi");
+  await action(other, "Simpan reservasi").click();
+  await other.getByText("Reservasi sudah dibuat.", { exact: true }).waitFor();
+  await row(other, "Citra Simulasi").getByText("Masih penuh", { exact: true }).waitFor();
+  assert.equal(await queue(other).getByRole("listitem").count(), 1);
+  assert.equal(await contact(other).count(), 0);
   const booked = await prisma.booking.findMany({ where: { serviceTypeId, status: "CONFIRMED" }, include: { receipts: true } });
   assert.equal(booked.length, 1);
+  assert.ok(booked[0].deskAgreedAt);
   assert.deepEqual([booked[0].patientName, booked[0].startTime, booked[0].deskCreatedById, booked[0].paymentStatus, booked[0].receipts],
-    ["Ayu Simulasi", startTime, desk.id, "UNPAID", []]);
+    ["Bima Simulasi", startTime, desks[1 - winner].id, "UNPAID", []]);
   assert.deepEqual(await prisma.booking.findUnique({ where: { id: original.id } }), cancelled);
-  await button("Keluarkan Bima Simulasi").click();
-  await button("Keluarkan dari daftar").click();
-  await page.getByText("Belum ada pasien yang menunggu.", { exact: true }).waitFor();
+  await action(other, "Keluarkan Citra Simulasi").click();
+  await action(other, "Keluarkan dari daftar").click();
+  await other.getByText("Belum ada pasien yang menunggu.", { exact: true }).waitFor();
   assert.equal(await prisma.waitlistEntry.count({ where: members }), 0);
   assert.equal(await prisma.booking.count({ where: { serviceTypeId } }), 2);
+  const audit = await prisma.waitlistEvent.findMany({ where: members, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+  assert.deepEqual(audit.map(event => event.kind),
+    ["CLAIMED", "WAITING", "TAKEN_OVER", "RELEASED", "CLAIMED", "DECLINED", "CLAIMED", "BOOKED", "REMOVED"]);
+  await first.reload();
+  for (const view of pages) {
+    const history = await view.getByRole("region", { name: "Aktivitas terbaru" }).innerText();
+    assert.match(history, /Pasien menolak/);
+    assert.match(history, /Reservasi dibuat/);
+    assert.doesNotMatch(history, /Ayu|Bima|Citra|812345678/);
+  }
+  await capture(page, "waitlist-history-desktop.png");
+  await capture(phone, "waitlist-history-hp.png");
 });

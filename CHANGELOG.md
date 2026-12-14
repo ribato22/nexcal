@@ -1,5 +1,12 @@
 # NexCal changelog
 
+## 2.23.0
+
+- Di **Daftar tunggu**, pilih **Saya hubungi** untuk menangani pasien pertama saat jamnya tersedia. Petugas lain melihat siapa yang menangani dan kapan waktunya habis. Slot tetap terbuka untuk pasien umum.
+- **Menunggu jawaban** memberi waktu 15 menit lagi sejak status dipilih, sekali per penanganan. Petugas dapat melepas penanganan tanpa mengubah urutan. Setelah batas waktu, petugas lain dapat mengambil alih.
+- Nomor disamarkan. **Telepon pasien** memeriksa ulang petugas dan ketersediaan jam sebelum membuka aplikasi telepon. Riwayat terbaru mencatat petugas, layanan, waktu dan hasil tanpa menyalin nama atau nomor pasien.
+- Satu migrasi menambahkan riwayat tanpa mengubah urutan pasien lama. [Panduan upgrade](https://github.com/ribato22/nexcal/blob/v2.23.0/docs/upgrades.md#upgrade-from-222x-to-2230)
+
 ## 2.22.1
 
 - Pratinjau kunjungan berulang menampilkan jadwal terbaru, pembatalan dan status pembayaran setiap kunjungan. Buka detail untuk memastikan waktu yang benar sebelum menghubungi pasien. Tanggal asal tetap mencegah pembuatan kunjungan ganda.

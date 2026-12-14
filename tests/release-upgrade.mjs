@@ -316,7 +316,9 @@ async function verifyClinicOperations(page, baseline, count, ownerId, boot, vers
       ON w.service_type_id = b.service_type_id AND w.start_time = b.start_time WHERE b.id = '${bookingId}'`), String(expectedQueue));
     if (existingQueue) {
       assert.equal(sql("SELECT id FROM waitlist_entries ORDER BY created_at, id LIMIT 1"), "upgrade-queue");
-      assert.equal(sql("SELECT to_jsonb(w) FROM waitlist_entries w WHERE id='upgrade-queue'"), existingQueue);
+      const restored = JSON.parse(sql("SELECT to_jsonb(w) FROM waitlist_entries w WHERE id='upgrade-queue'"));
+      const original = JSON.parse(existingQueue);
+      assert.deepEqual(restored, version === "2.23.0" ? { ...original, last_event_id: null } : original);
     }
     assert.equal(sql(`SELECT string_agg((v.date - b.date)::text, ',' ORDER BY v.date)
       FROM bookings v JOIN bookings b ON b.id = v.series_source_id WHERE b.id = '${bookingId}'
@@ -730,9 +732,9 @@ try {
       "20261214170000_waitlist", "20261214173000_booking_series",
     ] },
     "2.22.0": { next: "2.22.1", migrations: [] },
+    "2.22.1": { next: "2.23.0", migrations: ["20261214190000_waitlist_contact"] },
   };
-  const upgrade = versions[before.version];
-  assert.ok(upgrade, "Unsupported fixture release " + before.version);
+  assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
   const checkRecovery = before.version === "2.11.0";
   const checkFollowUp = before.version === "2.12.0";
@@ -745,7 +747,7 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const hasWaitingList = before.version === "2.22.0";
+  const hasWaitingList = before.version === "2.22.0" || before.version === "2.22.1";
   const checkClinicOperations = before.version === "2.21.0" || hasWaitingList;
   const closedBeforeUpgrade = before.version === "2.20.1" || checkClinicOperations;
   const concurrentRefund = before.version === "2.20.0" || closedBeforeUpgrade;
@@ -904,6 +906,9 @@ try {
   env.NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT = missingCheckout?.id ?? "";
   boot();
   const after = deployment();
+  // The 2.22 patch does not change the schema. Clinics can upgrade from either image.
+  const upgrade = before.version === "2.22.0" && after.version === "2.23.0"
+    ? versions["2.22.1"] : versions[before.version];
   assert.equal(after.version, upgrade.next);
   assert.notEqual(after.version, before.version);
   assert.equal(after.imageId, toId);
@@ -917,6 +922,10 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
+  if (after.version === "2.23.0") {
+    assert.equal(sql("SELECT count(*) FROM waitlist_events"), "0");
+    assert.equal(sql("SELECT count(*) FROM waitlist_entries WHERE last_event_id IS NOT NULL"), "0");
+  }
   if (checkClinicOperations) {
     assert.equal(sql("SELECT count(*) FROM waitlist_entries"), hasWaitingList ? "1" : "0");
     assert.equal(sql("SELECT count(*) FROM bookings WHERE desk_agreed_at IS NOT NULL OR desk_created_by_id IS NOT NULL OR series_source_id IS NOT NULL OR series_scheduled_for IS NOT NULL"), "0");

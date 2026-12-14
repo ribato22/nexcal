@@ -2,38 +2,115 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useTransition } from "react";
-import { addToWaitlist, bookFromWaitlist, removeFromWaitlist, waitlistTimes, type readWaitlist } from "@/actions/waitlist";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import { addToWaitlist, bookFromWaitlist, removeFromWaitlist, resolveWaitlistPhone, updateWaitlistContact, waitlistTimes, type readWaitlist } from "@/actions/waitlist";
 import { OperationsDialog } from "./operations-dialog";
 
 type Queue = NonNullable<Awaited<ReturnType<typeof readWaitlist>>>;
 type Entry = Queue["entries"][number];
-type Choice = { kind: "add" } | { kind: "remove" | "book"; entry: Entry };
+type Choice = { kind: "add" } | { kind: "remove" | "book" | "decline"; entry: Entry };
+type ContactAction = "claim" | "wait" | "release";
 const labels = {
   available: "Tersedia", queued: "Menunggu giliran", waiting: "Masih penuh",
+  overlap: "Bentrok dengan penanganan lain",
   inactive: "Jadwal tidak tersedia", expired: "Sudah lewat", unknown: "Gagal memuat jadwal",
 };
-const headings = { add: "Tambah pasien", book: "Buat reservasi", remove: "Keluarkan pasien?" };
-const submitted = { add: "Pasien masuk daftar tunggu.", book: "Reservasi sudah dibuat.", remove: "Pasien keluar dari daftar tunggu." };
+const headings = { add: "Tambah pasien", book: "Buat reservasi", remove: "Keluarkan pasien?", decline: "Konfirmasi penolakan" };
+const submitLabels = { add: "Masukkan ke daftar", book: "Simpan reservasi", remove: "Keluarkan dari daftar", decline: "Catat penolakan" };
+const submitted = {
+  add: "Pasien masuk daftar tunggu.", book: "Reservasi sudah dibuat.", remove: "Pasien keluar dari daftar tunggu.",
+  claim: "Anda menangani pasien ini. Hubungi pasien untuk memastikan jadwal dan biaya.",
+  wait: "Status diperbarui. Periksa batas waktu penanganan sebelum mengonfirmasi.",
+  release: "Penanganan dilepas. Urutan pasien tetap sama.",
+  decline: "Penolakan dicatat. Pasien keluar dari antrean untuk jam ini.",
+};
+const disconnected = "Koneksi terputus. Perbarui daftar sebelum mencoba lagi.";
+const expired = "Waktu penanganan habis. Periksa daftar terbaru sebelum menghubungi pasien.";
 
 export function Waitlist({ data }: { data: Queue }) {
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
   const [choice, setChoice] = useState<Choice | null>(null);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState({ message: "", failed: false });
+  const [expiredThrough, setExpiredThrough] = useState(0);
+  const clockOffset = useRef(0);
+  const calling = useRef(false);
+  const serverTime = useCallback(() => Date.now() + clockOffset.current, []);
   const { entries, page, pageCount, past, total } = data;
   const href = (number: number) => "/admin/waitlist?page=" + number + (past ? "&past=1" : "");
-  function refresh(message = "") {
+  function refresh(message = "", failed = false) {
     setChoice(null);
-    setNotice(message);
+    setNotice({ message, failed });
     startRefresh(() => router.refresh());
   }
+
+  function contact(entry: Entry, action: ContactAction) {
+    startRefresh(async () => {
+      try {
+        const result = await updateWaitlistContact({ entryId: entry.id, revision: entry.revision, action });
+        if (result.success) refresh(submitted[action]);
+        else refresh(result.error, true);
+      } catch {
+        refresh(disconnected, true);
+      }
+    });
+  }
+
+  function callPatient(entry: Entry, trigger: HTMLButtonElement) {
+    if (calling.current || refreshing || !entry.contact?.mine || entry.state !== "available") return;
+    const { expiresAt } = entry.contact;
+    if (serverTime() >= expiresAt) return refresh(expired, true);
+    calling.current = true;
+    startRefresh(async () => {
+      try {
+        // An operator can release the slot in another tab. Never cache an unmasked number.
+        const result = await resolveWaitlistPhone({ entryId: entry.id, revision: entry.revision });
+        if (!result.success) return refresh(result.error, true);
+        if (!trigger.isConnected || document.hidden) return;
+        if (serverTime() >= expiresAt) return refresh(expired, true);
+        window.location.assign("tel:" + result.phone);
+      } catch {
+        refresh(disconnected, true);
+      } finally {
+        calling.current = false;
+      }
+    });
+  }
+
+  useEffect(() => {
+    clockOffset.current = data.serverNow - Date.now();
+  }, [data.serverNow]);
+
+  // Hide expired contact data immediately, including on tabs whose timers were suspended.
+  useEffect(() => {
+    const next = Math.min(...entries.map(e => e.contact?.expiresAt ?? Infinity).filter(t => t > expiredThrough));
+    if (!Number.isFinite(next)) return;
+    function checkExpiry() {
+      const now = serverTime();
+      if (now < next) return;
+      setExpiredThrough(now);
+      setChoice(current => current && current.kind !== "add" && current.entry.contact &&
+        current.entry.contact.expiresAt <= now ? null : current);
+      setNotice({ message: expired, failed: true });
+      startRefresh(() => router.refresh());
+    }
+    const timer = window.setTimeout(checkExpiry, Math.max(0, next - serverTime()));
+    document.addEventListener("visibilitychange", checkExpiry);
+    window.addEventListener("pageshow", checkExpiry);
+    window.addEventListener("focus", checkExpiry);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", checkExpiry);
+      window.removeEventListener("pageshow", checkExpiry);
+      window.removeEventListener("focus", checkExpiry);
+    };
+  }, [entries, expiredThrough, router, serverTime]);
 
   return <div className="nc-page ops-page waitlist">
     <header className="ops-header">
       <div>
         <h1 className="nc-title">Daftar tunggu</h1>
-        <p>Hubungi pasien sesuai antrean. Buat reservasi setelah pasien setuju.</p>
+        <p>Pilih “Saya hubungi” sebelum menelepon pasien. Jadwal tetap terbuka sampai reservasi disimpan.</p>
       </div>
       <div className="waitlist-actions">
         <button className="ops-detail-trigger" disabled={refreshing} onClick={() => refresh()}>
@@ -43,7 +120,8 @@ export function Waitlist({ data }: { data: Queue }) {
           onClick={() => setChoice({ kind: "add" })}>Tambah pasien</button>}
       </div>
     </header>
-    {notice && <p className="ops-notice" role="status">{notice}</p>}
+    {notice.message && <p className={notice.failed ? "ops-notice danger" : "ops-notice"}
+      role={notice.failed ? "alert" : "status"}>{notice.message}</p>}
     {!past && !data.services.length && <p className="ops-notice">Belum ada layanan tatap muka yang aktif.</p>}
     <section className="ops-sheet" aria-label="Antrean pasien" aria-busy={refreshing}>
       <div className="ops-sheet-head">
@@ -56,23 +134,8 @@ export function Waitlist({ data }: { data: Queue }) {
         <strong>{past ? "Tidak ada jadwal yang lewat." : "Belum ada pasien yang menunggu."}</strong>
         {!past && <p>Pasien bisa masuk daftar tunggu saat jam pilihannya penuh.</p>}
       </div> : <ol>
-        {entries.map(entry => <li className="waitlist-row" key={entry.id}>
-          <div className="waitlist-when"><strong>{entry.time}</strong><span>{entry.date}</span></div>
-          <div><strong>{entry.patientName}</strong>
-            <a href={"tel:" + entry.patientPhone}>{entry.patientPhone}</a>
-            <small>Masuk {entry.joined}</small>
-          </div>
-          <div><strong>{entry.providerName}</strong><span>{entry.serviceName} · {entry.duration} menit</span></div>
-          <div className="waitlist-status">
-            <span className={"ops-pill " + (entry.state === "available" ? "good" : entry.state === "unknown" ? "warn" : "")}>
-              {labels[entry.state]}
-            </span>
-            {entry.state === "available" && <button className="ops-primary" disabled={refreshing}
-              onClick={() => setChoice({ kind: "book", entry })}>Buat reservasi</button>}
-          </div>
-          <button className="waitlist-remove" aria-label={"Keluarkan " + entry.patientName} disabled={refreshing}
-            onClick={() => setChoice({ kind: "remove", entry })}>Keluarkan</button>
-        </li>)}
+        {entries.map(entry => <WaitlistRow key={entry.id} entry={entry} refreshing={refreshing} onCall={callPatient}
+          expiredThrough={expiredThrough} onContact={contact} onChoose={setChoice} />)}
       </ol>}
       {pageCount > 1 && <nav className="ops-booking-pages" aria-label="Halaman daftar tunggu">
         <span>Halaman {page} dari {pageCount}</span>
@@ -80,13 +143,75 @@ export function Waitlist({ data }: { data: Queue }) {
         {page < pageCount && <Link rel="next" href={href(page + 1)}>Berikutnya</Link>}
       </nav>}
     </section>
+    <section className="ops-sheet waitlist-history" aria-labelledby="waitlist-activity">
+      <div className="ops-sheet-head"><h2 id="waitlist-activity">Aktivitas terbaru</h2></div>
+      {!data.history.length ? <p className="ops-padded ops-inline-meta">Belum ada aktivitas daftar tunggu.</p> :
+        <ol>{data.history.map(event => <li key={event.id}>
+          <span>{event.when}</span>
+          <div><strong>{event.label}</strong><span>{event.agent}</span></div>
+          <div>Jadwal {event.slot}<span>{event.serviceName}</span></div>
+        </li>)}</ol>}
+    </section>
     {choice && <WaitlistDialog choice={choice} data={data} onCancel={() => setChoice(null)}
+      onStale={message => refresh(message, true)}
       onSaved={() => refresh(submitted[choice.kind])} />}
   </div>;
 }
 
-function WaitlistDialog({ data, choice, onCancel, onSaved }: {
-  data: Queue; choice: Choice; onCancel: () => void; onSaved: () => void;
+function WaitlistRow({ entry, refreshing, expiredThrough, onCall, onContact, onChoose }: {
+  entry: Entry; refreshing: boolean; expiredThrough: number;
+  onCall: (entry: Entry, trigger: HTMLButtonElement) => void;
+  onContact: (entry: Entry, action: ContactAction) => void; onChoose: (choice: Choice) => void;
+}) {
+  const { contact, state } = entry;
+  const stale = contact && contact.expiresAt <= expiredThrough;
+  const mine = contact?.mine && !contact.otherEntry && !stale;
+  const available = state === "available";
+  return <li className="waitlist-row">
+    <div className="waitlist-when"><strong>{entry.time}</strong><span>{entry.date}</span></div>
+    <div><strong>{entry.patientName}</strong>
+      <span>{entry.patientPhone}</span>
+      <small>Masuk {entry.joined}</small>
+      {available && mine && <button type="button" key={entry.revision} className="ops-detail-trigger"
+        disabled={refreshing} onClick={event => {
+          if (event.detail < 2) onCall(entry, event.currentTarget);
+        }}>Telepon pasien</button>}
+    </div>
+    <div><strong>{entry.providerName}</strong><span>{entry.serviceName} · {entry.duration} menit</span></div>
+    <div className="waitlist-status">
+      <span className={"ops-pill " + (available && (!contact || mine) ? "good" : state === "unknown" || state === "overlap" ? "warn" : "")}>
+        {labels[state]}
+      </span>
+      {available && !contact && <button className="ops-primary" disabled={refreshing} onClick={() => onContact(entry, "claim")}>
+        {entry.takeover ? "Ambil alih" : "Saya hubungi"}
+      </button>}
+      {available && mine && <button className="ops-primary" disabled={refreshing}
+        onClick={() => onChoose({ kind: "book", entry })}>Buat reservasi</button>}
+      {available && contact?.otherEntry && !stale &&
+        <small>Jadwal lain ditangani {contact.agent} hingga {contact.until}.</small>}
+    </div>
+    {!contact && <button className="waitlist-remove" aria-label={"Keluarkan " + entry.patientName} disabled={refreshing}
+      onClick={() => onChoose({ kind: "remove", entry })}>Keluarkan</button>}
+    {mine && <button className="ops-detail-trigger" disabled={refreshing}
+      onClick={() => onContact(entry, "release")}>Lepaskan</button>}
+    {contact && !contact.otherEntry && !stale && <div className="waitlist-handling">
+      <div>
+        <strong>{mine ? "Anda menangani · " + contact.agent : "Ditangani " + contact.agent}</strong>
+        {contact.waiting && <span className="ops-pill warn">Menunggu jawaban</span>}
+        <small>Mulai {contact.started} · Batas waktu {contact.until}</small>
+      </div>
+      {available && mine && <div className="waitlist-actions">
+        {!contact.waiting && <button className="ops-detail-trigger" disabled={refreshing}
+          onClick={() => onContact(entry, "wait")}>Menunggu jawaban</button>}
+        <button className="waitlist-remove" disabled={refreshing}
+          onClick={() => onChoose({ kind: "decline", entry })}>Pasien menolak</button>
+      </div>}
+    </div>}
+  </li>;
+}
+
+function WaitlistDialog({ data, choice, onCancel, onSaved, onStale }: {
+  data: Queue; choice: Choice; onCancel: () => void; onSaved: () => void; onStale: (message: string) => void;
 }) {
   const [saving, startSaving] = useTransition();
   const [error, setError] = useState("");
@@ -128,14 +253,19 @@ function WaitlistDialog({ data, choice, onCancel, onSaved }: {
               const result = choice.kind === "add"
                 ? await addToWaitlist({ serviceTypeId: serviceId, date, startTime: time,
                   patientName: String(form.get("name")), patientPhone: String(form.get("phone")) })
-                : choice.kind === "remove" ? await removeFromWaitlist(choice.entry.id)
-                : await bookFromWaitlist({ entryId: choice.entry.id, expectedPrice: choice.entry.price,
+                : choice.kind === "remove" ? await removeFromWaitlist(choice.entry.id, choice.entry.revision)
+                : choice.kind === "decline" ? await updateWaitlistContact({
+                  entryId: choice.entry.id, revision: choice.entry.revision, action: "decline",
+                })
+                : await bookFromWaitlist({ entryId: choice.entry.id, revision: choice.entry.revision, expectedPrice: choice.entry.price,
                   expectedServiceName: choice.entry.serviceName, expectedProviderName: choice.entry.providerName,
                   expectedDuration: choice.entry.duration, expectedProviderId: choice.entry.providerId, patientAgreed: agreed });
               if (result.success) onSaved();
-              else { setAgreed(false); setError(result.error); }
+              else if (choice.kind === "add") setError(result.error);
+              else onStale(result.error);
             } catch {
-              setError("Koneksi terputus. Perbarui daftar sebelum mencoba lagi.");
+              if (choice.kind === "add") setError(disconnected);
+              else onStale(disconnected);
             }
           });
         }}>
@@ -182,11 +312,12 @@ function WaitlistDialog({ data, choice, onCancel, onSaved }: {
             </label>
           </>}
           {choice.kind === "remove" && <p>Pasien akan kehilangan urutan antrean. Reservasi lain tetap berlaku.</p>}
+          {choice.kind === "decline" && <p>Catat hanya jika pasien sudah menolak jam ini. Pasien akan keluar dari antrean ini dan giliran beralih ke pasien berikutnya.</p>}
           {error && <p role="alert" className="ops-notice danger">{error}</p>}
           <div className="waitlist-actions">
             <button type="button" className="ops-detail-trigger" onClick={onCancel} disabled={saving}>Batal</button>
             <button type="submit" className="ops-primary" disabled={saving || (choice.kind === "add" && !time) || (choice.kind === "book" && !agreed)}>
-              {saving ? "Menyimpan…" : choice.kind === "add" ? "Masukkan ke daftar" : choice.kind === "book" ? "Simpan reservasi" : "Keluarkan dari daftar"}
+              {saving ? "Menyimpan…" : submitLabels[choice.kind]}
             </button>
           </div>
         </form>

@@ -22,3 +22,5 @@ npm run test:clinic-browser
 ```
 
 The first suite checks local archive reports, clinic access, booking conflicts, queue order and separate cashier payments. Its backup checks use a POSIX shell and GNU utilities on Linux or Git Bash on Windows. The browser suite checks patient requests, duplicate phone formats, receptionist confirmation, weekly scheduling and owner access on desktop and mobile. The backup status test supplies a temporary report so it can exercise stale, malformed and valid data without reading a clinic archive.
+
+The waiting list test submits the same claim from two accounts together. It simulates expiry, rejects an old confirmation after takeover and checks that a released contact cannot be called from another tab. The test never places a call. After a refusal, only the next patient can be booked. The new appointment has no receipt until the patient pays.
