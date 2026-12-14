@@ -18,7 +18,7 @@ async function lockBooking(tx: Prisma.TransactionClient, id: string, actorId: st
     where: { id },
     select: {
       id: true, status: true, paymentStatus: true, totalPrice: true, dpAmount: true,
-      paymentGateway: true, legacyPaymentReview: true, paymentDueAt: true,
+      paymentGateway: true, legacyPaymentReview: true, midtransReviewReason: true, paymentDueAt: true,
       serviceType: { select: { isVirtual: true } },
       receipts: { select: { source: true, amount: true, receivedAt: true, cashierMethod: true } },
     },
@@ -43,6 +43,18 @@ function balanceStatus(received: number, price: number) {
   return received > 0 ? "PARTIAL" : "UNPAID";
 }
 
+type CashierBooking = {
+  totalPrice: number; dpAmount: number; paymentGateway: string | null;
+  legacyPaymentReview: boolean; status: string; receipts: { source: string; amount: number }[];
+};
+
+export function hasFullCashierPayment(booking: CashierBooking) {
+  return booking.paymentGateway === "MIDTRANS" && !booking.legacyPaymentReview &&
+    booking.dpAmount > 0 && booking.dpAmount < booking.totalPrice &&
+    ["PENDING", "CONFIRMED", "COMPLETED"].includes(booking.status) &&
+    booking.receipts.some(row => row.source === "MANUAL" && row.amount === booking.totalPrice);
+}
+
 export function recordMidtransPayment(bookingId: string, amount: number, providerTime: Date | null, owner?: OwnerCheck) {
   return prisma.$transaction(async tx => {
     const booking = await lockBooking(tx, bookingId, owner?.ownerId ?? null, owner?.organizationId);
@@ -57,6 +69,12 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
           where: { bookingId_source: { bookingId, source: "MIDTRANS" } }, data: { receivedAt: providerTime },
         });
       }
+      // Older installations did not save why a payment was under review. Only
+      // an explicit owner status lookup can identify such a settled deposit.
+      if (owner && booking.paymentStatus === "REVIEW" && booking.midtransReviewReason === null &&
+          online.amount === amount && booking.receipts.length === 2 && hasFullCashierPayment(booking)) {
+        await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "OVERPAYMENT" } });
+      }
       return { confirmed: false };
     }
     const historic = booking.legacyPaymentReview || booking.receipts.some(r => r.source === "LEGACY");
@@ -70,12 +88,14 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
     const unresolved = expired || booking.status === "CANCELLED" || booking.paymentStatus === "REFUNDED" ||
       (booking.paymentStatus === "REVIEW" && !booking.legacyPaymentReview) || legacyPaymentReview;
     const paymentStatus = unresolved ? "REVIEW" : balanceStatus(received, booking.totalPrice);
+    const lateDeposit = booking.paymentStatus === "PAID" && booking.receipts.length === 1 && hasFullCashierPayment(booking);
     const canConfirm = booking.status === "PENDING" && (paymentStatus === "PAID" || paymentStatus === "PARTIAL");
     const confirmed = canConfirm && !booking.serviceType.isVirtual;
     await tx.booking.update({
       where: { id: bookingId },
       data: {
         paymentStatus, legacyPaymentReview, confirmationRequested: canConfirm && booking.serviceType.isVirtual,
+        ...(lateDeposit && { midtransReviewReason: "OVERPAYMENT" }),
         ...(canConfirm && { meetingUrl: null }),
         ...(expired && { status: "CANCELLED", cancelReason: paymentExpiredReason, paymentUrl: null }),
         ...(confirmed && { status: "CONFIRMED" }),
@@ -99,7 +119,7 @@ export function applyMidtransStatus(bookingId: string, event: "PENDING" | "FAILE
     }
     if (event === "REVIEW" || (event === "DENIED_OR_CANCELLED" && hasOnlineReceipt)) {
       await tx.booking.update({ where: { id: bookingId }, data: {
-        paymentStatus: "REVIEW", legacyPaymentReview: false, confirmationRequested: false,
+        paymentStatus: "REVIEW", midtransReviewReason: "GATEWAY", legacyPaymentReview: false, confirmationRequested: false,
       } });
     } else if (!booking.receipts.length && booking.paymentStatus === "UNPAID") {
       await tx.booking.update({ where: { id: bookingId }, data: { paymentStatus: "FAILED" } });

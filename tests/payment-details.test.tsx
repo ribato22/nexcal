@@ -12,6 +12,7 @@ const booking = {
   totalPrice: 300000,
   dpAmount: 90000,
   amountReceived: 0,
+  amountRefunded: 0,
   paymentUrl: "https://example.test/checkout",
 };
 
@@ -90,9 +91,23 @@ test("fresh checkout redirects use only the two Midtrans HTTPS Snap origins on u
 test("overpayments show the excess separately and never create a negative amount due", () => {
   const result = receipt({ paymentStatus: "PAID", amountReceived: 390000 });
   assert.match(result, /Sisa pembayaran Rp\s*0/);
-  assert.match(result, /Kelebihan pembayaran Rp\s*90\.000/);
+  assert.match(result, /Sisa kelebihan Rp\s*90\.000/);
   const disputed = receipt({ paymentStatus: "REVIEW", amountReceived: 390000 });
-  assert.match(disputed, /Penerimaan tercatat Rp\s*390\.000/);
-  assert.match(disputed, /Kelebihan tercatat Rp\s*90\.000/);
+  assert.match(disputed, /Penerimaan bruto Rp\s*390\.000/);
+  assert.match(disputed, /Sisa kelebihan Rp\s*90\.000/);
   assert.doesNotMatch(disputed, /Sisa pembayaran|Bayar DP/);
+});
+
+test("a return reduces the excess without erasing either receipt or offering another payment", () => {
+  const overpaid = { totalPrice: 350000, dpAmount: 175000, amountReceived: 525000 };
+  const partial = receipt({ ...overpaid, paymentStatus: "REVIEW", amountRefunded: 100000 });
+  assert.match(partial, /Sisa kelebihan Rp\s*75\.000/);
+  for (const paymentStatus of ["REVIEW", "PAID"]) {
+    const result = receipt({ ...overpaid, paymentStatus, amountRefunded: 175000 });
+    assert.match(result, /Penerimaan bruto Rp\s*525\.000/);
+    assert.match(result, /Pengembalian dana Rp\s*175\.000/);
+    assert.match(result, /Penerimaan bersih Rp\s*350\.000/);
+    assert.match(result, /Sisa kelebihan Rp\s*0\b/);
+    assert.doesNotMatch(result, /Bayar DP|Bayar sekarang/);
+  }
 });

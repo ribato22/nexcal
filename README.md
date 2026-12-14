@@ -91,6 +91,10 @@ The patient keeps their booking link, deposit and balance. Reports attribute eac
 
 **Recording refunds.** After the clinic has returned money to a patient, select the booking in **Laporan penerimaan** and choose **Catat pengembalian dana**. Select the original receipt and choose how the clinic actually returned the money under **Cara pengembalian** (cash, bank transfer or payment provider). Enter the amount, the time the money was returned in the clinic’s time zone, and the reason. NexCal records the staff member and keeps the original receipt. A repeated Midtrans notification does not create a refund entry. For daily closing, compare the gross receipts and refund totals for that day. For example, two receipts of Rp175,000 on Monday produce Monday gross receipts of Rp350,000. Returning Rp175,000 on Tuesday appears in Tuesday’s refund column and leaves Rp175,000 across the booking before fees.
 
+**Late Midtrans deposits.** If the cashier collected the full service price before a deposit arrived, open **Reservasi → Pembayaran perlu ditinjau** and select the patient. Follow **Penerimaan dan pengembalian** to record the money already returned. For a Rp350,000 service and a late Rp175,000 deposit, the two receipts total Rp525,000. Returning Rp175,000 leaves Rp350,000 before fees and **Sisa kelebihan** of Rp0 in the patient portal.
+
+Once the net amount matches the service price, the clinic owner can enter a **Catatan peninjauan** in the reservation details and select **Tutup peninjauan**. For cases from an older installation, use **Cek status Midtrans** first to verify the deposit. The owner’s name, time and note stay in the reservation history. A repeated settlement keeps the review closed. A separate dispute or reversal from Midtrans requires a fresh investigation.
+
 ### 💻 Virtual Consultations (Google Meet)
 
 Turn any service into a virtual consultation with auto-generated Google Meet links.

@@ -5,6 +5,7 @@ interface PaymentDetailsProps {
     paymentGateway?: string | null;
     totalPrice: number;
     amountReceived: number;
+    amountRefunded?: number;
     dpAmount: number;
     paymentUrl?: string | null;
   };
@@ -45,6 +46,8 @@ export function PaymentDetails({ booking, showCheckout = false }: PaymentDetails
 
   const needsReview = paymentStatus === "REVIEW";
   const refunded = paymentStatus === "REFUNDED";
+  const amountRefunded = booking.amountRefunded ?? 0;
+  const netReceived = amountReceived - amountRefunded;
   const collectible = ["PENDING", "CONFIRMED", "COMPLETED"].includes(status);
   const isDeposit = dpAmount > 0 && dpAmount < totalPrice;
   const initialCharge = isDeposit ? dpAmount : totalPrice;
@@ -60,19 +63,21 @@ export function PaymentDetails({ booking, showCheckout = false }: PaymentDetails
       <p className={`inline-flex items-center gap-2 font-semibold ${statusColor}`}><span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />{label}</p>
       <dl className="space-y-1.5">
         <Amount label="Total layanan" value={totalPrice} />
-        {needsReview ? (
-          amountReceived > 0 && (
-            <>
-              <Amount label="Penerimaan tercatat" value={amountReceived} />
-              {amountReceived > totalPrice && <Amount label="Kelebihan tercatat" value={amountReceived - totalPrice} />}
-            </>
-          )
+        {amountReceived > totalPrice ? (
+          <>
+            <Amount label="Penerimaan bruto" value={amountReceived} />
+            <Amount label="Pengembalian dana" value={amountRefunded} />
+            <Amount label="Penerimaan bersih" value={netReceived} />
+            <Amount label="Sisa kelebihan" value={Math.max(0, netReceived - totalPrice)} />
+            {collectible && paymentStatus === "PAID" && <Amount label="Sisa pembayaran" value={remaining} />}
+          </>
+        ) : needsReview ? (
+          amountReceived > 0 && <Amount label="Penerimaan tercatat" value={amountReceived} />
         ) : !refunded && (
           <>
             <Amount label="Sudah diterima" value={amountReceived} />
             {collectible && <Amount label="Sisa pembayaran" value={remaining} />}
             {canCheckout && isDeposit && <Amount label="DP yang ditagihkan" value={initialCharge} />}
-            {amountReceived > totalPrice && <Amount label="Kelebihan pembayaran" value={amountReceived - totalPrice} />}
           </>
         )}
       </dl>

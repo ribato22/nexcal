@@ -44,6 +44,7 @@ export interface ManagedBooking {
   totalPrice: number;
   dpAmount: number;
   amountReceived: number;
+  amountRefunded: number;
   cancelReason: string | null;
   meetingUrl: string | null;
   paymentUrl: string | null;
@@ -89,7 +90,7 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
       paymentDueAt: true,
       totalPrice: true,
       dpAmount: true,
-      receipts: { select: { amount: true } },
+      receipts: { select: { amount: true, refunds: { select: { amount: true } } } },
       cancelReason: true,
       meetingUrl: true,
       googleEventId: true,
@@ -125,6 +126,7 @@ export async function getBookingByToken(token: string): Promise<ManagedBooking |
     meetingUrl: details.status === "CONFIRMED" && isVirtual ? details.meetingUrl : null,
     date: toDatabaseDate(booking.startTime),
     amountReceived,
+    amountRefunded: totalReceived(receipts.flatMap(receipt => receipt.refunds)),
     paymentGateway,
     paymentUrl: checkoutUrl ? `/booking/manage/${encodeURIComponent(token)}/pay` : null,
   };
