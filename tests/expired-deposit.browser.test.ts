@@ -14,10 +14,10 @@ async function amount(section: Locator, label: string, expected: number) {
   assert.equal((await value.innerText()).replace(/\s/g, ""), "Rp" + expected.toLocaleString("id-ID"), label);
 }
 
-async function checkReturned(section: Locator) {
+async function checkReturned(section: Locator, charged: number) {
   await section.getByText("Dikembalikan", { exact: true }).waitFor();
-  await amount(section, "Penerimaan bruto", 175000);
-  await amount(section, "Pengembalian dana", 175000);
+  await amount(section, "Penerimaan bruto", charged);
+  await amount(section, "Pengembalian dana", charged);
   await amount(section, "Penerimaan bersih", 0);
   assert.equal(await section.getByText("Sisa pembayaran", { exact: true }).count(), 0);
 }
@@ -29,8 +29,11 @@ async function capture(page: Page, filename: string, fullPage = false) {
   await page.screenshot({ path: join(directory, filename), fullPage, animations: "disabled", style: "nextjs-portal {display:none}" });
 }
 
-test("returning a late deposit closes the expired visit without disturbing the new patient on webhook replay",
-  { timeout: 240_000 }, async t => {
+for (const charged of [175000, 350000]) {
+  const full = charged === 350000;
+  const screenshot = full ? "penuh-kedaluwarsa" : "dp-kedaluwarsa";
+  test(`returning a late ${full ? "full payment" : "deposit"} closes the expired visit without disturbing the new patient on webhook replay`,
+    { timeout: 240_000 }, async t => {
     assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a disposable, migrated PostgreSQL database");
     process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
     process.env.TZ = "Asia/Jakarta";
@@ -64,12 +67,12 @@ test("returning a late deposit closes the expired visit without disturbing the n
     const provider = await prisma.user.create({ data: {
       ...members, role: "STAFF", name: "Dr. Intan", email: randomUUID() + "@example.invalid", hashedPassword: "unused",
       schedules: { create: { dayOfWeek: startTime.getDay(), startTime: "09:00", endTime: "10:00" } },
-      serviceTypes: { create: { name: "Konsultasi simulasi", price: 350000, dpPercentage: 50, duration: 30, bufferTime: 0 } },
+      serviceTypes: { create: { name: "Konsultasi simulasi", price: 350000, dpPercentage: full ? 100 : 50, duration: 30, bufferTime: 0 } },
     }, include: { serviceTypes: true } });
     const slot = { userId: provider.id, serviceTypeId: provider.serviceTypes[0].id, date: toDatabaseDate(startTime),
       startTime, endTime: new Date(+startTime + 1800000), totalPrice: 350000 };
     const original = await prisma.booking.create({ data: {
-      ...slot, patientName: "Ayu Simulasi", patientPhone: "0000000000", paymentGateway: "MIDTRANS", dpAmount: 175000,
+      ...slot, patientName: "Ayu Simulasi", patientPhone: "0000000000", paymentGateway: "MIDTRANS", dpAmount: charged,
       paymentDueAt: new Date(Date.now() - 60000), paymentRefId: "late-dp",
       paymentUrl: "https://app.sandbox.midtrans.com/snap/v4/redirection/late-dp",
     } });
@@ -98,16 +101,23 @@ test("returning a late deposit closes the expired visit without disturbing the n
       execArgv: ["--require", join(__dirname, "fixtures", "upgrade-midtrans.cjs")],
       env: { ...process.env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1", AUTH_SECRET: randomUUID(),
         NEXCAL_TEST_MIDTRANS_BOOKING: original.id, NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true",
+        NEXCAL_TEST_MIDTRANS_FULL_BOOKING: full ? original.id : "",
         NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true", NEXCAL_REMINDER_DELIVERY_DISABLED: "true" },
     });
-    t.after(() => { if (server.connected) server.disconnect(); });
+    t.after(async () => {
+      if (!server.connected) return;
+      const exited = once(server, "exit", { signal: AbortSignal.timeout(10_000) });
+      server.disconnect();
+      await exited;
+    });
     const [{ url }] = await once(server, "message", { signal: AbortSignal.timeout(75_000) });
     const order = "NEXCAL-" + original.id;
-    const signature = createHash("sha512").update(order + "200175000.00" + signingKey).digest("hex");
+    const gross = charged.toFixed(2);
+    const signature = createHash("sha512").update(order + "200" + gross + signingKey).digest("hex");
     async function notify() {
       const response = await fetch(url + "/api/payment/callback", {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ order_id: order, status_code: "200", gross_amount: "175000.00", signature_key: signature }),
+        body: JSON.stringify({ order_id: order, status_code: "200", gross_amount: gross, signature_key: signature }),
       });
       assert.equal(response.status, 200);
       assert.deepEqual(await response.json(), { status: "ok" });
@@ -115,7 +125,7 @@ test("returning a late deposit closes the expired visit without disturbing the n
     await notify();
     const received = await read();
     assert.deepEqual([received.status, received.paymentStatus, received.midtransReviewReason], ["CANCELLED", "REVIEW", "EXPIRED_DEPOSIT"]);
-    assert.deepEqual(received.receipts.map(r => [r.source, r.amount, r.refunds]), [["MIDTRANS", 175000, []]]);
+    assert.deepEqual(received.receipts.map(r => [r.source, r.amount, r.refunds]), [["MIDTRANS", charged, []]]);
     await checkSlot();
 
     const browser = await chromium.launch(process.env.NEXCAL_BROWSER_EXECUTABLE
@@ -140,25 +150,27 @@ test("returning a late deposit closes the expired visit without disturbing the n
     await page.goto(queue);
     await row.click();
     await detail.getByText("Perlu rekonsiliasi", { exact: true }).waitFor();
+    const heading = full ? "Pembayaran penuh setelah batas waktu" : "Peninjauan DP terlambat";
+    await detail.getByRole("heading", { name: heading, exact: true }).waitFor();
     assert.equal(await close.count(), 0);
     await detail.getByRole("link", { name: "Penerimaan dan pengembalian" }).click();
     const report = page.getByRole("region", { name: "Saldo reservasi" });
-    await amount(report, "Bruto", 175000);
+    await amount(report, "Bruto", charged);
     await amount(report, "Dikembalikan", 0);
-    const reason = "Pengembalian DP untuk jadwal yang sudah terisi.";
+    const reason = "Pengembalian dana untuk jadwal yang sudah terisi.";
     await report.getByText("Catat pengembalian dana", { exact: true }).click();
     assert.equal(await report.getByLabel("Penerimaan asal").inputValue(), received.receipts[0].id);
-    await report.getByLabel("Jumlah pengembalian").fill("175000");
+    await report.getByLabel("Jumlah pengembalian").fill(String(charged));
     await report.getByLabel("Cara pengembalian").selectOption("BANK_TRANSFER");
     await report.getByLabel("Alasan pengembalian").fill(reason);
     await report.getByRole("button", { name: "Simpan pengembalian" }).click();
     await page.getByRole("region", { name: "Rincian pengembalian" }).getByText(reason, { exact: true }).waitFor();
-    await amount(report, "Dikembalikan", 175000);
+    await amount(report, "Dikembalikan", charged);
     await amount(report, "Sisa sebelum biaya", 0);
     const refunded = await read();
     assert.deepEqual([refunded.paymentStatus, refunded.expiredDepositReview], ["REVIEW", null]);
     assert.deepEqual(refunded.receipts[0].refunds.map(r => [r.receiptId, r.amount, r.method]),
-      [[received.receipts[0].id, 175000, "BANK_TRANSFER"]]);
+      [[received.receipts[0].id, charged, "BANK_TRANSFER"]]);
     await checkSlot();
 
     await page.goto(queue);
@@ -167,15 +179,15 @@ test("returning a late deposit closes the expired visit without disturbing the n
     assert.ok(await close.isDisabled());
     await detail.getByLabel("Catatan peninjauan").fill(note);
     await close.click();
-    await checkReturned(detail);
+    await checkReturned(detail, charged);
     await detail.getByText(note, { exact: true }).scrollIntoViewIfNeeded();
-    await capture(page, "dp-kedaluwarsa-ditutup.png");
+    await capture(page, screenshot + "-ditutup.png");
     const closed = await read();
     assert.deepEqual([closed.status, closed.paymentStatus, closed.midtransReviewReason], ["CANCELLED", "REFUNDED", null]);
     assert.deepEqual(closed.receipts, refunded.receipts);
     const review = closed.expiredDepositReview;
     assert.ok(review?.reviewedAt);
-    assert.deepEqual([review.reviewedById, review.reviewedByName, review.note, review.amount], [owner.id, owner.name, note, 175000]);
+    assert.deepEqual([review.reviewedById, review.reviewedByName, review.note, review.amount], [owner.id, owner.name, note, charged]);
     await detail.getByRole("button", { name: "Tutup detail reservasi" }).click();
     await page.getByText("0 reservasi", { exact: true }).waitFor();
 
@@ -189,17 +201,18 @@ test("returning a late deposit closes the expired visit without disturbing the n
     await row.click();
     await detail.getByText(note, { exact: true }).waitFor();
     assert.equal(await close.count(), 0);
-    await checkReturned(detail);
+    await checkReturned(detail, charged);
     await patient.reload();
     await patient.getByText("Dibatalkan", { exact: true }).waitFor();
-    await checkReturned(summary);
+    await checkReturned(summary, charged);
     assert.equal(await summary.getByRole("link", { name: /Bayar/ }).count(), 0);
     const html = await patient.content();
     for (const privateValue of [reason, note, replacement.patientName]) assert.equal(html.includes(privateValue), false);
-    await capture(patient, "dp-kedaluwarsa-pasien-hp.png", true);
+    await capture(patient, screenshot + "-pasien-hp.png", true);
     await page.goto(url + "/admin/reports?booking=" + original.id);
-    await amount(report, "Bruto", 175000);
-    await amount(report, "Dikembalikan", 175000);
+    await amount(report, "Bruto", charged);
+    await amount(report, "Dikembalikan", charged);
     await amount(report, "Sisa sebelum biaya", 0);
-    await capture(page, "dp-kedaluwarsa-laporan.png", true);
+    await capture(page, screenshot + "-laporan.png", true);
   });
+}

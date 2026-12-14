@@ -194,6 +194,7 @@ model Booking {
   dpAmount        Int           @default(0) @map("dp_amount")         // Jumlah DP (Rupiah)
   paymentDueAt    DateTime?     @map("payment_due_at") @db.Timestamptz(3)
   paymentExpiredAt DateTime?    @map("payment_expired_at") @db.Timestamptz(3)
+  midtransNextCheckAt DateTime? @map("midtrans_next_check_at") @db.Timestamptz(3)
   paymentGateway  String?       @map("payment_gateway")              // 'MIDTRANS', 'XENDIT', dll
   paymentRefId    String?       @map("payment_ref_id")               // Token checkout Snap, berbeda dari order_id
   paymentUrl      String?       @map("payment_url")                  // Redirect URL pembayaran

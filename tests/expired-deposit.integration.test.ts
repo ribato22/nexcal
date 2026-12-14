@@ -5,7 +5,7 @@ import test from "node:test";
 import { format } from "date-fns";
 import { duringLockedChange, duringStaffDeactivation } from "./fixtures/during-staff-deactivation";
 
-test("only the clinic owner can clear a fully returned deposit on an expired hold", async t => {
+test("only the clinic owner can clear a fully returned payment on an expired hold", async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Use a disposable migrated database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   const { prisma } = await import("../src/lib/prisma");
@@ -45,7 +45,7 @@ test("only the clinic owner can clear a fully returned deposit on an expired hol
   });
 
   const verifiedOwner = { ownerId: owner.id, organizationId: clinic.id };
-  const note = "Pengembalian DP sesuai mutasi bank.";
+  const note = "Pengembalian dana sesuai mutasi bank.";
   const read = (id: string) => prisma.booking.findUniqueOrThrow({
     where: { id }, include: { expiredDepositReview: true, receipts: { include: { refunds: { orderBy: { id: "asc" } } } } },
   });
@@ -54,25 +54,28 @@ test("only the clinic owner can clear a fully returned deposit on an expired hol
     return (await getBookings()).rows.find(r => r.id === id)!;
   }
   let nextSlot = Date.now() + 7 * 86400000;
-  async function late(mode: "sweep" | "inline" | "gateway" | "manual" | "full-price" = "sweep") {
+  async function late(mode: "sweep" | "inline" | "gateway" | "manual" | "rebook" = "sweep", dpAmount = 175000) {
     const startTime = new Date(nextSlot);
     nextSlot += 3600000;
+    const slot = { ...scope, serviceTypeId: service.id, totalPrice: 350000,
+      date: startTime, startTime, endTime: new Date(+startTime + 1800000) };
     const { id } = await prisma.booking.create({ data: {
-      ...scope, serviceTypeId: service.id, patientName: "Pasien simulasi", patientPhone: "0000000000",
-      date: startTime, startTime, endTime: new Date(+startTime + 1800000), paymentGateway: "MIDTRANS",
-      totalPrice: 350000, dpAmount: mode === "full-price" ? 0 : 175000,
+      ...slot, patientName: "Pasien simulasi", patientPhone: "0000000000", paymentGateway: "MIDTRANS", dpAmount,
       paymentDueAt: mode === "gateway" ? null : new Date(Date.now() - 60000),
       ...(mode === "manual" && { status: "CANCELLED", cancelReason: "Dibatalkan petugas" }),
     } });
-    if (mode === "sweep" || mode === "full-price") await expireDepositHolds(prisma, scope);
+    if (mode === "sweep" || mode === "rebook") await expireDepositHolds(prisma, scope);
     if (mode === "gateway") await applyMidtransStatus(id, "EXPIRED");
-    await recordMidtransPayment(id, mode === "full-price" ? 350000 : 175000, new Date());
+    const replacement = mode === "rebook" ? await prisma.booking.create({ data: {
+      ...slot, patientName: "Pasien pengganti", patientPhone: "0000000001", status: "CONFIRMED",
+    } }) : null;
+    await recordMidtransPayment(id, dpAmount || slot.totalPrice, new Date());
     const receipt = await prisma.paymentReceipt.findUniqueOrThrow({ where: { bookingId_source: { bookingId: id, source: "MIDTRANS" } } });
     const refund = async (amount = receipt.amount) => recordRefund(owner.id, {
-      requestId: randomUUID(), receiptId: receipt.id, amount, method: "BANK_TRANSFER", reason: "DP dikembalikan",
+      requestId: randomUUID(), receiptId: receipt.id, amount, method: "BANK_TRANSFER", reason: "Dana dikembalikan",
       balanceToken: (await readRefundBalance(prisma, id)).balanceToken, refundedAt: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
     });
-    return { id, refund };
+    return { id, refund, replacement };
   }
 
   await t.test("full return, owner access and a note are required, concurrent closures preserve one audit", async () => {
@@ -121,6 +124,31 @@ test("only the clinic owner can clear a fully returned deposit on an expired hol
     await assert.rejects(closeExpiredDeposit(id, review.reviewedById!, review.note));
   });
 
+  await t.test("a late full payment needs the whole charge returned and never reclaims the replacement slot", async () => {
+    for (const dpAmount of [350000, 0]) {
+      const { id, refund, replacement } = await late("rebook", dpAmount);
+      assert.ok(replacement);
+      assert.equal((await row(id)).expiredDepositState, "REFUND");
+      await refund(175000);
+      await applyMidtransStatus(id, "REFUND_NOTICE");
+      await assert.rejects(closeExpiredDeposit(id, owner.id, note));
+      await refund(175000);
+      assert.equal((await row(id)).expiredDepositState, "READY");
+      await assert.rejects(closeExpiredDeposit(id, desk.id, note));
+      await closeExpiredDeposit(id, owner.id, note);
+      const closed = await read(id);
+      assert.deepEqual([closed.status, closed.paymentStatus, closed.expiredDepositReview?.amount], ["CANCELLED", "REFUNDED", 350000]);
+      assert.deepEqual(closed.receipts.map(r => [r.source, r.amount, r.refunds.map(f => f.amount)]),
+        [["MIDTRANS", 350000, [175000, 175000]]]);
+      await Promise.all([recordMidtransPayment(id, 350000, new Date()), recordMidtransPayment(id, 350000, new Date(), verifiedOwner)]);
+      await applyMidtransStatus(id, "REFUND_NOTICE");
+      assert.deepEqual(await read(id), closed);
+      assert.deepEqual(await prisma.booking.findMany({ where: { ...scope, startTime: replacement.startTime,
+        status: { not: "CANCELLED" } } }), [replacement]);
+      assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: replacement.id } }), 0);
+    }
+  });
+
   await t.test("expiry at settlement and gateway expiry without a local deadline both keep the slot released", async () => {
     for (const mode of ["inline", "gateway"] as const) {
       const { id, refund } = await late(mode);
@@ -163,17 +191,18 @@ test("only the clinic owner can clear a fully returned deposit on an expired hol
     await assert.rejects(closeExpiredDeposit(id, owner.id, note));
   });
 
-  await t.test("unrelated cancellations, full charges, inconsistent receipts and gateway disputes stay out of this workflow", async () => {
-    for (const mode of ["manual", "full-price", "active", "legacy", "extra", "REVIEW", "DENIED_OR_CANCELLED"] as const) {
-      const { id, refund } = await late(mode === "manual" || mode === "full-price" ? mode : "sweep");
+  await t.test("unrelated cancellations, inconsistent receipts and gateway disputes stay out of this workflow", async () => {
+    for (const mode of ["manual", "mismatch", "active", "legacy", "extra", "REVIEW", "DENIED_OR_CANCELLED"] as const) {
+      const { id, refund } = await late(mode === "manual" ? mode : "sweep");
       await refund();
+      if (mode === "mismatch") await prisma.booking.update({ where: { id }, data: { dpAmount: 0 } });
       if (mode === "active") await prisma.booking.update({ where: { id }, data: { status: "CONFIRMED" } });
       if (mode === "legacy") await prisma.booking.update({ where: { id }, data: { legacyPaymentReview: true } });
       if (mode === "extra") await prisma.paymentReceipt.create({ data: {
         bookingId: id, source: "MANUAL", amount: 175000, receivedAt: new Date(), cashierMethod: "CASH",
       } });
       if (mode === "REVIEW" || mode === "DENIED_OR_CANCELLED") await applyMidtransStatus(id, mode);
-      await recordMidtransPayment(id, mode === "full-price" ? 350000 : 175000, new Date(), verifiedOwner);
+      await recordMidtransPayment(id, mode === "mismatch" ? 350000 : 175000, new Date(), verifiedOwner);
       assert.equal((await row(id)).expiredDepositState, null, mode);
       await assert.rejects(closeExpiredDeposit(id, owner.id, note), mode);
       assert.equal((await read(id)).expiredDepositReview, null);

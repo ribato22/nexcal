@@ -188,6 +188,22 @@ sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 1 5250
 - `--closed-overpayments` menghitung kasus yang tetap berstatus **Lunas**. Jika ada sengketa baru dari Midtrans, riwayat penutupan tetap ada meski pembayaran perlu diperiksa lagi.
 - `--net` memeriksa penerimaan neto dalam rupiah. Skrip mengurangi bruto bertanggal dengan seluruh pengembalian dalam cadangan. Pengembalian tambahan yang sah mengurangi neto tanpa mengubah angka saat kasus ditutup. Nilai neto bisa negatif.
 
+### Periksa pembayaran setelah reservasi kedaluwarsa
+
+Mulai v2.21.0, uji pulih memeriksa setiap kasus DP atau pembayaran penuh yang masuk setelah reservasi kedaluwarsa. Setelah pemilik menutup peninjauan, reservasi harus tetap **Dibatalkan** dengan satu kuitansi Midtrans bertanggal. Nilai kuitansi, jumlah pengembalian pada kuitansi itu, dan nominal dalam riwayat penutupan harus sama. Neto setiap kasus harus Rp0, termasuk jika klinik mengembalikan dana melalui beberapa transfer.
+
+Contoh berikut memeriksa cadangan dengan satu reservasi kedaluwarsa dan satu DP Rp175.000 yang sudah dikembalikan seluruhnya.
+
+```sh
+sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 1 175000 \
+  --paid-bookings 0 --receipts 1 --refunds 1 --refund-total 175000 \
+  --net 0 --expired-payment-reviews 1 --closed-expired-payments 1
+```
+
+`--expired-payment-reviews` menghitung seluruh riwayat penutupan pembayaran terlambat. `--closed-expired-payments` hanya menghitung kasus yang masih berstatus **Dikembalikan**. Sengketa baru dari Midtrans mempertahankan riwayat dan mengurangi jumlah kasus tertutup. Kedua angka ditandai **tidak tersedia** pada arsip sebelum v2.21.0.
+
+Tanpa pembanding pun, uji gagal jika riwayat penutupan hilang dari pembayaran kedaluwarsa yang sudah berstatus **Dikembalikan**, kasus dibuka kembali tanpa sengketa, atau pengembalian salah kuitansi meski total neto klinik cocok.
+
 ### Jadwalkan uji pulih mingguan
 
 Di server pemulihan Linux, jadwalkan pemulihan cadangan lengkap terbaru ke PostgreSQL 16 sementara. Pilih waktu setelah penyalinan SSH dan saat ruang disk cukup untuk satu basis data tambahan. Contoh berjalan setiap Minggu pukul 04.15 waktu server. Tetap aktifkan pemeriksaan usia 26 jam agar operator juga mengetahui jika server klinik berhenti mengirim cadangan baru.
@@ -247,7 +263,7 @@ On a recovery host, provide the protected environment file chosen for that insta
 
 Compare the restored counts and gross receipts with records from the snapshot period. Verify a known booking's payment status, outstanding balance and individual receipts. Before an actual cutover, stop writes to the former deployment and account for any bookings, cashier payments or Midtrans transactions accepted after the snapshot. On the recovery host, start the app using the printed recovery project name so it connects to the restored volume. Use the clinic's public URL and application secrets. Verify owner login, staff visibility and a private booking in the portal before switching traffic. During a rehearsal, keep the recovered data private and payment and messaging integrations disconnected. When the rehearsal is complete, remove its temporary project and volume according to your retention policy.
 
-For a rehearsal, set both `NEXCAL_WEBHOOK_DELIVERY_DISABLED=true` and `NEXCAL_LIFECYCLE_DELIVERY_DISABLED=true` before starting the recovered app. These settings pause outbound webhooks, Google Calendar and WhatsApp delivery, and the scheduled payment expiry sweep. Opening a patient portal or checking availability still enforces the local payment deadline. At cutover, run only one live installation with delivery enabled. Receivers should remember processed webhook IDs across recovery. Check the messaging provider's history if a restored WhatsApp delivery has an unknown outcome.
+For a rehearsal, set both `NEXCAL_WEBHOOK_DELIVERY_DISABLED=true` and `NEXCAL_LIFECYCLE_DELIVERY_DISABLED=true` before starting the recovered app. These settings pause outbound webhooks, Google Calendar and WhatsApp delivery, scheduled payment expiry and automatic Midtrans status checks. Opening a patient portal or checking availability still enforces the local payment deadline. At cutover, run only one live installation with delivery enabled. Receivers should remember processed webhook IDs across recovery. Check the messaging provider's history if a restored WhatsApp delivery has an unknown outcome.
 
 ## Exercise the procedure with sample data
 
@@ -259,6 +275,8 @@ node --import tsx --test tests/backup-restore.integration.test.ts
 ```
 
 The test restores a paid booking with one Rp175,000 Midtrans receipt and one Rp175,000 cashier receipt into a separate PostgreSQL 16 database. It checks the original timestamps, Rp350,000 gross, refund, Rp5,000 drawer shortage and recorded review. It also checks receipt constraints, access to the report, and how the command handles older schemas and mismatched counts.
+
+Separate snapshots cover an overpayment and two expired bookings. The drill checks the original review, receipt and refund records after the source database stops. It rejects a misplaced refund even when the clinic still shows Rp0 net across both expired bookings.
 
 ## Rehearse full clinic recovery before a release
 
@@ -275,4 +293,4 @@ NEXCAL_SMOKE_IMAGE=nexcal:recovery-test node --test tests/clinic-recovery.docker
 
 The test backs up the simulated clinic, stops the source, and restores the backup into an empty PostgreSQL 16 volume in a second Compose project. It verifies owner and receptionist sign-in and opens the original HTTPS patient link in a fresh browser session without signing in.
 
-The cashier collected Rp350,000 before a late Rp175,000 deposit arrived. After one Rp175,000 refund, the owner closed the case. The test replays two signed notifications against the local Midtrans callback and checks that the case stays closed with two receipts, one refund and Rp350,000 net.
+The first booking expired and another patient took the slot. The first patient’s late Rp175,000 deposit was fully refunded, leaving one receipt, one refund and Rp0 net. The second patient paid Rp350,000 at the cashier before a late Rp175,000 deposit arrived. Returning that deposit left two receipts, one refund and Rp350,000 net. The test replays two signed notifications per booking against the local Midtrans callback. Both cases must stay closed and the second patient must keep the slot.

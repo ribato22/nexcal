@@ -1,5 +1,13 @@
 # NexCal changelog
 
+## 2.21.0
+
+- Jika notifikasi Midtrans belum masuk, NexCal memeriksa pesanan Snap secara berkala hingga 24 jam setelah batas pembayaran. Pembayaran terverifikasi dicatat sekali. Untuk DANA, pemilik tetap dapat memasukkan ID transaksi melalui **Cek status Midtrans**.
+- Pemilik dapat menutup peninjauan DP atau pembayaran penuh yang masuk setelah reservasi kedaluwarsa. Kembalikan uang terlebih dahulu dan catat seluruh pengembalian pada kuitansi asal. Portal pasien menampilkan penerimaan bersih Rp0. Slot pasien pengganti tetap aman.
+- Jika kasir dan Midtrans sama-sama menerima pembayaran penuh Rp350.000, pemilik dapat menutup kasus setelah mengembalikan kelebihan Rp350.000. Kedua kuitansi tetap tersimpan dan penerimaan bersih Rp350.000.
+- Uji pemulihan mingguan memeriksa riwayat penutupan per reservasi, termasuk pengembalian bertahap. Uji Docker memeriksa ulang login, tautan pasien, dan webhook setelah klinik dipulihkan ke volume baru.
+- Upgrade dari v2.20.1 menambahkan dua migrasi PostgreSQL. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.21.0/docs/upgrades.md#upgrade-from-2201-to-2210)
+
 ## 2.20.1
 
 - Saat dua petugas mencatat pengembalian dari saldo reservasi yang sama, NexCal menyimpan satu catatan. Petugas kedua dapat memilih **Lihat saldo terbaru** dan mencocokkan bukti pengembalian sebelum mencatat transaksi lain.

@@ -1,11 +1,12 @@
 import type { Prisma, CashierMethod } from "@prisma/client";
 import { lockBookingForStaff } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
-import { expiredBeforeCollection, hasExpiredDeposit, paymentExpiredReason, wasPaymentExpired } from "./deposit-hold";
+import { expiredBeforeCollection, hasExpiredDeposit, matchesHoldCharge, paymentExpiredReason, wasPaymentExpired } from "./deposit-hold";
 
 export class PaymentActionError extends Error {}
 
 type OwnerCheck = { ownerId: string; organizationId: string | null };
+type ScheduledCheck = { paymentRefId: string; organizationId: string | null };
 
 // Read the receipts after taking the lock so cashier and webhook see each other's committed work.
 async function lockBooking(tx: Prisma.TransactionClient, id: string, actorId: string | null, ownerOrganizationId?: string | null) {
@@ -19,7 +20,7 @@ async function lockBooking(tx: Prisma.TransactionClient, id: string, actorId: st
     select: {
       id: true, status: true, paymentStatus: true, totalPrice: true, dpAmount: true,
       paymentGateway: true, legacyPaymentReview: true, midtransReviewReason: true, paymentDueAt: true,
-      paymentExpiredAt: true, cancelReason: true,
+      paymentExpiredAt: true, cancelReason: true, paymentRefId: true, user: { select: { organizationId: true } },
       serviceType: { select: { isVirtual: true } },
       receipts: { select: { source: true, amount: true, receivedAt: true, cashierMethod: true } },
     },
@@ -51,19 +52,24 @@ type CashierBooking = {
 
 export function hasFullCashierPayment(booking: CashierBooking) {
   return booking.paymentGateway === "MIDTRANS" && !booking.legacyPaymentReview &&
-    booking.dpAmount > 0 && booking.dpAmount < booking.totalPrice &&
+    booking.totalPrice > 0 && booking.dpAmount >= 0 && booking.dpAmount <= booking.totalPrice &&
     ["PENDING", "CONFIRMED", "COMPLETED"].includes(booking.status) &&
     booking.receipts.some(row => row.source === "MANUAL" && row.amount === booking.totalPrice);
 }
 
-export function recordMidtransPayment(bookingId: string, amount: number, providerTime: Date | null, owner?: OwnerCheck) {
+export function recordMidtransPayment(bookingId: string, amount: number, providerTime: Date | null, check?: OwnerCheck | ScheduledCheck) {
   return prisma.$transaction(async tx => {
+    const owner = check && "ownerId" in check ? check : undefined;
     const booking = await lockBooking(tx, bookingId, owner?.ownerId ?? null, owner?.organizationId);
+    // Network I/O happens before this lock. Discard a stale worker response
+    // if the merchant, checkout or review state changed during the lookup.
+    if (check && "paymentRefId" in check && (booking.user.organizationId !== check.organizationId ||
+        booking.paymentRefId !== check.paymentRefId || booking.legacyPaymentReview || booking.midtransReviewReason ||
+        !["UNPAID", "FAILED", "PAID"].includes(booking.paymentStatus))) return { confirmed: false };
     if (booking.paymentGateway !== "MIDTRANS" || !Number.isSafeInteger(amount) || amount <= 0 ||
         amount !== (booking.dpAmount || booking.totalPrice) || (providerTime !== null && !Number.isFinite(+providerTime))) {
       throw new Error("Pembayaran tidak sesuai dengan tagihan Midtrans.");
     }
-    const deposit = !booking.legacyPaymentReview && booking.dpAmount > 0 && booking.dpAmount < booking.totalPrice;
     const online = booking.receipts.find(r => r.source === "MIDTRANS");
     if (online) {
       if (online.receivedAt === null && providerTime) {
@@ -72,7 +78,7 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
         });
       }
       // Older installations did not save why a payment was under review. Only
-      // an explicit owner status lookup can identify such a settled deposit.
+      // an explicit owner status lookup can identify such a settled payment.
       if (owner && booking.paymentStatus === "REVIEW" && booking.midtransReviewReason === null && online.amount === amount) {
         if (booking.receipts.length === 2 && hasFullCashierPayment(booking)) {
           await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "OVERPAYMENT" } });
@@ -90,19 +96,19 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
     const legacyPaymentReview = booking.legacyPaymentReview && received < booking.totalPrice;
     // Confirming an old DP establishes only the online portion of the historical balance.
     const expired = expiredBeforeCollection(booking);
-    const expiredDeposit = deposit && !booking.receipts.length && !booking.midtransReviewReason &&
+    const expiredDeposit = matchesHoldCharge(booking, amount) && !booking.receipts.length && !booking.midtransReviewReason &&
       (expired || (wasPaymentExpired(booking) && (booking.paymentExpiredAt !== null || Boolean(owner))));
     const unresolved = expired || booking.status === "CANCELLED" || booking.paymentStatus === "REFUNDED" ||
       (booking.paymentStatus === "REVIEW" && !booking.legacyPaymentReview) || legacyPaymentReview;
     const paymentStatus = unresolved ? "REVIEW" : balanceStatus(received, booking.totalPrice);
-    const lateDeposit = booking.paymentStatus === "PAID" && booking.receipts.length === 1 && hasFullCashierPayment(booking);
+    const paidTwice = booking.paymentStatus === "PAID" && booking.receipts.length === 1 && hasFullCashierPayment(booking);
     const canConfirm = booking.status === "PENDING" && (paymentStatus === "PAID" || paymentStatus === "PARTIAL");
     const confirmed = canConfirm && !booking.serviceType.isVirtual;
     await tx.booking.update({
       where: { id: bookingId },
       data: {
-        paymentStatus, legacyPaymentReview, confirmationRequested: canConfirm && booking.serviceType.isVirtual,
-        ...(lateDeposit && { midtransReviewReason: "OVERPAYMENT" }),
+        paymentStatus, legacyPaymentReview, midtransNextCheckAt: null, confirmationRequested: canConfirm && booking.serviceType.isVirtual,
+        ...(paidTwice && { midtransReviewReason: "OVERPAYMENT" }),
         ...(expiredDeposit && { midtransReviewReason: "EXPIRED_DEPOSIT" }),
         ...(canConfirm && { meetingUrl: null }),
         ...(expired && { status: "CANCELLED", cancelReason: paymentExpiredReason, paymentUrl: null, paymentExpiredAt: new Date() }),

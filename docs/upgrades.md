@@ -9,6 +9,22 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.20.1 to 2.21.0
+
+After the preparation above, [start the target release](#start-the-target-release) with the same Compose project, PostgreSQL volume, time zone and environment file. Two migrations add the payment expiry marker, owner review history and the next Midtrans lookup time. No historical receipt is rewritten. Recent issued Snap orders without a Midtrans receipt become eligible for automatic checks, including orders settled at the cashier. Keep the payment notification URL configured.
+
+Check a paid booking and the original receipt IDs in **Laporan penerimaan**. Confirm any prior overpayment review still shows the same closure and net balance. For a payment received after automatic expiry, verify the refund on its original receipt and choose **Tutup peninjauan** only after returning the whole amount. For older cases, choose **Cek status Midtrans** when prompted. A closed case should show zero net and the booking should remain cancelled.
+
+Update the recovery server's [weekly drill scripts](backup-and-restore.md) separately. In isolated recovery environments, set `NEXCAL_LIFECYCLE_DELIVERY_DISABLED=true` before starting the app. To pause only automatic payment checks, set `NEXCAL_MIDTRANS_RECONCILIATION_DISABLED=true` and recreate the app.
+
+Rehearse on a temporary clinic with both images and PostgreSQL 16 Alpine available locally. Run from the v2.21.0 checkout with Node.js 22, Chrome and Docker Compose.
+
+```sh
+npm ci --ignore-scripts
+node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.20.1 ghcr.io/ribato22/nexcal:2.21.0
+NEXCAL_SMOKE_IMAGE=ghcr.io/ribato22/nexcal:2.21.0 node --test tests/clinic-recovery.docker.test.mjs
+```
+
 ## Upgrade from 2.20.0 to 2.20.1
 
 Keep the existing Compose project, PostgreSQL volume, environment file and clinic time zone when you [start the target release](#start-the-target-release). This upgrade requires no schema migration. Before switching images, check any pending refund entries against the clinic’s records. Reopen **Laporan penerimaan** after startup and compare receipt IDs and refunds per booking. The upgrade preserves existing entries, including any duplicates recorded before the upgrade.
@@ -235,13 +251,13 @@ The script creates a temporary clinic on loopback. On 2.8.0 it records an unpaid
 
 ## Start the target release
 
-These Bash commands install v2.20.1 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.21.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.20.1 checkout defaults to `ghcr.io/ribato22/nexcal:2.20.1`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.21.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.21.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.20.1
-git switch --detach v2.20.1
+git fetch origin tag v2.21.0
+git switch --detach v2.21.0
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait
@@ -258,6 +274,10 @@ Open the saved booking in **Laporan penerimaan** and repeat the CSV download for
 After staff verify the records, reopen the proxy and inspect any Midtrans notifications received during maintenance.
 
 ## Roll back
+
+For v2.21.0, first stop the app in maintenance mode and preserve a fresh backup and the current ledger. If the problem is limited to automatic checks, disable them as described above. Version 2.20.1 cannot read the new `EXPIRED_DEPOSIT` review reason. Check for affected rows with `SELECT count(*) FROM bookings WHERE midtrans_review_reason::text = 'EXPIRED_DEPOSIT';`. If any exist, keep the clinic in maintenance mode and fix forward. Never clear review reasons to force a downgrade.
+
+If no such rows exist, rehearse the saved v2.20.1 image on an isolated copy of the current volume before switching images. Preserve the new tables, columns and migration history. Verify accounts, appointments, both receipts of a paid booking, refunds and reports. Older versions hide the expired payment closure notes and stop automatic checks. Keep the notification URL active and reconcile outstanding orders manually. Restoring a pre-upgrade backup would lose newer transactions.
 
 To roll back from v2.20.1, stop the app and start the saved v2.20.0 image with the same Compose project and PostgreSQL volume. Check receipt IDs, refund entries and review notes. On v2.20.0, have one staff member at a time record refunds for a booking and refresh the report before each entry.
 

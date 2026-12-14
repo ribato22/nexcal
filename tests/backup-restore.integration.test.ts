@@ -55,6 +55,17 @@ function runDrill(directory: string, ...args: string[]) {
     { encoding: "utf8", env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
 }
 
+function snapshots(root: string, source: ReturnType<typeof freshDatabase>) {
+  return (name: string, ...args: string[]) => {
+    const directory = join(root, name);
+    mkdirSync(directory);
+    const dump = execFileSync("docker", ["exec", source.name, "pg_dump", "-Fc", "-U", source.role, "-d", source.role, ...args]);
+    writeFileSync(join(directory, "clinic.dump"), dump);
+    writeFileSync(join(directory, "SHA256SUMS"), createHash("sha256").update(dump).digest("hex") + "  clinic.dump\n");
+    return directory;
+  };
+}
+
 const hasShell = process.platform !== "win32" || !spawnSync("sh", ["-c", "exit 0"]).error;
 const weekly = (...args: string[]) => spawnSync("python3", ["scripts/weekly-restore.py", ...args], { encoding: "utf8" });
 
@@ -171,7 +182,8 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     try {
       const restored = run("1", "350000", "--paid-bookings", "1", "--receipts", "2", "--refunds", "1",
         "--refund-total", "175000", "--closings", "1", "--closing-variance", "-5000", "--reviews", "1",
-        "--overpayment-reviews", "0", "--closed-overpayments", "0", "--net", "175000");
+        "--overpayment-reviews", "0", "--closed-overpayments", "0", "--net", "175000",
+        "--expired-payment-reviews", "0", "--closed-expired-payments", "0");
       assert.equal(restored.status, 0, restored.stderr);
       assert.ok(restored.stdout.includes(startTime.trim()));
       assert.match(restored.stdout, /Jumlah reservasi: 1\b/);
@@ -224,11 +236,13 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     assert.match(available.stdout, /Jumlah reservasi: 0\b/);
     const missing = runDrill(beforePayments, "--paid-bookings", "0", "--receipts", "0", "--refunds", "0",
       "--refund-total", "0", "--closings", "0", "--closing-variance", "0", "--reviews", "0",
-      "--overpayment-reviews", "0", "--closed-overpayments", "0", "--net", "0");
+      "--overpayment-reviews", "0", "--closed-overpayments", "0", "--net", "0",
+      "--expired-payment-reviews", "0", "--closed-expired-payments", "0");
     assert.equal(missing.status, 1, missing.stderr);
     for (const label of ["Reservasi lunas", "Jumlah kuitansi", "Jumlah pengembalian", "Total pengembalian (IDR)",
       "Jumlah tutup kas", "Total selisih asli tutup kas (IDR)", "Jumlah catatan pemeriksaan",
-      "Riwayat penutupan kelebihan bayar", "Kasus kelebihan bayar tetap ditutup", "Penerimaan neto (IDR)"]) {
+      "Riwayat penutupan kelebihan bayar", "Kasus kelebihan bayar tetap ditutup", "Penerimaan neto (IDR)",
+      "Riwayat penutupan pembayaran terlambat", "Kasus pembayaran terlambat tetap ditutup"]) {
       assert.ok(missing.stdout.split(/\r?\n/).includes(label + ": tidak tersedia"), missing.stdout);
       assert.ok(missing.stderr.split(/\r?\n/).some(line => line.startsWith(label + " ") && line.includes("tidak tersedia")), missing.stderr);
     }
@@ -241,6 +255,13 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     assert.match(receiptsOnly.stdout, /Jumlah kuitansi: 0\b/);
     assert.match(receiptsOnly.stdout, /Jumlah pengembalian: tidak tersedia/);
     assert.match(receiptsOnly.stdout, /Jumlah tutup kas: tidak tersedia/);
+
+    for (const name of readdirSync("prisma/migrations").sort()) {
+      if (name > "20261202010000_payment_receipts" && name <= "20261214090000_overpayment_reviews") applyMigration(name);
+    }
+    const beforeExpiry = runDrill(dump(), "--overpayment-reviews", "0");
+    assert.equal(beforeExpiry.status, 0, beforeExpiry.stderr);
+    assert.match(beforeExpiry.stdout, /Riwayat penutupan pembayaran terlambat: tidak tersedia/);
   });
   const target = freshDatabase(t, "restored");
   execFileSync("docker", ["cp", archive, `${target.name}:/tmp/clinic.dump`]);
@@ -320,14 +341,7 @@ test("a restored overpayment retains the original owner review and net receipts"
     } finally { await db.$disconnect(); }
   };
   const before = await ledger(source.url);
-  const snapshot = (name: string, ...args: string[]) => {
-    const directory = join(root, name);
-    mkdirSync(directory);
-    const dump = execFileSync("docker", ["exec", source.name, "pg_dump", "-Fc", "-U", source.role, "-d", source.role, ...args]);
-    writeFileSync(join(directory, "clinic.dump"), dump);
-    writeFileSync(join(directory, "SHA256SUMS"), createHash("sha256").update(dump).digest("hex") + "  clinic.dump\n");
-    return directory;
-  };
+  const snapshot = snapshots(root, source);
   const missing = snapshot("nexcal-20260101T010000Z-missing0", "--exclude-table-data=public.overpayment_reviews");
   const missingRefund = snapshot("no-refund", "--exclude-table-data=public.payment_refunds");
   const good = snapshot("nexcal-20260101T010001Z-healthy0");
@@ -411,4 +425,111 @@ test("a restored overpayment retains the original owner review and net receipts"
   const net = restored.receipts.reduce((sum, r) => sum + r.amount, 0) - refunds[0].amount;
   assert.equal(net, 350000);
   assert.equal(net - restored.totalPrice, 0);
+});
+
+test("the restore drill accepts a fully returned duplicate full payment", { skip: !hasShell }, t => {
+  const root = mkdtempSync(join(tmpdir(), "nexcal-duplicate-full-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = freshDatabase(t, "original");
+  migrate(source.url, "deploy");
+  execFileSync(process.execPath, ["--import", "tsx", "tests/fixtures/overpayment-before-backup.ts", "--full"], {
+    env: { ...process.env, DATABASE_URL: source.url },
+  });
+  const archive = snapshots(root, source)("duplicate-full");
+  const result = runDrill(archive, "1", "700000", "--receipts", "2", "--refunds", "1", "--refund-total", "350000",
+    "--net", "350000", "--overpayment-reviews", "1", "--closed-overpayments", "1");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+test("restoring expired Midtrans payments verifies each cancelled booking even when the clinic net is zero", async t => {
+  const root = mkdtempSync(join(tmpdir(), "nexcal-expired-drill-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = freshDatabase(t, "original");
+  migrate(source.url, "deploy");
+  execFileSync(process.execPath, ["--import", "tsx", "tests/fixtures/expired-before-backup.ts"], {
+    env: { ...process.env, DATABASE_URL: source.url },
+  });
+  const snapshot = snapshots(root, source);
+  const good = snapshot("nexcal-20260101T010001Z-healthy0");
+  const missing = snapshot("nexcal-20260101T010000Z-missing0", "--exclude-table-data=public.expired_deposit_reviews");
+  const invalid = [missing, snapshot("missing-table", "--exclude-table=public.expired_deposit_reviews")];
+  const ledger = (db: PrismaClient) => db.booking.findMany({
+    orderBy: { id: "asc" }, select: {
+      status: true, paymentStatus: true, paymentExpiredAt: true, midtransReviewReason: true, expiredDepositReview: true,
+      receipts: { include: { refunds: { orderBy: { id: "asc" } } } },
+    },
+  });
+  const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: source.url }) });
+  const before = await ledger(db);
+  try {
+    const dp = before[0].receipts[0];
+    const transfer = before[1].receipts[0].refunds[0];
+    // Moving a transfer leaves the clinic totals unchanged but both ledgers wrong.
+    await db.paymentRefund.update({ where: { id: transfer.id }, data: { receiptId: dp.id } });
+    invalid.push(snapshot("misattributed-transfer"));
+    await db.paymentRefund.update({ where: { id: transfer.id }, data: { receiptId: transfer.receiptId } });
+    await db.paymentReceipt.update({ where: { id: dp.id }, data: { source: "MANUAL" } });
+    invalid.push(snapshot("manual-instead-of-midtrans"));
+    await db.paymentReceipt.update({ where: { id: dp.id }, data: { source: "MIDTRANS" } });
+    await db.expiredDepositReview.update({ where: { bookingId: dp.bookingId }, data: { amount: 175001 } });
+    invalid.push(snapshot("wrong-owner-amount"));
+    await db.expiredDepositReview.update({ where: { bookingId: dp.bookingId }, data: { amount: 175000 } });
+    await db.booking.update({ where: { id: dp.bookingId }, data: { paymentStatus: "REVIEW", midtransReviewReason: "EXPIRED_DEPOSIT" } });
+    invalid.push(snapshot("reopened-without-dispute"));
+    await db.booking.update({ where: { id: dp.bookingId }, data: { midtransReviewReason: "GATEWAY" } });
+  } finally { await db.$disconnect(); }
+  const disputed = snapshot("subsequent-dispute");
+  execFileSync("docker", ["stop", "--timeout", "5", source.name]);
+
+  const expected = ["2", "525000", "--receipts", "2", "--refunds", "3", "--refund-total", "525000", "--net", "0",
+    "--overpayment-reviews", "0", "--expired-payment-reviews", "2", "--closed-expired-payments", "2"];
+  for (const archive of invalid) {
+    await t.test("detect damaged expired payment history in " + basename(archive), { skip: !hasShell }, () => {
+      const result = runDrill(archive);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stderr, /pembayaran terlambat/i);
+      assert.doesNotMatch(result.stdout, /Latihan pemulihan berhasil/);
+    });
+  }
+  await t.test("a dispute keeps the review but only the other case remains closed", { skip: !hasShell }, () => {
+    const result = runDrill(disputed, "--expired-payment-reviews", "2", "--closed-expired-payments", "1", "--net", "0");
+    assert.equal(result.status, 0, result.stderr);
+    const healthy = runDrill(good, ...expected);
+    assert.equal(healthy.status, 0, healthy.stderr);
+    assert.match(healthy.stdout, /Kasus pembayaran terlambat tetap ditutup: 2\b/);
+    assert.doesNotMatch(healthy.stdout, /Pemilik Simulasi|Pasien Simulasi|Bukti transfer|expired-dp/);
+  });
+  await t.test("weekly monitoring reports missing expired payment history until the next valid copy",
+    { skip: process.platform !== "linux" }, () => {
+      const copies = join(root, "recovery");
+      const state = join(root, "state");
+      cpSync(missing, join(copies, basename(missing)), { recursive: true });
+      const rejected = weekly("run", copies, state);
+      assert.equal(rejected.status, 1, rejected.stdout);
+      assert.match(rejected.stderr, /pembayaran terlambat/i);
+      assert.equal(weekly("check", state).status, 1);
+      cpSync(good, join(copies, basename(good)), { recursive: true });
+      const result = weekly("run", copies, state, ...expected);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /Penerimaan neto \(IDR\): 0\b/);
+      assert.equal(weekly("check", state).status, 0);
+    });
+  const target = freshDatabase(t, "restored");
+  execFileSync("docker", ["exec", "-i", target.name, "pg_restore", "--exit-on-error", "--single-transaction",
+    "--no-owner", "--no-privileges", "-U", target.role, "-d", target.role], { input: readFileSync(join(good, "clinic.dump")) });
+  const restored = new PrismaClient({ adapter: new PrismaPg({ connectionString: target.url }) });
+  try {
+    const after = await ledger(restored);
+    assert.deepEqual(after, before);
+    assert.equal(after.length, 2);
+    for (const [i, visit] of after.entries()) {
+      const amount = i === 0 ? 175000 : 350000;
+      assert.deepEqual([visit.status, visit.paymentStatus, visit.midtransReviewReason], ["CANCELLED", "REFUNDED", null]);
+      assert.equal(visit.expiredDepositReview?.amount, amount);
+      assert.deepEqual(visit.receipts.map(r => [r.source, r.amount]), [["MIDTRANS", amount]]);
+      const refunds = visit.receipts[0].refunds;
+      assert.equal(refunds.length, i + 1);
+      assert.equal(amount - refunds.reduce((sum, r) => sum + r.amount, 0), 0);
+    }
+  } finally { await restored.$disconnect(); }
 });

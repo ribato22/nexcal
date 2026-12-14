@@ -171,9 +171,9 @@ jobs:
         run: node --test tests/clinic-recovery.docker.test.mjs
       - name: Upgrade a clinic from the verified previous release
         env:
-          PREVIOUS_VERSION: '2.20.0'
-          PREVIOUS_REVISION: d9d703d73836c7f0c161e95761e0862355bd5000
-          PREVIOUS_ARCHIVE_SHA256: 86fd0a182ddd3e0cfc8a7317751df5dab460c0425ab29e14edadefe483b578db
+          PREVIOUS_VERSION: '2.20.1'
+          PREVIOUS_REVISION: 1a4924eb077207518b9e51cc1cf886e934034094
+          PREVIOUS_ARCHIVE_SHA256: e6bcf84f59f4c8b7c99a19a1760ac9c381e830cdfe28347ddb66e55d9df3bfdf
         shell: bash
         run: |
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"
