@@ -19,6 +19,7 @@ test("patients can request a full slot once, without revealing the queue or crea
   const userId = provider.id;
   t.after(async () => {
     try {
+      await prisma.waitlistEntry.deleteMany({ where: { organizationId: clinic.id } });
       await prisma.booking.deleteMany({ where: { userId } });
       await prisma.user.delete({ where: { id: userId } });
       await prisma.organization.delete({ where: { id: clinic.id } });

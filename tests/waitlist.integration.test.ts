@@ -56,6 +56,28 @@ test("a waitlist does not reserve a slot until an authorized staff member confir
     patientName: "Ayu Simulasi", patientPhone: "0812 3456 7801" };
   actorId = desk.id;
   const queue = async () => (await readWaitlist())!.entries;
+  await t.test("retiring a service preserves its queue when a different service took the time", async () => {
+    const { deleteServiceAction } = await import("../src/actions/service-actions");
+    const otherService = await prisma.serviceType.create({ data: {
+      userId: doctor.id, name: "Layanan kedua", duration: 30,
+    } });
+    assert.ok((await addToWaitlist({ ...request, serviceTypeId: otherService.id })).success);
+    const [waiting] = await queue();
+    assert.equal(waiting.state, "waiting");
+    actorId = doctor.id;
+    assert.ok((await deleteServiceAction(otherService.id)).success);
+    actorId = desk.id;
+    const [retained] = await queue();
+    assert.equal(retained?.id, waiting.id);
+    assert.equal(retained.state, "inactive");
+    // A concurrent hard delete based on a stale count must not cascade into the queue.
+    await assert.rejects(prisma.serviceType.delete({ where: { id: otherService.id } }), { code: "P2003" });
+    assert.ok((await removeFromWaitlist(waiting.id)).success);
+    actorId = doctor.id;
+    assert.ok((await deleteServiceAction(otherService.id)).success);
+    assert.equal(await prisma.serviceType.findUnique({ where: { id: otherService.id } }), null);
+    actorId = desk.id;
+  });
   const attempts = await Promise.all([addToWaitlist(request), addToWaitlist({ ...request, patientPhone: "+6281234567801" })]);
   assert.equal(attempts.filter(result => result.success).length, 1);
   const [entry] = await queue();
