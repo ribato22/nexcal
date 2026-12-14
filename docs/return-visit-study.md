@@ -4,7 +4,7 @@ Tujuan sesi ini adalah mengetahui apakah resepsionis dapat menyiapkan kunjungan 
 
 ## Persiapan fasilitator
 
-Untuk komputer baru, ikuti [langkah instalasi dari folder kosong](../README.md#klinik-latihan-resepsionis) sampai `npm ci` selesai. Image rilis memakai Linux x86-64, sehingga komputer ARM memerlukan emulasi yang mendukung image tersebut. Dari direktori checkout v2.19.1 pada komputer fasilitator, jalankan perintah berikut untuk menyiapkan klinik satu peserta.
+Untuk komputer baru, ikuti [langkah instalasi dari folder kosong](../README.md#klinik-latihan-resepsionis) sampai `npm ci` selesai. Image rilis memakai Linux x86-64, sehingga komputer ARM memerlukan emulasi yang mendukung image tersebut. Dari direktori checkout v2.20.0 pada komputer fasilitator, jalankan perintah berikut untuk menyiapkan klinik satu peserta.
 
 ```sh
 node scripts/start-return-visit-clinic.mjs

@@ -143,6 +143,7 @@ jobs:
           version=$(node -p "require('./package.json').version")
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$GITHUB_REF_NAME" = "v$version"
+          test "$version" = "$(node -p "require('./package-lock.json').version")"
           test "$version" = "$(node -p "require('./package-lock.json').packages[''].version")"
           image="ghcr.io/${GITHUB_REPOSITORY,,}:$version"
           echo "NEXCAL_SMOKE_IMAGE=$image" >> "$GITHUB_ENV"
@@ -163,8 +164,10 @@ jobs:
         run: node --test tests/https-first-booking.docker.test.mjs
       - name: Upgrade a clinic from the verified previous release
         env:
-          PREVIOUS_VERSION: '2.19.0'
-          PREVIOUS_ARCHIVE_SHA256: 68b33716e92b71f8169333e7d275c285eac4689c656ef938d45f2d5d3f3503e8
+          PREVIOUS_VERSION: '2.19.1'
+          PREVIOUS_REVISION: 2466e3a42f99c77df5b00ddf29097afba362e398
+          PREVIOUS_ARCHIVE_SHA256: 7b956bf2a120b3c3cf04a336d05b92240cd9f682c58d18c455a63b560ce8d9b5
+        shell: bash
         run: |
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"
           mkdir -p "$previous"
@@ -176,7 +179,18 @@ jobs:
             printf '%s  %s\n' "$PREVIOUS_ARCHIVE_SHA256" "$archive" | sha256sum --check --strict -
             docker load --input "$archive"
           )
-          node tests/release-upgrade.mjs "ghcr.io/${GITHUB_REPOSITORY,,}:$PREVIOUS_VERSION" "$NEXCAL_SMOKE_IMAGE"
+          previous_image="ghcr.io/${GITHUB_REPOSITORY,,}:$PREVIOUS_VERSION"
+          check_image() {
+            docker image inspect "$1" | jq -e --arg version "$2" --arg revision "$3" \
+              --arg source "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" '
+              .[0] | .Os == "linux" and .Architecture == "amd64" and
+              .Config.Labels["org.opencontainers.image.source"] == $source and
+              .Config.Labels["org.opencontainers.image.revision"] == $revision and
+              .Config.Labels["org.opencontainers.image.version"] == $version'
+          }
+          check_image "$previous_image" "$PREVIOUS_VERSION" "$PREVIOUS_REVISION"
+          check_image "$NEXCAL_SMOKE_IMAGE" "${GITHUB_REF_NAME#v}" "$GITHUB_SHA"
+          node tests/release-upgrade.mjs "$previous_image" "$NEXCAL_SMOKE_IMAGE"
       - name: Publish the verified image
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -185,6 +199,7 @@ jobs:
           docker push "$NEXCAL_SMOKE_IMAGE"
           docker image inspect "$NEXCAL_SMOKE_IMAGE" --format '{{index .RepoDigests 0}}' >> "$GITHUB_STEP_SUMMARY"
       - name: Attach the tested image to the GitHub release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
