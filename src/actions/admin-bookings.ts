@@ -289,7 +289,7 @@ export async function checkMidtransStatusAction(bookingId: string, danaTransacti
     const [fresh] = await findBookingRows({ AND: [where, { user: { organizationId } }] }, "asc", true);
     if (!fresh) return { success: false, error: "Reservasi atau akses pemilik telah berubah. Muat ulang daftar reservasi." };
     if (fresh.paymentStatus === "REFUNDED") {
-      message = "DP sudah dikembalikan. Reservasi tetap dibatalkan.";
+      message = "Dana sudah dikembalikan. Reservasi tetap dibatalkan.";
     } else if (checked.status === "PAID" && fresh.status === "CANCELLED") {
       message = "Pembayaran Midtrans tercatat pada reservasi yang dibatalkan. Tinjau penerimaan ini sebelum menyepakati jadwal baru.";
     }

@@ -7,6 +7,10 @@ export async function register() {
   if (process.env.NEXCAL_LIFECYCLE_DELIVERY_DISABLED !== "true") {
     const { startDepositExpiryWorker } = await import("./lib/payment/deposit-expiry-worker");
     startDepositExpiryWorker();
+    if (process.env.NEXCAL_MIDTRANS_RECONCILIATION_DISABLED !== "true") {
+      const { startMidtransReconciliation } = await import("./lib/payment/midtrans-reconciliation");
+      startMidtransReconciliation();
+    }
     const { startBookingLifecycleWorker } = await import("./lib/booking-lifecycle-worker");
     startBookingLifecycleWorker();
     if (process.env.NEXCAL_REMINDER_DELIVERY_DISABLED !== "true") {

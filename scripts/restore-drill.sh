@@ -6,6 +6,7 @@ usage() {
   fail 'Penggunaan: sh scripts/restore-drill.sh DIREKTORI-CADANGAN [JUMLAH-RESERVASI [BRUTO-IDR]]
   [--paid-bookings N] [--receipts N] [--refunds N] [--refund-total IDR]
   [--net IDR] [--overpayment-reviews N] [--closed-overpayments N]
+  [--expired-payment-reviews N] [--closed-expired-payments N]
   [--closings N] [--reviews N] [--closing-variance IDR]'
 }
 nonnegative() {
@@ -17,6 +18,7 @@ shift
 expected_bookings='' expected_gross='' expected_paid='' expected_receipts='' expected_refunds=''
 expected_refund_total='' expected_closings='' expected_reviews='' expected_variance=''
 expected_net='' expected_overpayment_reviews='' expected_closed_overpayments=''
+expected_expired_reviews='' expected_closed_expired=''
 while [ "$#" -gt 0 ]; do
   case "$1" in --*) break ;; esac
   if [ -z "$expected_bookings" ]; then
@@ -39,6 +41,7 @@ while [ "$#" -gt 0 ]; do
   case "$option" in
     --paid-bookings|--receipts|--refunds|--refund-total|--closings|--reviews) nonnegative "$value" "$option" ;;
     --overpayment-reviews|--closed-overpayments) nonnegative "$value" "$option" ;;
+    --expired-payment-reviews|--closed-expired-payments) nonnegative "$value" "$option" ;;
     --closing-variance|--net)
       case "$value" in
         +*) value=${value#+}; nonnegative "$value" "$option" ;;
@@ -55,6 +58,8 @@ while [ "$#" -gt 0 ]; do
     --net) expected_net=$value ;;
     --overpayment-reviews) expected_overpayment_reviews=$value ;;
     --closed-overpayments) expected_closed_overpayments=$value ;;
+    --expired-payment-reviews) expected_expired_reviews=$value ;;
+    --closed-expired-payments) expected_closed_expired=$value ;;
     --closings) expected_closings=$value ;;
     --reviews) expected_reviews=$value ;;
     --closing-variance) expected_variance=$value ;;
@@ -115,6 +120,9 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
        to_regclass('public.overpayment_reviews') IS NOT NULL AS has_overpayments,
        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
                  AND table_name = 'bookings' AND column_name = 'midtrans_review_reason') AS has_reason,
+       to_regclass('public.expired_deposit_reviews') IS NOT NULL AS has_expired_reviews,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+                 AND table_name = 'bookings' AND column_name = 'payment_expired_at') AS has_expiry,
        to_regclass('public.daily_cash_closings') IS NOT NULL AS has_closings,
        to_regclass('public.daily_cash_closing_reviews') IS NOT NULL AS has_reviews
 \gset
@@ -163,10 +171,10 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
            b.payment_status = 'PAID' AND b.midtrans_review_reason IS NULL AS closed,
            b.payment_status = 'REVIEW' AND b.midtrans_review_reason = 'GATEWAY' AS disputed,
            b.payment_gateway = 'MIDTRANS' AND NOT b.legacy_payment_review
-             AND b.dp_amount > 0 AND b.dp_amount < b.total_price
-             AND l.cashier = b.total_price AND l.deposit = b.dp_amount AS full_plus_dp,
+             AND b.total_price > 0 AND b.dp_amount BETWEEN 0 AND b.total_price
+             AND l.cashier = b.total_price AND l.deposit = coalesce(nullif(b.dp_amount, 0), b.total_price) AS paid_twice,
            l.receipts = 2 AND l.within_balance AND l.dated_gross = v.gross
-             AND v.refunded = b.dp_amount AND v.gross - v.refunded = b.total_price
+             AND v.refunded = l.deposit AND v.gross - v.refunded = b.total_price
              -- Later refunds can reduce current net without changing the owner's snapshot.
              AND l.refunded >= v.refunded AND v.reviewed_at IS NOT NULL
              AND btrim(v.reviewed_by_name) <> '' AND btrim(v.note) <> '' AS matches_review,
@@ -176,11 +184,44 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
       LEFT JOIN public.overpayment_reviews v ON v.booking_id = b.id
   )
   SELECT count(*) FILTER (WHERE recorded), count(*) FILTER (WHERE recorded AND closed),
-         count(*) FILTER (WHERE (recorded AND (closed OR disputed) AND full_plus_dp AND matches_review) IS NOT TRUE)
+         count(*) FILTER (WHERE (recorded AND (closed OR disputed) AND paid_twice AND matches_review) IS NOT TRUE)
     FROM cases
-   WHERE recorded OR (paid AND full_plus_dp);
+   WHERE recorded OR (paid AND paid_twice);
 \elif :has_reason
   -- The reason column and the review table were introduced in the same migration.
+  \echo -|-|1
+\else
+  \echo -|-|0
+\endif
+\if :has_expired_reviews
+  -- A cancelled Midtrans booking must balance on its own original receipt.
+  -- A legacy expiry verified by the owner can predate payment_expired_at.
+  WITH cases AS (
+    SELECT v.booking_id IS NOT NULL AS recorded,
+           b.payment_status = 'REFUNDED' AND b.midtrans_review_reason IS NULL AS closed,
+           b.payment_status = 'REVIEW' AND b.midtrans_review_reason = 'GATEWAY' AS disputed,
+           b.payment_gateway = 'MIDTRANS' AND b.status = 'CANCELLED' AND NOT b.legacy_payment_review
+             AND (b.payment_expired_at IS NOT NULL OR
+                  (b.payment_due_at <= v.reviewed_at AND b.cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.'))
+             AND b.dp_amount BETWEEN 0 AND b.total_price
+             AND v.amount = coalesce(nullif(b.dp_amount, 0), b.total_price)
+             AND v.reviewed_at IS NOT NULL AND btrim(v.reviewed_by_name) <> '' AND btrim(v.note) <> ''
+             AND (SELECT count(*) = 1 AND bool_and(
+                    r.source = 'MIDTRANS' AND r.received_at IS NOT NULL AND r.amount = v.amount
+                    AND (SELECT sum(f.amount) FROM public.payment_refunds f WHERE f.receipt_id = r.id) = r.amount)
+                    FROM public.payment_receipts r WHERE r.booking_id = b.id) AS matches_review
+      FROM public.bookings b
+      LEFT JOIN public.expired_deposit_reviews v ON v.booking_id = b.id
+     WHERE v.booking_id IS NOT NULL OR
+           (b.payment_status = 'REFUNDED' AND b.payment_gateway = 'MIDTRANS'
+             AND (b.payment_expired_at IS NOT NULL OR
+                  (b.payment_due_at IS NOT NULL AND b.cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.')))
+  )
+  SELECT count(*) FILTER (WHERE recorded), count(*) FILTER (WHERE recorded AND closed),
+         count(*) FILTER (WHERE (recorded AND (closed OR disputed) AND matches_review) IS NOT TRUE)
+    FROM cases;
+\elif :has_expiry
+  -- The expiry marker and the review table ship together.
   \echo -|-|1
 \else
   \echo -|-|0
@@ -194,6 +235,7 @@ SQL
   IFS='|' read -r closings variance
   read -r reviews
   IFS='|' read -r overpayment_reviews closed_overpayments invalid_overpayments
+  IFS='|' read -r expired_reviews closed_expired invalid_expired
 } <<EOF
 $summary
 EOF
@@ -222,6 +264,12 @@ metric 'Riwayat penutupan kelebihan bayar' "$overpayment_reviews" "$expected_ove
 metric 'Kasus kelebihan bayar tetap ditutup' "$closed_overpayments" "$expected_closed_overpayments"
 if [ "$invalid_overpayments" != 0 ]; then
   printf '%s\n' 'Riwayat penutupan kelebihan bayar tidak lengkap atau tidak cocok dengan pembayaran.' >&2
+  mismatch=1
+fi
+metric 'Riwayat penutupan pembayaran terlambat' "$expired_reviews" "$expected_expired_reviews"
+metric 'Kasus pembayaran terlambat tetap ditutup' "$closed_expired" "$expected_closed_expired"
+if [ "$invalid_expired" != 0 ]; then
+  printf '%s\n' 'Riwayat penutupan pembayaran terlambat tidak lengkap atau tidak cocok dengan pengembalian.' >&2
   mismatch=1
 fi
 metric 'Jumlah tutup kas' "$closings" "$expected_closings"

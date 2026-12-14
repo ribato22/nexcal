@@ -21,8 +21,8 @@ type ReviewBooking = Parameters<typeof hasFullCashierPayment>[0] & {
 export function canCloseOverpayment(booking: ReviewBooking, refunded: number) {
   return booking.paymentStatus === "REVIEW" && booking.midtransReviewReason === "OVERPAYMENT" &&
     hasFullCashierPayment(booking) && booking.receipts.length === 2 &&
-    booking.receipts.some(row => row.source === "MIDTRANS" && row.amount === booking.dpAmount) &&
-    refunded === booking.dpAmount;
+    booking.receipts.some(row => row.source === "MIDTRANS" && row.amount === refunded) &&
+    refunded === (booking.dpAmount || booking.totalPrice);
 }
 
 export function expiredDepositState(booking: DepositReviewBooking, refunded: number) {

@@ -138,7 +138,10 @@ export async function openBookingCheckout(bookingId: string, ownerId?: string) {
     if (!result.success || !result.paymentRefId || !snapUrl || new URL(snapUrl).origin !== config.baseUrl || +booking.startTime <= Date.now()) {
       throw new PaymentActionError(result.error || "Tautan Midtrans belum tersedia. Periksa status sebelum mencoba kembali.");
     }
-    await tx.booking.update({ where: { id: bookingId }, data: { paymentUrl: snapUrl, paymentRefId: result.paymentRefId } });
+    await tx.booking.update({ where: { id: bookingId }, data: {
+      paymentUrl: snapUrl, paymentRefId: result.paymentRefId,
+      midtransNextCheckAt: new Date(Math.min(Date.now() + 120000, +dueAt)),
+    } });
     return paymentPath;
   }, { timeout: 25000 });
 }

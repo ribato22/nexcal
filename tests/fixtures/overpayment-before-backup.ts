@@ -7,6 +7,7 @@ import { closeOverpayment } from "../../src/lib/payment/overpayment";
 
 // Use the application transactions so the drill starts with an actual owner review.
 async function seed() {
+  const online = process.argv.includes("--full") ? 350000 : 175000;
   const owner = await prisma.user.create({ data: {
     id: "drill-owner", name: "Pemilik Simulasi", role: "OWNER", email: "owner@example.invalid",
     hashedPassword: "unused", organization: { create: { slug: "drill", name: "Simulasi" } },
@@ -17,16 +18,16 @@ async function seed() {
     id: "late-deposit", userId: owner.id, serviceTypeId: owner.serviceTypes[0].id,
     date: now, startTime: now, endTime: new Date(+now + 1800000), status: "COMPLETED",
     patientName: "Pasien Simulasi", patientPhone: "000", paymentGateway: "MIDTRANS",
-    totalPrice: 350000, dpAmount: 175000,
+    totalPrice: 350000, dpAmount: online,
   } });
   await recordCashBalance(id, owner.id, 350000, "CASH");
-  await recordMidtransPayment(id, 175000, new Date());
+  await recordMidtransPayment(id, online, new Date());
   const receipt = await prisma.paymentReceipt.findUniqueOrThrow({
     where: { bookingId_source: { bookingId: id, source: "MANUAL" } },
   });
   await recordRefund(owner.id, {
     requestId: randomUUID(), receiptId: receipt.id, balanceToken: (await readRefundBalance(prisma, id)).balanceToken,
-    amount: 175000, method: "BANK_TRANSFER", reason: "Pengembalian DP susulan",
+    amount: online, method: "BANK_TRANSFER", reason: "Pengembalian kelebihan pembayaran",
     refundedAt: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
   });
   await closeOverpayment(id, owner.id, "Bukti transfer cocok dengan mutasi bank.");

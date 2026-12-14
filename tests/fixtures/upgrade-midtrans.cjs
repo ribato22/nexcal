@@ -42,6 +42,7 @@ globalThis.fetch = async (input, options) => {
   const payment = isLookup(danaTransaction)
     ? { payment_type: "dana", order_id: danaOrder, transaction_id: danaTransaction }
     : { payment_type: "bank_transfer", order_id: transferOrder };
-  return Response.json({ ...payment, currency: "IDR", gross_amount: "175000.00",
+  const full = payment.order_id === "NEXCAL-" + process.env.NEXCAL_TEST_MIDTRANS_FULL_BOOKING;
+  return Response.json({ ...payment, currency: "IDR", gross_amount: full ? "350000.00" : "175000.00",
     transaction_status: "settlement", status_code: "200" });
 };

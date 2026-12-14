@@ -33,12 +33,17 @@ export type DepositReviewBooking = Pick<Booking, "status" | "paymentExpiredAt" |
   receipts: { source: string; amount: number; receivedAt: Date | null }[];
 };
 
+// A full checkout stores the service price in dpAmount. Older bookings may store zero.
+export function matchesHoldCharge(booking: Pick<Booking, "dpAmount" | "totalPrice" | "legacyPaymentReview">, amount: number) {
+  return !booking.legacyPaymentReview && booking.totalPrice > 0 && booking.dpAmount >= 0 &&
+    booking.dpAmount <= booking.totalPrice && amount === (booking.dpAmount || booking.totalPrice);
+}
+
 export function hasExpiredDeposit(booking: DepositReviewBooking) {
   const [receipt] = booking.receipts;
   return booking.paymentStatus === "REVIEW" && booking.paymentGateway === "MIDTRANS" &&
-    !booking.legacyPaymentReview && wasPaymentExpired(booking) &&
-    booking.dpAmount > 0 && booking.dpAmount < booking.totalPrice &&
-    booking.receipts.length === 1 && receipt.source === "MIDTRANS" && receipt.amount === booking.dpAmount;
+    wasPaymentExpired(booking) && booking.receipts.length === 1 &&
+    receipt.source === "MIDTRANS" && matchesHoldCharge(booking, receipt.amount);
 }
 
 export function expiredBeforeCollection(booking: { status: string; paymentStatus: string; paymentDueAt: Date | null; receipts: unknown[] }) {

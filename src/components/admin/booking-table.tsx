@@ -145,6 +145,8 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   const [pending, start] = useTransition();
   const hintId = useId();
   const expired = Boolean(booking.expiredDepositState || booking.expiredDepositReview);
+  const expiredTitle = booking.amountReceived === booking.totalPrice
+    ? "Pembayaran penuh setelah batas waktu" : "Peninjauan DP terlambat";
   const review = booking.expiredDepositReview ?? booking.overpaymentReview;
   const canClose = expired ? booking.expiredDepositState === "READY" : booking.canCloseOverpayment;
   const netReceived = booking.amountReceived - booking.amountRefunded;
@@ -168,14 +170,14 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   }
 
   return <section>
-    <h3>{expired ? "Peninjauan DP terlambat" : "Peninjauan kelebihan pembayaran"}</h3>
+    <h3>{expired ? expiredTitle : "Peninjauan kelebihan pembayaran"}</h3>
     {review ? <div className="space-y-1 [overflow-wrap:anywhere]" role="status">
       <strong>{booking.paymentStatus === "REVIEW" ? "Peninjauan sebelumnya ditutup" : "Peninjauan ditutup"}</strong>
       <p>{review.reviewedByName} · {reminderTimestamp(review.reviewedAt, timeZone)}</p>
       <p className="whitespace-pre-wrap">{review.note}</p>
     </div> : <>
       {booking.expiredDepositState === "REFUND" && <p>
-        DP masuk setelah batas pembayaran. Pengembalian yang belum tercatat sebesar {formatRupiah(netReceived)}.
+        Reservasi sudah kedaluwarsa. Pengembalian yang belum tercatat sebesar {formatRupiah(netReceived)}.
         Catat dana yang sudah dikembalikan pada kuitansi Midtrans.
       </p>}
       {!expired && netReceived !== booking.totalPrice && <p>Periksa jumlah pengembalian dana pada kuitansi asal.</p>}
@@ -193,7 +195,7 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
             required disabled={pending} aria-describedby={hintId} />
         </label>
         <p id={hintId}>Catatan wajib diisi, maksimal 500 karakter. {expired
-          ? "DP sudah dikembalikan sepenuhnya. Menutup peninjauan tidak mengaktifkan kembali reservasi ini."
+          ? "Seluruh dana sudah dikembalikan. Reservasi tetap dibatalkan setelah peninjauan ditutup."
           : "Setelah ditutup, pembayaran ditandai lunas."}</p>
         <button type="submit" className="ops-primary" disabled={pending || !note.trim()}>
           {pending ? "Menyimpan…" : "Tutup peninjauan"}

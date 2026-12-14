@@ -28,6 +28,7 @@ writeFileSync(envFile, "", { mode: 0o600 });
 writeFileSync(testConfig, JSON.stringify({ services: { app: {
   configs: [{ source: "upgrade_gateway", target: "/tmp/upgrade-midtrans.cjs" }],
   environment: { NODE_OPTIONS: "--require=/tmp/upgrade-midtrans.cjs", NEXCAL_TEST_MIDTRANS_DANA_BOOKING: followUpId,
+    NEXCAL_TEST_MIDTRANS_BOOKING: "${NEXCAL_TEST_MIDTRANS_BOOKING:-upgrade-booking}",
     NEXCAL_TEST_MIDTRANS_OVERPAYMENT: lateBookingId,
     NEXCAL_TEST_MIDTRANS_CHECKOUT: "${NEXCAL_TEST_MIDTRANS_CHECKOUT:-0}",
     NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT: "${NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT:-}" },
@@ -35,7 +36,7 @@ writeFileSync(testConfig, JSON.stringify({ services: { app: {
 const env = { ...process.env, POSTGRES_USER: "upgrade", POSTGRES_DB: "upgrade", POSTGRES_PASSWORD: randomUUID(),
   AUTH_SECRET: randomUUID(), APP_PORT: new URL(origin).port, APP_BIND_ADDRESS: "127.0.0.1",
   NEXT_PUBLIC_APP_URL: origin, NEXCAL_TIMEZONE: "Asia/Jakarta", NEXCAL_IMAGE: fromImage,
-  NEXCAL_TEST_MIDTRANS_CHECKOUT: "0", NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT: "",
+  NEXCAL_TEST_MIDTRANS_CHECKOUT: "0", NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT: "", NEXCAL_TEST_MIDTRANS_BOOKING: "upgrade-booking",
   NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true", NEXCAL_REMINDER_DELIVERY_DISABLED: "true", NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true" };
 const composeArgs = ["compose", "--project-name", project, "--env-file", envFile, "-f", "docker-compose.prod.yml",
   "-f", "docker-compose.image.yml", "-f", testConfig];
@@ -660,6 +661,9 @@ try {
     "2.19.0": { next: "2.19.1", migrations: [] },
     "2.19.1": { next: "2.20.0", migrations: ["20261214090000_overpayment_reviews"] },
     "2.20.0": { next: "2.20.1", migrations: [] },
+    "2.20.1": { next: "2.21.0", migrations: [
+      "20261214130000_expired_deposit_reviews", "20261214160000_midtrans_reconciliation",
+    ] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
@@ -675,7 +679,8 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const concurrentRefund = before.version === "2.20.0";
+  const closedBeforeUpgrade = before.version === "2.20.1";
+  const concurrentRefund = before.version === "2.20.0" || closedBeforeUpgrade;
   const overpayment = before.version === "2.19.1" || concurrentRefund ? await import("./fixtures/upgrade-overpayment.mjs") : null;
   const refundSource = concurrentRefund ? "MANUAL" : "MIDTRANS";
   const simulateCheckout = checkCheckout || checkCheckoutRetry || checkReturnVisit;
@@ -750,7 +755,8 @@ try {
   if (checkClosingReview) savedClosing = await closeFixtureDay(page, baseline, oldRefund, originalOwner);
   let lateVisit, lateBefore, lateExport, latePaid, closedReview;
   if (overpayment) {
-    // Both images receive a late DP. Only the v2.19.1 clinic records the refund before upgrading.
+    // v2.19.1 upgrades an open review, v2.20.0 races two refunds on the target
+    // image, and v2.20.1 already has a closed review that must survive migration.
     const token = appNode(`
       const { PrismaClient } = require("@prisma/client");
       const { PrismaPg } = require("@prisma/adapter-pg");
@@ -771,6 +777,10 @@ try {
     lateVisit.refundDay = refundDay;
     lateBefore = lateDepositLedger(concurrentRefund ? null : refundSource);
     assert.equal(lateBefore.booking.payment_status, "REVIEW");
+    if (closedBeforeUpgrade) {
+      await finishReview(page, before.version);
+      lateBefore = latePaid;
+    }
     lateExport = await reports(page, lateBefore);
     console.log(JSON.stringify({ phase: "late-deposit-before", version: before.version, ...lateBefore }));
   }
@@ -794,7 +804,25 @@ try {
     checkReviewedVisit(baseline, 9, 0);
     verifyStaleReview = await prepareStaleReview({ browser, origin, password, practitionerLogin, patient, bookingId, baseline, sql, appNode });
   }
-  const bookingCount = missingCheckout || occupiedBefore || overpayment ? 2 : 1;
+  const missedId = "upgrade-missed-webhook";
+  if (closedBeforeUpgrade) {
+    // Simulate an issued Snap order on the old image whose callback never arrived.
+    appNode(`
+      const { PrismaClient } = require("@prisma/client");
+      const { PrismaPg } = require("@prisma/adapter-pg");
+      const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
+      (async () => {
+        const first = await db.booking.findUniqueOrThrow({ where: { id: ${JSON.stringify(bookingId)} } });
+        const startTime = new Date(+first.startTime + 7200000);
+        await db.booking.create({ data: { id: ${JSON.stringify(missedId)}, userId: first.userId,
+          serviceTypeId: first.serviceTypeId, date: first.date, startTime, endTime: new Date(+startTime + 1800000),
+          patientName: "Simulasi otomatis", patientPhone: "0000000002", paymentGateway: "MIDTRANS",
+          paymentRefId: "fixture-issued", paymentDueAt: new Date(Date.now() + 1800000),
+          totalPrice: 350000, dpAmount: 175000 } });
+      })().finally(() => db.$disconnect());
+    `);
+  }
+  const bookingCount = closedBeforeUpgrade ? 3 : missingCheckout || occupiedBefore || overpayment ? 2 : 1;
   env.NEXCAL_IMAGE = toImage;
   env.NEXCAL_TEST_MIDTRANS_CHECKOUT = simulateCheckout ? "1" : "0";
   env.NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT = missingCheckout?.id ?? "";
@@ -832,22 +860,34 @@ try {
   }
   console.log(JSON.stringify({ phase: "upgraded", ...after, ...snapshot(bookingCount), dashboard: dashboardAfter }));
   if (overpayment) {
-    assert.deepEqual(lateDepositLedger(concurrentRefund ? null : refundSource), lateBefore);
+    assert.deepEqual(lateDepositLedger(lateBefore.refund ? refundSource : null), lateBefore);
     assert.deepEqual(await reports(reportPage, lateBefore), lateExport);
+    if (closedBeforeUpgrade) {
+      assert.deepEqual(readOwnerReview(originalOwner), closedReview);
+      assert.equal(sql("SELECT count(*) FROM expired_deposit_reviews"), "0");
+      await Promise.all([lateVisit.notify(), lateVisit.notify()]);
+      assert.deepEqual(lateDepositLedger(refundSource), latePaid);
+      assert.deepEqual(readOwnerReview(originalOwner), closedReview);
+      await overpayment.verifyClosedOverpayment({ ...lateVisit, page: reportPage });
+    } else {
+      await finishReview(reportPage, after.version);
+    }
+  }
+  async function finishReview(page, version) {
     let settled = lateBefore;
     if (concurrentRefund) {
       const secondOwner = await browser.newContext();
       try {
         const secondPage = await openAccount(secondOwner, login);
         assert.deepEqual(await account(secondOwner), originalOwner);
-        const { refundDay, requestId } = await overpayment.raceRefunds({ ...lateVisit, page: reportPage, secondPage });
+        const { refundDay, requestId } = await overpayment.raceRefunds({ ...lateVisit, page, secondPage });
         lateVisit.refundDay = refundDay;
         settled = lateDepositLedger(refundSource);
         assert.deepEqual(settled.booking, lateBefore.booking);
         assert.deepEqual(settled.receipts, lateBefore.receipts);
         assert.equal(settled.refund.id, requestId);
         assert.equal(settled.refund.recorded_by_id, originalOwner.id);
-        console.log(JSON.stringify({ phase: "concurrent-refund", version: after.version, sessions: 2,
+        console.log(JSON.stringify({ phase: "concurrent-refund", version, sessions: 2,
           conflicts: 1, receipts: settled.receipts.length, refunds: 1, gross: settled.gross,
           refunded: settled.refund.amount, net: settled.net, excess: settled.net - settled.booking.total_price }));
       } finally { await secondOwner.close(); }
@@ -859,13 +899,13 @@ try {
         FROM bookings WHERE id = '${lateBookingId}'`), "t|0");
     }
     latePaid = { ...settled, booking: { ...settled.booking, payment_status: "PAID" } };
-    await overpayment.closeOverpayment({ ...lateVisit, page: reportPage, onClosed() {
+    await overpayment.closeOverpayment({ ...lateVisit, page, onClosed() {
       assert.deepEqual(lateDepositLedger(refundSource), latePaid);
       closedReview = readOwnerReview(originalOwner);
     } });
     assert.deepEqual(lateDepositLedger(refundSource), latePaid);
     assert.deepEqual(readOwnerReview(originalOwner), closedReview);
-    console.log(JSON.stringify({ phase: "late-deposit-closed", version: after.version, ...latePaid,
+    console.log(JSON.stringify({ phase: "late-deposit-closed", version, ...latePaid,
       reviewedAt: closedReview.reviewed_at, concurrentRetries: 3 }));
   }
   if (checkCashClosing) savedClosing = await closeFixtureDay(reportPage, baseline, oldRefund, originalOwner);
@@ -921,6 +961,30 @@ try {
     assert.equal(sql("SELECT count(*) FROM users WHERE role = 'STAFF' AND deactivated_at IS NOT NULL"), "1");
   }
   console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(bookingCount), reports: grossExport, addedMigrations: added, ...migrated }));
+  if (closedBeforeUpgrade) {
+    // Speed up the persisted retry, then enable the production worker on restart.
+    // No callback or owner status check is allowed before the receipt appears.
+    assert.equal(sql(`SELECT payment_status, midtrans_next_check_at IS NOT NULL,
+      (SELECT count(*) FROM payment_receipts WHERE booking_id = b.id) FROM bookings b WHERE id = '${missedId}'`), "UNPAID|t|0");
+    sql(`UPDATE bookings SET midtrans_next_check_at = CURRENT_TIMESTAMP WHERE id = '${missedId}'`);
+    env.NEXCAL_TEST_MIDTRANS_BOOKING = missedId;
+    env.NEXCAL_LIFECYCLE_DELIVERY_DISABLED = "false";
+    env.NEXCAL_MIDTRANS_RECONCILIATION_DISABLED = "false";
+    boot();
+    const result = () => sql(`SELECT b.status, b.payment_status, b.midtrans_next_check_at IS NULL,
+      count(r.id), min(r.id), min(r.source), sum(r.amount) FROM bookings b
+      LEFT JOIN payment_receipts r ON r.booking_id = b.id WHERE b.id = '${missedId}' GROUP BY b.id`);
+    for (let attempt = 0; attempt < 40 && !result().startsWith("CONFIRMED|PARTIAL|"); attempt++) await delay(1000);
+    const recovered = result();
+    assert.match(recovered, /^CONFIRMED\|PARTIAL\|t\|1\|[^|]+\|MIDTRANS\|175000$/);
+    await waitForPublicWebhook();
+    await Promise.all([callback(missedId), callback(missedId)]);
+    assert.equal(result(), recovered);
+    assert.deepEqual(snapshot(bookingCount), baseline);
+    assert.deepEqual(lateDepositLedger(refundSource), latePaid);
+    assert.deepEqual(readOwnerReview(originalOwner), closedReview);
+    console.log(JSON.stringify({ phase: "automatic-midtrans-reconciliation", amount: 175000, receipts: 1, retries: 2 }));
+  }
   if (recoveredDatabase) {
     env.POSTGRES_DB = recoveredDatabase;
     boot();
