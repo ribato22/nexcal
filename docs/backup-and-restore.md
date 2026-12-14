@@ -170,7 +170,23 @@ sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 1 3500
 
 Setiap opsi dapat dipakai sendiri. Misalnya, `--receipts 2` memeriksa jumlah kuitansi meski nilai bruto pembanding belum diketahui. `--closing-variance` menjumlahkan **selisih asli saat penutupan** (kas fisik dikurangi kas yang diharapkan) dalam rupiah. Nilai negatif berarti kurang. Kekurangan dan kelebihan dari tanggal berbeda bisa saling mengimbangi. Buka **Riwayat tutup kas** untuk melihat selisih tiap tanggal.
 
-Arsip lama menampilkan **tidak tersedia** untuk data yang belum didukung versinya. Jika Anda meminta pembanding untuk data tersebut, atau jika nilainya berbeda, skrip menyebutkan bagian yang gagal dan keluar dengan kode selain nol. Arsip rusak atau kegagalan pemulihan juga menghasilkan kode galat. Latihan ini memakai kontainer baru tanpa akses jaringan, memakai volume tersendiri, dan menghapus keduanya saat selesai. Untuk menyiapkan basis data pengganti yang akan dipakai klinik, ikuti prosedur berikut.
+Arsip lama menampilkan **tidak tersedia** untuk data yang belum didukung versinya. Jika Anda meminta pembanding untuk data tersebut, atau jika nilainya berbeda, skrip menyebutkan bagian yang gagal dan keluar dengan kode selain nol. Arsip rusak atau kegagalan pemulihan juga menghasilkan kode galat. Latihan ini memakai kontainer baru tanpa akses jaringan, memakai volume tersendiri, dan menghapus keduanya saat selesai. Untuk menyiapkan basis data pengganti yang akan dipakai klinik, ikuti [panduan pemulihan ke volume baru](#restore-into-a-fresh-volume).
+
+### Periksa riwayat penutupan kelebihan bayar
+
+Untuk cadangan mulai v2.20.0, setiap uji pulih otomatis mencocokkan riwayat penutupan dengan kedua kuitansi bertanggal dan pengembalian pada masing-masing reservasi. Uji gagal jika catatan penutupan hilang dari kasus yang sudah lunas, nominalnya tidak cocok, atau kasus kembali terbuka tanpa sengketa baru. Ringkasan tidak menampilkan isi catatan pemilik. Pada cadangan sebelum v2.20.0, riwayat penutupan ditandai **tidak tersedia**.
+
+Dalam contoh ini pasien sudah membayar Rp350.000 di kasir saat DP Midtrans Rp175.000 masuk. Kedua kuitansi berjumlah Rp525.000. Setelah satu pengembalian Rp175.000, neto menjadi Rp350.000 dan pemilik menutup kasus.
+
+```sh
+sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 1 525000 \
+  --paid-bookings 1 --receipts 2 --refunds 1 --refund-total 175000 \
+  --net 350000 --overpayment-reviews 1 --closed-overpayments 1
+```
+
+- `--overpayment-reviews` menghitung seluruh catatan penutupan kelebihan bayar. Opsi `--reviews` tetap menghitung pemeriksaan transaksi susulan pada tutup kas.
+- `--closed-overpayments` menghitung kasus yang tetap berstatus **Lunas**. Jika ada sengketa baru dari Midtrans, riwayat penutupan tetap ada meski pembayaran perlu diperiksa lagi.
+- `--net` memeriksa penerimaan neto dalam rupiah. Skrip mengurangi bruto bertanggal dengan seluruh pengembalian dalam cadangan. Pengembalian tambahan yang sah mengurangi neto tanpa mengubah angka saat kasus ditutup. Nilai neto bisa negatif.
 
 ### Jadwalkan uji pulih mingguan
 
@@ -186,6 +202,8 @@ sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.p
 sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py check /var/lib/nexcal/weekly-restore
 ```
 
+Jika uji mingguan sudah terpasang, cukup jalankan kembali perintah `install` untuk `restore-drill.sh` lalu uji dengan `run` dan `check`. Perintah `run` meneruskan opsi pembanding setelah direktori status ke `restore-drill.sh`. Gunakan angka pembanding hanya untuk cadangan yang isinya sudah diketahui. Biarkan jadwal cron berjalan tanpa angka tetap karena transaksi klinik terus berubah.
+
 Periksa hasil percobaan pertama, nama cadangan, waktu UTC dan durasinya. Jika latihan gagal, lihat keluaran perintah `run` untuk pesan dari Docker atau PostgreSQL. Pilih jadwal, akun dan jalur yang sesuai pada [contoh cron](../deploy/cron/nexcal-weekly-restore). Untuk mengaktifkan email, sesuaikan alamat pengelola dan direktori status pada [aturan Monit](../deploy/monit/nexcal-weekly-restore). Gunakan relay SMTP yang sama dengan [peringatan cadangan](#peringatan-email-untuk-pengelola).
 
 ```sh
@@ -196,7 +214,7 @@ sudo ln -s /etc/monit/conf-available/nexcal-weekly-restore /etc/monit/conf-enabl
 sudo monit -t && sudo systemctl reload monit
 ```
 
-Monit mengirim peringatan saat latihan gagal atau ketika sudah lebih dari delapan hari sejak keberhasilan terakhir. Jeda satu hari memberi kelonggaran sesudah jadwal mingguan. Jika status kembali sehat setelah latihan berikutnya, pengelola menerima satu email pemulihan. Untuk mengulang setelah memperbaiki penyebabnya, jalankan lagi perintah `run` dan `check` di atas. Angka pembanding seperti `1 350000 --paid-bookings 1 --receipts 2` hanya digunakan saat catatan untuk cadangan tersebut memang diketahui.
+Monit mengirim peringatan saat latihan gagal atau ketika sudah lebih dari delapan hari sejak keberhasilan terakhir. Jeda satu hari memberi kelonggaran sesudah jadwal mingguan. Jika status kembali sehat setelah latihan berikutnya, pengelola menerima satu email pemulihan. Untuk mengulang setelah memperbaiki penyebabnya, jalankan lagi perintah `run` dan `check` di atas.
 
 ## Restore into a fresh volume
 
