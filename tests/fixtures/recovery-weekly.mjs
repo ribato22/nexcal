@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 
 export const seriesId = "recovery-series";
 export const seriesPatient = "Rani Simulasi";
+export const contactPatient = "Sari Simulasi";
 const waiting = ["Zahra Simulasi", "Adi Simulasi"];
+
+function queueRows(page) {
+  return page.getByRole("region", { name: "Antrean pasien" }).getByRole("listitem");
+}
 
 function afterDays(date, days) {
   return new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
@@ -45,6 +50,12 @@ export async function prepareWeeklyVisits(page, origin, { sql }, date) {
     await form.getByRole("button", { name: "Masukkan ke daftar" }).click();
     await page.getByText(name, { exact: true }).waitFor();
   }
+  // The independent 11.30 opening remains unbooked while the owner waits for a reply.
+  const contact = queueRows(page).filter({ hasText: contactPatient });
+  await contact.getByRole("button", { name: "Saya hubungi", exact: true }).click();
+  await contact.getByRole("button", { name: "Menunggu jawaban", exact: true }).click();
+  await contact.getByRole("button", { name: "Menunggu jawaban", exact: true }).waitFor({ state: "hidden" });
+  await contact.getByText("Menunggu jawaban", { exact: true }).waitFor();
 
   await openPaidSource(page, origin);
   const series = await previewSeries(page);
@@ -85,6 +96,16 @@ export function weeklyLedger({ sql }) {
       'queue', (SELECT json_agg(w ORDER BY w.created_at, w.id) FROM waitlist_entries w
         JOIN source s ON s.service_type_id = w.service_type_id AND s.start_time = w.start_time
         JOIN users u ON u.id = s.user_id AND u.organization_id = w.organization_id),
+      'contact', (SELECT row_to_json(w) FROM waitlist_entries w
+        JOIN source s ON s.service_type_id = w.service_type_id AND w.start_time = s.start_time + interval '90 minutes'
+        JOIN users u ON u.id = s.user_id AND u.organization_id = w.organization_id
+        WHERE w.id = 'recovery-contact'),
+      'events', (SELECT json_agg(e ORDER BY e.created_at, e.id) FROM waitlist_events e
+        JOIN waitlist_entries w ON e.entry_id = w.id AND e.organization_id = w.organization_id AND e.start_time = w.start_time
+        JOIN service_types s ON s.id = w.service_type_id AND e.service_name = s.name
+        WHERE w.id = 'recovery-contact'),
+      'active', (SELECT e.expires_at > CURRENT_TIMESTAMP FROM waitlist_entries w
+        JOIN waitlist_events e ON w.last_event_id = e.id WHERE w.id = 'recovery-contact'),
       'visits', (SELECT json_agg(v ORDER BY v.original_day) FROM (
         SELECT b.id, b.series_source_id, b.series_scheduled_for - s.date AS original_day, b.date - s.date AS actual_day,
           b.start_time, b.end_time, b.status, b.payment_status, b.total_price, b.dp_amount, b.desk_agreed_at,
@@ -96,12 +117,17 @@ export function weeklyLedger({ sql }) {
       'owner', (SELECT id FROM users WHERE role = 'OWNER'),
       'occupied', (SELECT json_agg(b.id ORDER BY b.start_time) FROM bookings b JOIN source s ON b.user_id = s.user_id
         WHERE b.start_time >= s.start_time AND b.status IN ('PENDING','CONFIRMED')))`));
-  const { source, receipts, queue, visits } = state;
+  const { source, receipts, queue, contact, events, visits } = state;
   assert.deepEqual([source.status, source.payment_status, source.total_price], ["CONFIRMED", "PAID", 350000]);
   assert.deepEqual(receipts.map(r => [r.source, r.amount, r.cashier_method]),
     [["MANUAL", 175000, "CASH"], ["MIDTRANS", 175000, null]]);
   assert.ok(receipts.every(r => r.received_at));
   assert.deepEqual(queue.map(w => w.patient_name), waiting);
+  assert.equal(contact.patient_name, contactPatient);
+  assert.deepEqual(events.map(e => [e.kind, e.actor_id]), [["CLAIMED", state.owner], ["WAITING", state.owner]]);
+  assert.equal(contact.last_event_id, events[1].id);
+  assert.equal(Date.parse(events[1].expires_at) - Date.parse(events[1].created_at), 15 * 60_000);
+  assert.ok(state.active, "Restoring the database must preserve the unexpired waitlist assignment.");
   assert.deepEqual(visits.map(v => [v.original_day, v.actual_day, v.status, v.reschedule_count]),
     [[7, 8, "CONFIRMED", 1], [14, 14, "CANCELLED", 0], [21, 21, "CONFIRMED", 0]]);
   for (const visit of visits) {
@@ -118,14 +144,30 @@ export function weeklyLedger({ sql }) {
   return state;
 }
 
-export async function verifyRecoveredDesk(page, origin, date) {
-  await page.goto(origin + "/admin/waitlist");
-  const queue = page.getByRole("region", { name: "Antrean pasien" }).getByRole("listitem");
-  await queue.nth(1).waitFor();
-  assert.equal(await queue.count(), 2);
+export async function verifyRecoveredDesk(page, origin, date, owner) {
+  await Promise.all([page.goto(origin + "/admin/waitlist"), owner.page.goto(origin + "/admin/waitlist")]);
+  const queue = queueRows(page);
+  await queue.nth(2).waitFor();
+  assert.equal(await queue.count(), 3);
   for (const [i, name] of waiting.entries()) {
     await queue.nth(i).getByText(name, { exact: true }).waitFor();
     await queue.nth(i).getByText("Masih penuh", { exact: true }).waitFor();
+  }
+  const handled = queueRows(owner.page).filter({ hasText: contactPatient });
+  await handled.getByText("Menunggu jawaban", { exact: true }).waitFor();
+  await handled.getByRole("button", { name: "Telepon pasien", exact: true }).waitFor();
+  assert.ok(!(await handled.innerText()).includes("6281200000122"));
+  for (const name of ["Buat reservasi", "Lepaskan"]) {
+    assert.ok(await handled.getByRole("button", { name, exact: true }).isEnabled());
+  }
+  const other = queue.filter({ hasText: contactPatient });
+  await other.getByText("Ditangani " + owner.name, { exact: true }).waitFor();
+  assert.equal(await other.locator("button, a[href^='tel:']").count(), 0);
+  assert.doesNotMatch(await other.innerText(), /6281200000122/);
+  const activity = page.getByRole("region", { name: "Aktivitas terbaru" }).getByRole("listitem");
+  assert.equal(await activity.count(), 2);
+  for (const label of ["Mulai menghubungi", "Menunggu jawaban"]) {
+    await activity.filter({ hasText: label }).getByText(owner.name, { exact: true }).waitFor();
   }
   await openPaidSource(page, origin);
   // Inspect the real schedule without saving. The moved and cancelled slots should be free.

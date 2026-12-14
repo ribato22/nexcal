@@ -11,7 +11,7 @@ import { clinicDocker } from "./fixtures/clinic-docker.mjs";
 import { clinicHttps } from "./fixtures/clinic-https.mjs";
 import { verifyPrivateVisit } from "./fixtures/https-first-booking.mjs";
 import { prepareOverpayment, raceRefunds, closeOverpayment, verifyClosedOverpayment } from "./fixtures/upgrade-overpayment.mjs";
-import { seriesId, seriesPatient, prepareWeeklyVisits, weeklyLedger, verifyRecoveredDesk } from "./fixtures/recovery-weekly.mjs";
+import { seriesId, seriesPatient, contactPatient, prepareWeeklyVisits, weeklyLedger, verifyRecoveredDesk } from "./fixtures/recovery-weekly.mjs";
 
 const bookingId = "recovery-booking";
 const patientName = "Pasien Simulasi";
@@ -41,21 +41,21 @@ async function prepare(t, directory) {
   return { ...https, source, target };
 }
 
-// Only credentials, a schedule, a service and three unpaid visits are seeded. All ledger entries
-// must be made by the running application via its actual UI and callback.
+// Seed three unpaid visits and one person waiting for a slot that has just opened.
+// All money and contact activity must come from the running application.
 function seed({ compose }, origin) {
   compose(["exec", "-T", "app", "node", "prisma/first-owner.mjs", "--stdin"], JSON.stringify(owner));
   const date = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
   const serviceName = "Konsultasi Simulasi";
   const providerName = "Dr. Simulasi";
   const data = JSON.stringify({ bookingId, patientName, date, desk, providerName, serviceName, expiredId, expiredName,
-    expiredToken, seriesId, seriesPatient });
+    expiredToken, seriesId, seriesPatient, contactPatient });
   const token = compose(["exec", "-T", "app", "node", "-"], `
     const { PrismaClient } = require("@prisma/client");
     const { PrismaPg } = require("@prisma/adapter-pg");
     const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
     const { bookingId, patientName, date, desk, providerName, serviceName, expiredId, expiredName, expiredToken,
-      seriesId, seriesPatient } = ` + data + `;
+      seriesId, seriesPatient, contactPatient } = ` + data + `;
     (async () => {
       const org = await db.organization.findFirstOrThrow();
       await db.organization.update({ where: { id: org.id }, data: {
@@ -86,6 +86,8 @@ function seed({ compose }, origin) {
         patientName, patientPhone: "0000000000" } });
       await db.booking.create({ data: { ...slot, id: seriesId, patientName: seriesPatient, patientPhone: "0000000002",
         startTime: new Date(+startTime + 3600000), endTime: new Date(+startTime + 5400000) } });
+      await db.waitlistEntry.create({ data: { id: "recovery-contact", organizationId: org.id, serviceTypeId: service.id,
+        patientName: contactPatient, patientPhone: "+6281200000122", startTime: new Date(date + "T11:30:00+07:00") } });
       console.log(visit.managementToken);
     })().finally(() => db.$disconnect());
   `);
@@ -256,7 +258,7 @@ async function verifyDashboard(page, receipts) {
   assert.equal((await card.locator(":scope > strong").innerText()).replace(/\s/g, ""), "Rp" + gross.toLocaleString("id-ID"));
 }
 
-test("payment reviews, the waiting list and weekly appointments survive clinic loss and signed retries on fresh HTTPS",
+test("payment reviews, waitlist contact ownership and weekly appointments survive clinic loss and signed retries on fresh HTTPS",
   { timeout: 360000 }, async t => {
     const directory = await mkdtemp(join(tmpdir(), "nexcal-recovery-"));
     let setup;
@@ -322,7 +324,7 @@ test("payment reviews, the waiting list and weekly appointments survive clinic l
       await Promise.all([notify(), notify(), notifyExpired(), notifyExpired(), notifySeries(), notifySeries()]);
       await restored.reload();
       await verifyDashboard(restored, [...baseline.receipts, ...expired.receipts, ...weekly.receipts]);
-      await verifyRecoveredDesk(receptionist, origin, visit.date);
+      await verifyRecoveredDesk(receptionist, origin, visit.date, { page: restored, name: owner.name });
       await receptionist.close();
       await verifyClosedOverpayment({ ...fixture, page: restored });
       await verifyExpiredVisit(browser, origin);
@@ -335,6 +337,7 @@ test("payment reviews, the waiting list and weekly appointments survive clinic l
       assert.deepEqual(weeklyLedger(target), weekly);
       t.diagnostic("Login pemilik dan resepsionis, kedua tautan pasien, dan dua webhook ulang per pesanan berhasil.");
       t.diagnostic(JSON.stringify({ waitlist: weekly.queue.length, weeklyVisits: weekly.visits.length,
+        openSlotContact: weekly.events.map(event => event.kind), otherDeskBlocked: true,
         seriesSource: seriesId, sourceReceipts: weekly.receipts.length, sourcePaid: weekly.source.total_price,
         moved: 1, cancelled: 1, newReceipts: 0 }));
       t.diagnostic(JSON.stringify({ image: target.expectedImage, payment: final.booking.payment_status, closures: final.reviews.length,

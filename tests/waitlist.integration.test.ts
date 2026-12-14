@@ -20,7 +20,8 @@ test("a waitlist does not reserve a slot until an authorized staff member confir
   auth.exports = { auth: async () => actorId ? { user: { id: actorId } } : null };
   loader.cache[path] = auth;
   t.after(() => { if (previous) loader.cache[path] = previous; else delete loader.cache[path]; });
-  const { readWaitlist, addToWaitlist, removeFromWaitlist, bookFromWaitlist, waitlistTimes } = await import("../src/actions/waitlist");
+  const { readWaitlist, addToWaitlist, removeFromWaitlist, bookFromWaitlist, waitlistTimes,
+    updateWaitlistContact, resolveWaitlistPhone } = await import("../src/actions/waitlist");
 
   const [clinic, other] = await Promise.all(["Melati", "Klinik lain"].map(name =>
     prisma.organization.create({ data: { name, slug: randomUUID() } })));
@@ -84,7 +85,7 @@ test("a waitlist does not reserve a slot until an authorized staff member confir
   assert.equal(entry.state, "waiting");
   assert.equal(entry.patientName, request.patientName);
   assert.equal(await prisma.booking.count({ where: { userId: doctor.id } }), 1);
-  const booking = { entryId: entry.id, patientAgreed: true, expectedPrice: service.price,
+  const booking = { entryId: entry.id, revision: null as string | null, patientAgreed: true, expectedPrice: service.price,
     expectedServiceName: service.name, expectedProviderName: doctor.name,
     expectedDuration: service.duration, expectedProviderId: doctor.id };
   await t.test("reject free, past, invalid times and attempts to reserve an occupied slot", async () => {
@@ -111,6 +112,83 @@ test("a waitlist does not reserve a slot until an authorized staff member confir
   const second = { ...request, patientName: "Bima Simulasi", patientPhone: "081234567802" };
   assert.equal((await addToWaitlist(second)).success, true);
   const cancelled = await prisma.booking.update({ where: { id: first.id }, data: { status: "CANCELLED" } });
+  const claim = (entryId: string, revision: string | null = null) =>
+    updateWaitlistContact({ entryId, revision, action: "claim" });
+  await t.test("only one handler can contact a patient, including from another service at the same time", async () => {
+    assert.equal((await bookFromWaitlist(booking)).success, false, "consent alone cannot bypass contact ownership");
+    const [head, next] = await queue();
+    assert.equal(head.patientPhone.includes("628123"), false);
+    assert.equal((await claim(next.id)).success, false);
+    const parallel = await prisma.serviceType.create({ data: { userId: doctor.id, name: "Kontrol", duration: 60 } });
+    const adjacent = await prisma.waitlistEntry.create({ data: { organizationId: clinic.id, serviceTypeId: parallel.id,
+      patientName: "Siti", patientPhone: "+6281200000122", startTime: visit.startTime } });
+    const claims = await Promise.all([claim(head.id), claim(head.id)]);
+    assert.equal(claims.filter(r => r.success).length, 1);
+    assert.equal((await claim(adjacent.id)).success, false);
+    const owned = (await queue()).find(e => e.id === head.id)!;
+    assert.equal(owned.contact?.mine, true);
+    assert.ok(!owned.patientPhone.includes("628123"));
+    assert.ok(owned.revision);
+    assert.equal((await queue()).find(e => e.id === adjacent.id)?.contact?.otherEntry, true);
+    const args = { entryId: head.id, revision: owned.revision };
+    assert.deepEqual(await resolveWaitlistPhone(args), { success: true, phone: "+6281234567801" });
+    for (actorId of [otherDesk.id, doctor.id, temporary.id, desk.id]) {
+      assert.equal((await resolveWaitlistPhone(args)).success, false);
+      assert.equal((await claim(head.id, owned.revision)).success, false);
+      assert.equal((await updateWaitlistContact({ ...args, action: "release" })).success, false);
+      assert.equal((await removeFromWaitlist(head.id, owned.revision)).success, false);
+      assert.equal((await bookFromWaitlist({ ...booking, ...args })).success, false);
+    }
+    const view = await readWaitlist();
+    assert.equal(view?.entries.find(e => e.id === head.id)?.contact?.mine, false);
+    assert.ok(!JSON.stringify(view).includes("6281234567801"));
+    actorId = owner.id;
+    assert.ok((await updateWaitlistContact({ ...args, action: "wait" })).success);
+    assert.equal((await bookFromWaitlist({ ...booking, ...args })).success, false);
+    const pending = (await queue()).find(e => e.id === head.id)!;
+    assert.equal(pending.contact?.waiting, true);
+    assert.ok(pending.revision);
+    assert.equal((await updateWaitlistContact({ ...args, revision: pending.revision, action: "wait" })).success, false);
+    await prisma.waitlistEvent.update({ where: { id: pending.revision }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    assert.equal((await bookFromWaitlist({ ...booking, revision: pending.revision })).success, false);
+    actorId = desk.id;
+    assert.equal((await queue()).find(e => e.id === head.id)?.takeover, true);
+    assert.ok((await claim(head.id, pending.revision)).success);
+    const taken = (await queue()).find(e => e.id === head.id)!;
+    assert.ok(taken.contact?.mine);
+    actorId = owner.id;
+    assert.equal((await updateWaitlistContact({ ...args, revision: pending.revision, action: "decline" })).success, false);
+    assert.equal((await removeFromWaitlist(head.id, pending.revision)).success, false);
+    actorId = desk.id;
+    assert.ok((await updateWaitlistContact({ ...args, revision: taken.revision, action: "release" })).success);
+    assert.ok((await removeFromWaitlist(adjacent.id)).success);
+    actorId = owner.id;
+    const released = (await queue())[0];
+    assert.ok((await claim(head.id, released.revision)).success);
+    booking.revision = (await queue())[0].revision;
+    assert.notEqual(booking.revision, args.revision);
+    assert.equal((await resolveWaitlistPhone(args)).success, false);
+    assert.equal((await bookFromWaitlist({ ...booking, ...args })).success, false);
+    assert.equal(await prisma.booking.count({ where: { userId: doctor.id, status: "CONFIRMED" } }), 0);
+  });
+  await t.test("changing a buffer after adjacent claims pauses calls and confirmation until one handler releases", async () => {
+    const other = await prisma.waitlistEntry.create({ data: { organizationId: clinic.id, serviceTypeId: service.id,
+      patientName: "Ali", patientPhone: "+6281200000129", startTime: addMinutes(visit.startTime, 30) } });
+    actorId = desk.id;
+    assert.ok((await claim(other.id)).success);
+    const { revision } = (await queue()).find(row => row.id === other.id)!;
+    await prisma.serviceType.update({ where: { id: service.id }, data: { bufferTime: 15 } });
+    const contacts = (await queue()).filter(row => row.id === other.id || row.id === entry.id);
+    assert.deepEqual(contacts.map(row => row.state), ["overlap", "overlap"]);
+    assert.equal((await resolveWaitlistPhone({ entryId: other.id, revision })).success, false);
+    actorId = owner.id;
+    assert.equal((await bookFromWaitlist(booking)).success, false);
+    actorId = desk.id;
+    assert.ok((await updateWaitlistContact({ entryId: other.id, revision, action: "release" })).success);
+    assert.ok((await removeFromWaitlist(other.id, (await queue()).find(row => row.id === other.id)!.revision)).success);
+    await prisma.serviceType.update({ where: { id: service.id }, data: { bufferTime: 0 } });
+    actorId = owner.id;
+  });
   await t.test("a cancellation makes time available but does not create a booking, stale offers need consent again", async () => {
     const [head, next] = await queue();
     assert.deepEqual([head.id, head.state, next.state], [entry.id, "available", "queued"]);
@@ -128,11 +206,16 @@ test("a waitlist does not reserve a slot until an authorized staff member confir
     await prisma.dateOverride.deleteMany({ where: { userId: doctor.id } });
     const holder = await prisma.booking.create({ data: { ...visit, status: "CONFIRMED" } });
     assert.equal((await bookFromWaitlist(booking)).success, false);
+    assert.equal((await resolveWaitlistPhone(booking)).success, false);
+    assert.equal((await queue())[0].id, entry.id);
+    assert.deepEqual(await prisma.booking.findUnique({ where: { id: holder.id } }), holder);
     await prisma.booking.delete({ where: { id: holder.id } });
   });
   await t.test("two confirmation attempts allocate once without touching other patients or posting money", async () => {
     const results = await Promise.all([bookFromWaitlist(booking), bookFromWaitlist(booking)]);
     assert.equal(results.filter(r => r.success).length, 1);
+    assert.equal(await prisma.waitlistEvent.count({ where: { entryId: entry.id, kind: "BOOKED" } }), 1);
+    assert.ok((await readWaitlist())?.history.some(e => e.label.includes("Setuju")));
     const booked = await prisma.booking.findMany({ where: { userId: doctor.id, status: "CONFIRMED" }, include: { receipts: true } });
     assert.equal(booked.length, 1);
     const [created] = booked;
@@ -169,7 +252,8 @@ test("a waitlist does not reserve a slot until an authorized staff member confir
     actorId = desk.id;
     const [waiting] = await queue();
     assert.equal(waiting.state, "available");
-    assert.equal((await bookFromWaitlist({ ...booking, entryId: waiting.id })).success, true);
+    assert.ok((await claim(waiting.id)).success);
+    assert.equal((await bookFromWaitlist({ ...booking, entryId: waiting.id, revision: (await queue())[0].revision })).success, true);
     const active = () => prisma.booking.findMany({
       where: { userId: doctor.id, startTime, status: "CONFIRMED" }, include: { receipts: true },
     });
@@ -215,11 +299,13 @@ test("a waitlist does not reserve a slot until an authorized staff member confir
     const [last] = (await readWaitlist(2))!.entries;
     assert.equal(last.state, "queued");
     assert.equal((await bookFromWaitlist({ ...booking, entryId: last.id })).success, false);
-    assert.equal((await removeFromWaitlist(head.id)).success, true);
+    assert.ok((await claim(head.id)).success);
+    assert.ok((await updateWaitlistContact({ entryId: head.id, revision: (await queue())[0].revision, action: "decline" })).success);
     assert.equal((await bookFromWaitlist({ ...booking, entryId: head.id })).success, false);
     const [promoted] = await queue();
     assert.deepEqual([promoted.id, promoted.state], [next.id, "available"]);
-    assert.equal((await bookFromWaitlist({ ...booking, entryId: next.id })).success, true);
+    assert.ok((await claim(next.id)).success);
+    assert.equal((await bookFromWaitlist({ ...booking, entryId: next.id, revision: (await queue())[0].revision })).success, true);
     assert.ok((await queue()).every(r => r.state === "waiting"));
   });
 });
