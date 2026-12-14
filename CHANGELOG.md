@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.20.1
+
+- Saat dua petugas mencatat pengembalian dari saldo reservasi yang sama, NexCal menyimpan satu catatan. Petugas kedua dapat memilih **Lihat saldo terbaru** dan mencocokkan bukti pengembalian sebelum mencatat transaksi lain.
+- Jika koneksi terputus, pengiriman ulang dengan kode pencatatan yang sama tetap aman. Untuk layanan Rp350.000 dengan DP susulan Rp175.000, satu pengembalian Rp175.000 menyisakan penerimaan bersih Rp350.000 dan sisa kelebihan Rp0.
+- Upgrade dari v2.20.0 memakai skema PostgreSQL yang sama. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.20.1/docs/upgrades.md#upgrade-from-2200-to-2201)
+
 ## 2.20.0
 
 - Jika DP Midtrans masuk setelah pasien melunasi layanan di kasir, pemilik klinik dapat menutup peninjauan setelah seluruh kelebihan dikembalikan dan dicatat. Untuk kasus dari versi sebelumnya, pilih **Cek status Midtrans** di detail reservasi untuk memverifikasi DP.

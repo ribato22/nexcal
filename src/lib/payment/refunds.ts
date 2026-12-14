@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { format, isValid, parseISO } from "date-fns";
 import { Prisma, RefundMethod } from "@prisma/client";
 import { z } from "zod";
@@ -6,6 +7,8 @@ import { PaymentActionError } from "./receipts";
 
 const refundInput = z.object({
   requestId: z.uuid("Kode pencatatan tidak valid."),
+  balanceToken: z.string().regex(/^[a-f0-9]{64}$/).catch(""),
+  separateRefund: z.boolean().optional(),
   receiptId: z.string().min(1, "Pilih penerimaan asal.").max(128),
   amount: z.number().int().positive().max(2_147_483_647),
   method: z.enum(RefundMethod, "Pilih cara pengembalian dana."),
@@ -14,6 +17,36 @@ const refundInput = z.object({
 });
 
 export type RefundInput = z.infer<typeof refundInput>;
+
+export class RefundBalanceChanged extends PaymentActionError {
+  constructor() {
+    super("Saldo reservasi berubah. Pencatatan ini tidak disimpan. Periksa pengembalian yang sudah tercatat sebelum melanjutkan.");
+  }
+}
+
+// Read the whole booking, including receipts attributed to a previous practitioner.
+// Only the opaque token and balances within the operator's scope go to the browser.
+export async function readRefundBalance(tx: Prisma.TransactionClient, bookingId: string) {
+  const rows = await tx.$queryRaw<{
+    id: string; amount: number; refunded: number; price: number; status: string; payment: string; reviewed: boolean;
+  }[]>`
+    SELECT r.id, r.amount, coalesce(sum(f.amount), 0)::int AS refunded,
+           b.total_price AS price, b.status, b.payment_status AS payment, v.booking_id IS NOT NULL AS reviewed
+    FROM bookings b
+    JOIN payment_receipts r ON r.booking_id = b.id
+    LEFT JOIN payment_refunds f ON f.receipt_id = r.id
+    LEFT JOIN overpayment_reviews v ON v.booking_id = b.id
+    WHERE b.id = ${bookingId}
+    GROUP BY b.id, r.id, v.booking_id ORDER BY r.id`;
+  const gross = rows.reduce((sum, row) => sum + row.amount, 0);
+  const returned = rows.reduce((sum, row) => sum + row.refunded, 0);
+  const price = rows[0]?.price ?? 0;
+  return {
+    balanceToken: createHash("sha256").update(JSON.stringify([bookingId, rows])).digest("hex"),
+    refunded: new Map(rows.map(row => [row.id, row.refunded])),
+    excess: gross > price ? Math.max(0, gross - price - returned) : null,
+  };
+}
 
 const lookupInput = refundInput.pick({ requestId: true }).extend({ bookingId: z.string().min(1).max(128) });
 export type RefundLookup = z.infer<typeof lookupInput>;
@@ -58,14 +91,16 @@ export async function recordRefund(actorId: string, input: RefundInput) {
   }
 
   return prisma.$transaction(async tx => {
-    // Authorize from current membership, then serialize all adjustments to the same receipt.
-    const [receipt] = await tx.$queryRaw<{ amount: number; receivedAt: Date | null; actorName: string }[]>`
-      SELECT r.amount, r.received_at AT TIME ZONE 'UTC' AS "receivedAt", actor.name AS "actorName"
+    // Lock in the same order as owner review: booking first, then its receipts.
+    const [receipt] = await tx.$queryRaw<{ bookingId: string; amount: number; receivedAt: Date | null; actorName: string }[]>`
+      SELECT b.id AS "bookingId", r.amount, r.received_at AT TIME ZONE 'UTC' AS "receivedAt", actor.name AS "actorName"
       FROM payment_receipts r ${authorizedReceiptUsers(actorId)}
       WHERE r.id = ${receiptId}
-      FOR UPDATE OF r FOR SHARE OF actor, practitioner, attributed`;
+      FOR UPDATE OF b FOR SHARE OF actor, practitioner, attributed`;
     if (!receipt) throw new PaymentActionError("Penerimaan tidak ditemukan.");
+    await tx.$queryRaw`SELECT id FROM payment_receipts WHERE booking_id = ${receipt.bookingId} ORDER BY id FOR UPDATE`;
 
+    // A lost response can be retried even though the successful write changed the balance.
     const previous = await tx.paymentRefund.findUnique({ where: { id: requestId } });
     if (previous) {
       if (previous.receiptId === receiptId && previous.recordedById === actorId && previous.amount === amount &&
@@ -77,9 +112,13 @@ export async function recordRefund(actorId: string, input: RefundInput) {
     if (format(actualTime, minuteFormat) !== refundedAt || +actualTime > Date.now()) {
       throw new PaymentActionError("Pengembalian tidak boleh lebih awal dari penerimaan asal.");
     }
-    const refunded = await tx.paymentRefund.aggregate({ where: { receiptId }, _sum: { amount: true } });
-    if (amount > receipt.amount - (refunded._sum.amount ?? 0)) {
+    const balance = await readRefundBalance(tx, receipt.bookingId);
+    if (parsed.data.balanceToken !== balance.balanceToken) throw new RefundBalanceChanged();
+    if (amount > receipt.amount - (balance.refunded.get(receiptId) ?? 0)) {
       throw new PaymentActionError("Nominal melebihi sisa penerimaan yang bisa dikembalikan.");
+    }
+    if (balance.excess !== null && amount > balance.excess && !parsed.data.separateRefund) {
+      throw new PaymentActionError("Periksa bukti pengembalian dan konfirmasi transaksi ini sebelum menyimpan.");
     }
     const result = await tx.paymentRefund.createMany({
       data: { id: requestId, receiptId, amount, method, reason, refundedAt: actualTime, recordedById: actorId, recordedByName: receipt.actorName },

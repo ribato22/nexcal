@@ -8,7 +8,8 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a migrated, disposable PostgreSQL database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   const { prisma } = await import("../src/lib/prisma");
-  const { recordRefund, readRecordedRefund } = await import("../src/lib/payment/refunds");
+  const { recordRefund, readRecordedRefund, readRefundBalance } = await import("../src/lib/payment/refunds");
+  const token = async (id: string) => (await readRefundBalance(prisma, id)).balanceToken;
   const { applyMidtransStatus, recordCashBalance, reconcileLegacyPayment, recordMidtransPayment } = await import("../src/lib/payment/receipts");
   const { receiptReportQuery } = await import("../src/lib/payment/receipt-report");
   const account = (name: string) => ({ name, email: randomUUID() + "@example.invalid", hashedPassword: "unused" });
@@ -43,6 +44,7 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   const cash = booking.receipts.find(r => r.source === "MANUAL")!;
   const minute = (day: Date) => format(day, "yyyy-MM-dd'T'HH:mm");
   const request = {
+    balanceToken: await token(booking.id),
     requestId: randomUUID(), receiptId: online.id, amount: 175000, method: "CASH" as const, reason: " Pengembalian DP ", refundedAt: minute(returnedAt),
   };
   for (const id of [outsider.id, coworker.id, "missing-user"]) {
@@ -71,7 +73,8 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   await assert.rejects(() => recordRefund(owner.id, { ...request, method: "BANK_TRANSFER" }), /sudah dipakai/);
   await assert.rejects(() => recordRefund(owner.id, { ...request, amount: 1000 }), /sudah dipakai/);
   await assert.rejects(() => recordRefund(owner.id, { ...request, receiptId: cash.id }), /sudah dipakai/);
-  await assert.rejects(() => recordRefund(owner.id, { ...request, requestId: randomUUID() }), /melebihi/);
+  await assert.rejects(() => recordRefund(owner.id, { ...request, requestId: randomUUID() }), /Saldo reservasi berubah/);
+  await assert.rejects(async () => recordRefund(owner.id, { ...request, balanceToken: await token(booking.id), requestId: randomUUID() }), /melebihi/);
 
   await Promise.all([1, 2].map(() => recordMidtransPayment(booking.id, 175000, receivedAt)));
   await recordCashBalance(booking.id, owner.id, 175000, "CASH");
@@ -102,13 +105,14 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: booking.id } }), 2);
   assert.equal(await prisma.paymentRefund.count({ where: { receipt: { bookingId: booking.id } } }), 1);
 
-  const partial = { ...request, receiptId: cash.id, amount: 100000, method: "BANK_TRANSFER" as const, refundedAt: minute(receivedAt) };
+  const partial = { ...request, balanceToken: await token(booking.id), receiptId: cash.id, amount: 100000, method: "BANK_TRANSFER" as const, refundedAt: minute(receivedAt) };
   const race = await Promise.allSettled([1, 2].map(() => recordRefund(staff.id, { ...partial, requestId: randomUUID() })));
   assert.equal(race.filter(row => row.status === "fulfilled").length, 1);
-  assert.match(String(race.find(row => row.status === "rejected")?.reason), /melebihi/);
+  assert.match(String(race.find(row => row.status === "rejected")?.reason), /Saldo reservasi berubah/);
   const second = randomUUID();
+  const balanceToken = await token(booking.id);
   const competing = await Promise.allSettled((["BANK_TRANSFER", "PAYMENT_GATEWAY"] as const).map(method =>
-    recordRefund(staff.id, { ...partial, amount: 75000, requestId: second, method })));
+    recordRefund(staff.id, { ...partial, balanceToken, amount: 75000, requestId: second, method })));
   const winner = competing.findIndex(result => result.status === "fulfilled");
   assert.equal(competing.filter(result => result.status === "fulfilled").length, 1);
   assert.match(String(competing.find(result => result.status === "rejected")?.reason), /sudah dipakai/);
@@ -125,7 +129,7 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
     date: receivedAt, startTime: receivedAt, endTime: new Date(+receivedAt + 1800000),
     receipts: { create: { source: "LEGACY", amount: 50000, receivedAt: null } },
   }, include: { receipts: true } });
-  const legacyRequest = { ...request, method: "PAYMENT_GATEWAY" as const, requestId: randomUUID(), receiptId: legacyBooking.receipts[0].id, amount: 25000 };
+  const legacyRequest = { ...request, balanceToken: await token(legacyBooking.id), method: "PAYMENT_GATEWAY" as const, requestId: randomUUID(), receiptId: legacyBooking.receipts[0].id, amount: 25000 };
   const legacyReview = await prisma.booking.create({ data: {
     userId: staff.id, serviceTypeId: staff.serviceTypes[0].id, status: "COMPLETED", paymentStatus: "REVIEW",
     legacyPaymentReview: true, patientName: "Simulasi", patientPhone: "000", totalPrice: 350000, dpAmount: 175000,
@@ -151,7 +155,8 @@ test("refunds keep gross cash history, use the actual return day, and serialize 
   await prisma.user.update({ where: { id: owner.id }, data: { role: "STAFF" } });
   assert.deepEqual(await readRecordedRefund(owner.id, lookup), { state: "unavailable" });
   await assert.rejects(() => recordRefund(owner.id, legacyRequest), /tidak ditemukan/);
-  await recordRefund(staff.id, legacyRequest);
+  await assert.rejects(recordRefund(staff.id, legacyRequest), /Saldo reservasi berubah/);
+  await recordRefund(staff.id, { ...legacyRequest, balanceToken: await token(legacyBooking.id) });
   assert.deepEqual((await prisma.paymentRefund.findUniqueOrThrow({ where: { id: legacyRequest.requestId } })).refundedAt, returnedAt);
   await prisma.user.delete({ where: { id: owner.id } });
   const archived = await prisma.paymentRefund.findUniqueOrThrow({ where: { id: refund.id } });

@@ -143,6 +143,7 @@ export default async function ReceiptReportPage({ searchParams }: { searchParams
           <div><dt>Sisa sebelum biaya</dt><dd>{currency.format(bookingGross - bookingRefunds)}</dd></div>
         </dl>
         <RefundForm key={`${selected.operatorId}-${booking}`} bookingId={booking} operatorId={selected.operatorId} timezone={timezone}
+          balanceToken={selected.balanceToken} excess={selected.excess} limitedBalance={selected.limitedBalance}
           receipts={selected.receipts.map(r => ({
             id: r.id, available: r.amount - r.refunded, earliest: r.receivedAt ? localTime(r.receivedAt) : "",
             label: `${r.source === "MANUAL" ? "Kasir · " + cashierMethodLabel(r.cashierMethod) : receiptSourceLabel(r.source)} · ${r.receivedAt ? date.format(r.receivedAt) : "Tanggal tidak diketahui"} · ${currency.format(r.amount)}`,
