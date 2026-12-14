@@ -83,9 +83,14 @@ jobs:
       - run: sh tests/init-env.sh
       - run: sh tests/check-backup.sh
       - name: Exercise backup alert and recovery email
+        shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends monit python3-aiosmtpd openssh-client openssh-server
+          # All test packages come from Ubuntu. Ignore unrelated vendor feeds on the runner.
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$sources"
+          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends monit python3-aiosmtpd openssh-client openssh-server
           /usr/bin/python3 tests/backup-alerts.py
       - name: Exercise disk space alerts on two small memory filesystems
         run: |
