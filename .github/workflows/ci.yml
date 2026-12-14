@@ -62,6 +62,7 @@ jobs:
       - run: npm run test:payments
       - run: node --import tsx --test tests/midtrans-status-browser.test.ts
       - run: node --import tsx --test tests/refund-cash-closing.browser.test.ts
+      - run: node --import tsx --test tests/overpayment-review.browser.test.ts
       - run: node --import tsx --test tests/integration-settings-privacy.integration.test.ts
       - run: |
           for timezone in UTC Asia/Jakarta America/Los_Angeles; do

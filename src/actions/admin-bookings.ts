@@ -15,6 +15,7 @@ import { MidtransProvider } from "@/lib/payment/midtrans";
 import { checkoutOptions, missingMidtransCheckoutFilter, openBookingCheckout, ownerMidtransBookingFilter } from "@/lib/payment/booking-checkout";
 import { CalendarFeedError } from "@/lib/calendar-feed";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
+import { canCloseOverpayment, closeOverpayment, reviewReceipts } from "@/lib/payment/overpayment";
 import { applyMidtransStatus, PaymentActionError, recordCashBalance, recordMidtransPayment, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
 // ============================================================
@@ -62,6 +63,9 @@ export interface BookingWithService {
   totalPrice: number;
   dpAmount: number;
   amountReceived: number;
+  amountRefunded: number;
+  canCloseOverpayment: boolean;
+  overpaymentReview: { reviewedByName: string; reviewedAt: Date; note: string } | null;
   legacyPaymentReview: boolean;
   serviceType: {
     name: string;
@@ -122,7 +126,8 @@ export async function getBookings(filters?: BookingFilters) {
   return prisma.$transaction(async tx => {
     const total = await tx.booking.count({ where });
     const { page, pageCount, skip, take } = pageWindow(total, filters?.page ?? 1);
-    const rows = await findBookingRows(where, hasDateRange || filters?.inactiveUpcoming || filters?.missingCheckout ? "asc" : "desc", tx, { skip, take });
+    const order = hasDateRange || filters?.inactiveUpcoming || filters?.missingCheckout ? "asc" : "desc";
+    const rows = await findBookingRows(where, order, scope?.role === "OWNER", tx, { skip, take });
     const hasInactiveUpcoming = scope?.role === "STAFF" ? false : Boolean(await tx.booking.findFirst({
       where: { AND: [bookingFilter, upcomingWithInactiveProvider] }, select: { id: true },
     }));
@@ -133,6 +138,7 @@ export async function getBookings(filters?: BookingFilters) {
 async function findBookingRows(
   where: Prisma.BookingWhereInput,
   order: "asc" | "desc",
+  owner: boolean,
   db: Pick<Prisma.TransactionClient, "booking"> = prisma,
   pagination?: { skip: number; take: number },
 ): Promise<BookingWithService[]> {
@@ -162,7 +168,9 @@ async function findBookingRows(
       totalPrice: true,
       dpAmount: true,
       legacyPaymentReview: true,
-      receipts: { select: { amount: true } },
+      receipts: reviewReceipts,
+      midtransReviewReason: true,
+      overpaymentReview: owner && { select: { reviewedAt: true, reviewedByName: true, note: true } },
       transfers: { orderBy: [{ recordedAt: "desc" }, { requestId: "desc" }],
         select: { recordedAt: true, recordedByName: true, fromProviderName: true, toProviderName: true,
           oldStart: true, newStart: true, patientAgreed: true, previousCalendarNeedsReview: true } },
@@ -178,12 +186,15 @@ async function findBookingRows(
   });
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
-  return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentRefId, rescheduleCount, ...booking }) => {
+  return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentRefId, rescheduleCount, midtransReviewReason, overpaymentReview, ...booking }) => {
+    const amountRefunded = totalReceived(receipts.flatMap(row => row.refunds));
     const upcoming = ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now();
     const { id: serviceId, userId: serviceProviderId, ...serviceType } = booking.serviceType;
     const canBookReturn = serviceType.isActive && serviceProviderId === booking.user.id
       && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
     return { ...booking, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
+      amountRefunded, overpaymentReview: overpaymentReview ?? null,
+      canCloseOverpayment: owner && !overpaymentReview && canCloseOverpayment({ ...booking, midtransReviewReason, receipts }, amountRefunded),
       scheduleRevision: rescheduleCount, returnVisitServiceId: canBookReturn ? serviceId : null,
       canRescheduleAtDesk: upcoming && !booking.user.deactivatedAt,
       canTransferAtDesk: upcoming && Boolean(booking.user.deactivatedAt),
@@ -212,7 +223,7 @@ export async function retryMidtransCheckoutAction(bookingId: string): Promise<
       return { success: false, error: "Reservasi Midtrans tidak ditemukan atau akses pemilik diperlukan." };
     }
     const paymentPath = await openBookingCheckout(bookingId, ownerId);
-    const [booking] = await findBookingRows(ownerMidtransBookingFilter(bookingId, ownerId), "asc");
+    const [booking] = await findBookingRows(ownerMidtransBookingFilter(bookingId, ownerId), "asc", true);
     if (!booking?.hasActiveMidtransCheckout) return { success: false, error: "Status reservasi berubah. Muat ulang detail pembayaran." };
     revalidatePath("/admin/bookings");
     revalidatePath("/admin/dashboard");
@@ -266,7 +277,7 @@ export async function checkMidtransStatusAction(bookingId: string, danaTransacti
         await applyMidtransStatus(bookingId, checked.status, actor);
       }
     }
-    const [fresh] = await findBookingRows({ AND: [where, { user: { organizationId } }] }, "asc");
+    const [fresh] = await findBookingRows({ AND: [where, { user: { organizationId } }] }, "asc", true);
     if (!fresh) return { success: false, error: "Reservasi atau akses pemilik telah berubah. Muat ulang daftar reservasi." };
     if (checked.status === "PAID" && fresh.status === "CANCELLED") {
       message = "Pembayaran Midtrans tercatat pada reservasi yang dibatalkan. Tinjau penerimaan ini sebelum menyepakati jadwal baru.";
@@ -394,6 +405,25 @@ export async function reconcileLegacyPaymentAction(bookingId: string, decision: 
   return applyCashierAction(bookingId, { kind: "reconcile", decision, amount: displayedReceived });
 }
 
+export async function closeOverpaymentAction(bookingId: string, note: string): Promise<
+  { success: true; booking: BookingWithService } | { success: false; error: string }
+> {
+  try {
+    const ownerId = (await auth())?.user?.id;
+    if (!ownerId) return { success: false, error: "Masuk sebagai pemilik untuk menutup peninjauan." };
+    await closeOverpayment(bookingId, ownerId, note);
+    revalidatePath("/admin/bookings");
+    revalidatePath("/admin/dashboard");
+    revalidatePath("/admin/reports");
+    const [booking] = await findBookingRows(ownerMidtransBookingFilter(bookingId, ownerId), "asc", true);
+    if (!booking) return { success: false, error: "Akses reservasi berubah. Muat ulang daftar reservasi." };
+    return { success: true, booking };
+  } catch (error) {
+    return { success: false, error: error instanceof PaymentActionError ? error.message :
+      "Hasil peninjauan belum dapat dipastikan. Periksa kembali detail reservasi." };
+  }
+}
+
 async function applyCashierAction(bookingId: string, action: { kind: "collect"; amount: number; method: CashierMethod } | { kind: "reconcile"; decision: LegacyDecision; amount: number }): Promise<UpdateStatusResult> {
   try {
     const scope = await getDataScope();
@@ -471,5 +501,5 @@ export async function getTodayBookings(): Promise<BookingWithService[]> {
     ...scope.userFilter,
     startTime: bookingDayRange(now),
     status: { in: ["PENDING", "CONFIRMED"] },
-  }, "asc");
+  }, "asc", scope.role === "OWNER");
 }

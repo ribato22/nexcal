@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { checkMidtransStatusAction, updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
+import { checkMidtransStatusAction, closeOverpaymentAction, updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
 import { PaymentDetails, formatRupiah } from "@/components/booking/payment-details";
 import { format } from "date-fns";
 import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
@@ -135,16 +135,81 @@ function MidtransStatusCheck({ booking, keepInDetail }: {
   </form>;
 }
 
-function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, onConflict, onTransfer, keepCheckedInDetail }: {
+type KeepInDetail = (row: BookingWithService, reviewError?: string) => void;
+
+function OverpaymentReview({ booking, timeZone, keepInDetail }: {
+  booking: BookingWithService; timeZone: string; keepInDetail: KeepInDetail;
+}) {
+  const router = useRouter();
+  const [note, setNote] = useState("");
+  const [pending, start] = useTransition();
+  const hintId = useId();
+  const review = booking.overpaymentReview;
+  const netReceived = booking.amountReceived - booking.amountRefunded;
+  if (!review && (booking.paymentStatus !== "REVIEW" || booking.amountReceived <= booking.totalPrice)) return null;
+
+  function closeReview() {
+    const trimmed = note.trim();
+    if (!trimmed || pending || !booking.canCloseOverpayment || review) return;
+    keepInDetail(booking);
+    start(async () => {
+      try {
+        const result = await closeOverpaymentAction(booking.id, trimmed);
+        if (result.success) keepInDetail(result.booking);
+        else keepInDetail(booking, result.error);
+      } catch {
+        keepInDetail(booking, "Hasil peninjauan belum diterima. Periksa status pembayaran sebelum mencoba lagi.");
+      }
+      router.refresh();
+    });
+  }
+
+  return <section>
+    <h3>Peninjauan kelebihan pembayaran</h3>
+    {review ? <div className="space-y-1 [overflow-wrap:anywhere]" role="status">
+      <strong>{booking.paymentStatus === "REVIEW" ? "Peninjauan sebelumnya ditutup" : "Peninjauan ditutup"}</strong>
+      <p>{review.reviewedByName} · {reminderTimestamp(review.reviewedAt, timeZone)}</p>
+      <p className="whitespace-pre-wrap">{review.note}</p>
+    </div> : <>
+      {netReceived !== booking.totalPrice && <p>Periksa jumlah pengembalian dana pada kuitansi asal.</p>}
+      {netReceived === booking.totalPrice && !booking.canCloseOverpayment && booking.paymentGateway === "MIDTRANS" &&
+        <p>Periksa status Midtrans untuk memverifikasi pembayaran ini.</p>}
+      <Link href={`/admin/reports?booking=${encodeURIComponent(booking.id)}`} className="ops-detail-trigger">
+        Penerimaan dan pengembalian
+      </Link>
+      {booking.canCloseOverpayment && <form className="space-y-2" onSubmit={event => { event.preventDefault(); closeReview(); }}>
+        <label className="block font-medium">
+          Catatan peninjauan
+          <textarea className="mt-1 block w-full rounded-lg border border-[var(--nc-line)] px-3 py-2 font-normal"
+            value={note} onChange={event => setNote(event.target.value)} rows={3} maxLength={500}
+            required disabled={pending} aria-describedby={hintId} />
+        </label>
+        <p id={hintId}>Catatan wajib diisi, maksimal 500 karakter. Setelah ditutup, pembayaran ditandai lunas.</p>
+        <button type="submit" className="ops-primary" disabled={pending || !note.trim()}>
+          {pending ? "Menyimpan…" : "Tutup peninjauan"}
+        </button>
+      </form>}
+    </>}
+  </section>;
+}
+
+function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, onConflict, onTransfer, keepCheckedInDetail, reviewError }: {
   reception: boolean;
   booking: BookingWithService; timeZone: string; onClose: () => void; onRescheduled?: () => void; onTransfer?: () => void;
   onConflict: (bookingId: string | null) => void;
-  keepCheckedInDetail?: (row: BookingWithService) => void;
+  keepCheckedInDetail?: KeepInDetail;
+  reviewError?: string;
 }) {
   const visitDay = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone });
   const dayLabel = visitDay.format(booking.startTime);
   const timeLabel = `${formatBookingTime(booking.startTime, timeZone)} – ${formatBookingTime(booking.endTime, timeZone)} ${timeZone}`;
   const reminder = booking.whatsappReminder;
+  const reviewFirst = keepCheckedInDetail && booking.amountReceived > booking.totalPrice;
+  const scheduleForm = onRescheduled && booking.canRescheduleAtDesk && (
+    <section><h3>Jadwalkan ulang</h3><ReceptionReschedule id={booking.id} startTime={booking.startTime} timeZone={timeZone}
+      scheduleRevision={booking.scheduleRevision} scheduleLabel={`${dayLabel}, pukul ${timeLabel}`}
+      onConflict={onConflict} onSaved={onRescheduled} /></section>
+  );
   return <OperationsDialog label="Detail reservasi" onClose={onClose}>
     <div className="ops-visit">
       <header>
@@ -167,16 +232,16 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
               ? "Praktisi ini sudah nonaktif. Pilih praktisi lain di portal reservasi untuk kunjungan berikutnya."
               : "Layanan ini sudah tidak tersedia pada praktisi tersebut untuk kunjungan berikutnya."}</p>)}
       </section>
-      {onRescheduled && booking.canRescheduleAtDesk &&
-        <section><h3>Jadwalkan ulang</h3><ReceptionReschedule id={booking.id} startTime={booking.startTime} timeZone={timeZone}
-          scheduleRevision={booking.scheduleRevision} scheduleLabel={`${dayLabel}, pukul ${timeLabel}`}
-          onConflict={onConflict} onSaved={onRescheduled} /></section>}
+      {!reviewFirst && scheduleForm}
       <section><h3>Pembayaran</h3><PaymentDetails booking={booking} />
         {keepCheckedInDetail && booking.paymentGateway === "MIDTRANS" && <>
           <MidtransCheckoutLink booking={booking} keepInDetail={keepCheckedInDetail} />
           <MidtransStatusCheck booking={booking} keepInDetail={keepCheckedInDetail} />
         </>}
       </section>
+      {keepCheckedInDetail && <OverpaymentReview booking={booking} timeZone={timeZone} keepInDetail={keepCheckedInDetail} />}
+      {reviewError && <div className="mb-3 text-[var(--nc-danger)]" role="alert">{reviewError}</div>}
+      {reviewFirst && scheduleForm}
       {booking.transfers.length > 0 && <section><h3>Riwayat pengalihan</h3>
         <ul className="ops-transfer-history">{booking.transfers.map((transfer, index) => <li key={index}>
           <strong>{transfer.fromProviderName} → {transfer.toProviderName}</strong>
@@ -638,10 +703,17 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
   const listNotice = conflictedId && !bookings.some(b => b.id === conflictedId)
     ? "Jadwal reservasi berubah dan kunjungan tersebut sudah di luar daftar ini. Periksa filter dan cari kembali reservasinya."
     : notice;
-  const [detail, setDetail] = useState<{ id: string; checked?: BookingWithService } | null>(null);
+  const [detail, setDetail] = useState<{ id: string; checked?: BookingWithService; reviewError?: string } | null>(null);
   const [transferId, setTransferId] = useState<string | null>(null);
-  // A verified payment or a recovered link may move the open booking out of the list.
+  // Payment updates can move the open booking out of a filtered list.
   const selected = detail && (bookings.find(b => b.id === detail.id) ?? (role === "OWNER" ? detail.checked : undefined));
+  const reviewError = detail?.reviewError;
+  function keepCheckedInDetail(row: BookingWithService, error?: string) {
+    // A rejected review must not retain an outdated booking if a second owner closed it.
+    setDetail(current => current?.id !== row.id ? current : error
+      ? { id: row.id, reviewError: error }
+      : { id: row.id, checked: row });
+  }
   const transfer = canManageSchedule && bookings.find(b => b.id === transferId && b.canTransferAtDesk);
   function cancellationNote(booking: BookingWithService) {
     if (role === "OWNER" && booking.status === "CANCELLED" && booking.canRetryMidtransCheckout) {
@@ -670,6 +742,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
     </div>;
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 py-16 dark:border-slate-700">
+        {reviewError && <p role="alert" className="ops-notice">{reviewError}</p>}
         {listNotice && <p role="status" className="ops-notice">{listNotice}</p>}
         <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-50 dark:bg-slate-800">
           <svg className="h-7 w-7 text-slate-400" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
@@ -684,6 +757,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
 
   return (
     <div className="ops-booking-list">
+      {!selected && reviewError && <p role="alert" className="ops-sheet-head">{reviewError}</p>}
       {listNotice && <p role="status" className="ops-sheet-head">{listNotice}</p>}
       <table className="ops-booking-table">
         <thead><tr>
@@ -769,11 +843,11 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
       }} />}
       {selected && <BookingDetail key={selected.id} booking={selected} timeZone={timeZone} reception={reception} onConflict={setConflictedId} onClose={() => {
         setDetail(null);
-        if (missingCheckout && !bookings.some(b => b.id === selected.id)) {
+        if (!bookings.some(b => b.id === selected.id)) {
           requestAnimationFrame(() => document.getElementById("booking-list-title")?.focus());
         }
       }}
-        keepCheckedInDetail={role === "OWNER" ? row => setDetail(current => current?.id === row.id ? { id: row.id, checked: row } : current) : undefined}
+        keepCheckedInDetail={role === "OWNER" ? keepCheckedInDetail : undefined} reviewError={reviewError}
         onTransfer={canManageSchedule && selected.canTransferAtDesk ? () => { setTransferId(selected.id); setDetail(null); } : undefined} onRescheduled={canManageSchedule ? () => {
         setNotice(`Jadwal kunjungan ${selected.patientName} telah diperbarui.`); setDetail(null); router.refresh();
       } : undefined} />}
