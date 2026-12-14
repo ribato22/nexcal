@@ -1,0 +1,47 @@
+.waitlist .ops-header p { max-width: 68ch; }
+.waitlist .ops-detail-trigger { font-size: .875rem; text-underline-offset: .25em; }
+.waitlist-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: .6rem 1.25rem; }
+.waitlist button:disabled { cursor: not-allowed; opacity: .6; }
+.waitlist .ops-sheet { container-type: inline-size; }
+.waitlist-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, .9fr) minmax(10rem, 1.3fr) minmax(9rem, 1.4fr) minmax(9rem, 1fr) auto;
+  align-items: center;
+  gap: 1rem;
+  font-size: .9rem;
+  line-height: 1.5;
+  padding: 1.15rem clamp(1rem, 2vw, 1.5rem);
+  overflow-wrap: anywhere;
+}
+.waitlist-row + .waitlist-row { border-top: 1px solid var(--nc-line); }
+.waitlist-row > div { min-width: 0; display: grid; gap: .18rem; justify-items: start; }
+.waitlist-row strong { font-weight: 650; }
+.waitlist-row small, .waitlist-row span { color: var(--nc-muted); font-size: .8rem; }
+.waitlist-row a { color: var(--nc-accent); text-decoration: underline; text-underline-offset: .2em; padding-block: .15rem; }
+.waitlist-when strong { font-size: 1.2rem; }
+.waitlist-row .waitlist-status { gap: .55rem; }
+.waitlist-remove { color: var(--ops-danger); font-size: .85rem; min-height: 44px; justify-self: end; }
+.waitlist-remove:hover { text-decoration: underline; text-underline-offset: .2em; }
+.waitlist-choice { overflow-wrap: anywhere; }
+.waitlist-choice strong { font-size: 1rem; }
+.waitlist-choice p:nth-of-type(2) { color: var(--nc-ink); font-weight: 600; margin-top: .65rem; }
+.waitlist .ops-transfer-field input:not([type="date"]) {
+  width: 100%; min-height: 44px; padding: .45rem .65rem;
+  border: 1px solid var(--nc-line); border-radius: .45rem; font-weight: 400;
+}
+@container (max-width: 48rem) {
+  .waitlist-row { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; gap: .75rem; }
+  .waitlist-row > div:nth-child(2) { grid-column: 1; grid-row: 1; }
+  .waitlist-row .waitlist-when { grid-column: 2; grid-row: 1; justify-items: end; text-align: end; }
+  .waitlist-row > div:nth-child(3) { grid-column: 1 / -1; }
+  .waitlist-remove { align-self: end; }
+}
+@media (max-width: 32rem) {
+  .waitlist .ops-header .waitlist-actions { width: 100%; justify-content: space-between; }
+  .waitlist .ops-sheet-head { gap: .5rem; padding-block: .55rem; flex-wrap: wrap; }
+  .waitlist .ops-sheet-head h2 { font-size: 1rem; }
+  .waitlist .ops-sheet-head .ops-detail-trigger { font-size: .8rem; }
+  .waitlist-row .ops-primary { font-size: .8rem; padding-inline: .75rem; }
+  .waitlist .ops-transfer-schedule { grid-template-columns: minmax(0, 1fr); }
+  .waitlist .ops-transfer-field :is(input, select) { font-size: 1rem; }
+}

@@ -9,6 +9,7 @@ import { createBookingAction, type BookingResult } from "@/actions/booking";
 import { getActiveServices, getAvailableSlotsAction, getNearestSlotsAction } from "@/actions/slots";
 import { formatRupiah, missingCheckoutMessage } from "./payment-details";
 import { DetailLine, PatientHeader } from "./patient-header";
+import { WaitlistRequest } from "./waitlist-request";
 
 interface Provider { id: string; name: string; clinicName: string | null }
 type Service = Awaited<ReturnType<typeof getActiveServices>>[number];
@@ -316,7 +317,12 @@ export function BookingWizard({ providers, schedulingZone, todayLabel, returnVis
                         {!slot.available && <small>Tidak tersedia</small>}
                       </button>
                     ))}</div>
-                    : <p role="status" className="pt-note">{slots.length ? "Tidak ada jam yang tersedia." : "Tidak ada jadwal operasional pada tanggal ini."} Pilih tanggal lain.</p>}
+                    : <p role="status" className="pt-note">{slots.length ? "Tidak ada jam yang tersedia." : "Tidak ada jadwal operasional pada tanggal ini."} Pilih tanggal lain{slots.some(slot => slot.waitlistEligible) && " atau masuk daftar tunggu"}.</p>}
+                  {!slotsLoading && !slotError && service && slots.some(slot => slot.waitlistEligible) &&
+                    <WaitlistRequest key={service.id + format(date, "yyyy-MM-dd")} serviceId={service.id}
+                      hasSelectedTime={!!time} onOpen={() => { setTime(null); setSuggested(null); }}
+                      date={format(date, "yyyy-MM-dd")} label={fullDate(date)} zone={schedulingZone}
+                      times={slots.filter(slot => slot.waitlistEligible).map(slot => slot.startTime)} />}
                 </section>}
                 </details>
                 {!calendarOpen && slotsLoading && <p role="status" className="pt-help pt-slot-feedback">Memeriksa jadwal pilihan…</p>}

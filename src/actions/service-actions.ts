@@ -134,20 +134,21 @@ export async function deleteServiceAction(serviceId: string): Promise<ActionResu
 
     const existing = await prisma.serviceType.findFirst({
       where: { id: serviceId, userId: scope.currentUserId },
-      select: { _count: { select: { bookings: true, attributedReceipts: true } } },
+      select: { _count: { select: { bookings: true, attributedReceipts: true, waitlistEntries: true } } },
     });
     if (!existing) return { error: "Layanan tidak ditemukan.", success: false };
 
-    if (existing._count.bookings > 0 || existing._count.attributedReceipts > 0) {
+    // A different service or external calendar can fill a slot before this service's first booking.
+    if (existing._count.bookings > 0 || existing._count.attributedReceipts > 0 || existing._count.waitlistEntries > 0) {
       await prisma.serviceType.update({
-        where: { id: serviceId },
+        where: { id: serviceId, userId: scope.currentUserId },
         data: { isActive: false },
       });
       revalidatePath("/admin/services");
       return { error: null, success: true };
     }
 
-    await prisma.serviceType.delete({ where: { id: serviceId } });
+    await prisma.serviceType.delete({ where: { id: serviceId, userId: scope.currentUserId } });
     revalidatePath("/admin/services");
     return { error: null, success: true };
   } catch {

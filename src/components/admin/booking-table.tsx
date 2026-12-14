@@ -11,6 +11,7 @@ import { id as idLocale } from "date-fns/locale";
 import { ReceptionReschedule } from "./reception-reschedule";
 import { OperationsDialog } from "./operations-dialog";
 import { BookingTransferDialog } from "./booking-transfer-dialog";
+import { BookingSeriesDialog } from "./booking-series-dialog";
 import { MidtransCheckoutLink } from "./midtrans-checkout-link";
 import type { CashierMethod } from "@prisma/client";
 import type { VisitDayFilter } from "@/actions/admin-bookings";
@@ -205,10 +206,11 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   </section>;
 }
 
-function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, onConflict, onTransfer, keepCheckedInDetail, reviewError }: {
+function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, onConflict, onTransfer, onSeries, keepCheckedInDetail, reviewError }: {
   reception: boolean;
   booking: BookingWithService; timeZone: string; onClose: () => void; onRescheduled?: () => void; onTransfer?: () => void;
   onConflict: (bookingId: string | null) => void;
+  onSeries?: () => void;
   keepCheckedInDetail?: KeepInDetail;
   reviewError?: string;
 }) {
@@ -243,6 +245,8 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
           : <p>{booking.user.deactivatedAt
               ? "Praktisi ini sudah nonaktif. Pilih praktisi lain di portal reservasi untuk kunjungan berikutnya."
               : "Layanan ini sudah tidak tersedia pada praktisi tersebut untuk kunjungan berikutnya."}</p>)}
+        {onSeries && <div><button type="button" className="ops-detail-trigger" aria-haspopup="dialog"
+          onClick={onSeries}>Jadwalkan kunjungan berulang</button></div>}
       </section>
       {!reviewFirst && scheduleForm}
       <section><h3>Pembayaran</h3><PaymentDetails booking={booking} />
@@ -717,6 +721,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
     : notice;
   const [detail, setDetail] = useState<{ id: string; checked?: BookingWithService; reviewError?: string } | null>(null);
   const [transferId, setTransferId] = useState<string | null>(null);
+  const [series, setSeries] = useState<BookingWithService | null>(null);
   // Payment updates can move the open booking out of a filtered list.
   const selected = detail && (bookings.find(b => b.id === detail.id) ?? (role === "OWNER" ? detail.checked : undefined));
   const reviewError = detail?.reviewError;
@@ -748,7 +753,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") router.refresh(); }, 15000);
     return () => window.clearInterval(timer);
   }, [waiting, router]);
-  if (bookings.length === 0 && !selected) {
+  if (bookings.length === 0 && !selected && !series) {
     if (missingCheckout) return <div className="ops-empty">
       <p>Tidak ada reservasi yang memerlukan tautan pembayaran untuk filter ini.</p>
       <Link className="ops-detail-trigger" href="/admin/bookings">Semua reservasi</Link>
@@ -851,6 +856,10 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
           </div>
         ))}
       </div>
+      {canManageSchedule && series && <BookingSeriesDialog key={series.id} booking={series} timeZone={timeZone}
+        onClose={() => setSeries(null)} onSaved={count => {
+          setNotice(`${count} kunjungan baru untuk ${series.patientName} tersimpan.`); setSeries(null); router.refresh();
+        }} />}
       {transfer && <BookingTransferDialog key={transfer.id} booking={transfer} timeZone={timeZone} onClose={() => setTransferId(null)} onSaved={providerName => {
         setNotice(`Kunjungan ${transfer.patientName} dialihkan ke ${providerName}.`); setTransferId(null); router.refresh();
       }} />}
@@ -861,6 +870,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
         }
       }}
         keepCheckedInDetail={role === "OWNER" ? keepCheckedInDetail : undefined} reviewError={reviewError}
+        onSeries={canManageSchedule && selected.series ? () => { setSeries(selected); setDetail(null); } : undefined}
         onTransfer={canManageSchedule && selected.canTransferAtDesk ? () => { setTransferId(selected.id); setDetail(null); } : undefined} onRescheduled={canManageSchedule ? () => {
         setNotice(`Jadwal kunjungan ${selected.patientName} telah diperbarui.`); setDetail(null); router.refresh();
       } : undefined} />}

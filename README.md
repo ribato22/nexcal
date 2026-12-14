@@ -87,6 +87,13 @@ Open **Dashboard → Tinjau pembayaran** to find bookings with a payment that ne
 
 For a return visit, the receptionist opens the previous appointment under **Reservasi** and selects **Pesan kunjungan berikutnya**. The calendar opens with the same practitioner and service selected and shows their current availability. Choose an available time, enter the patient's details and check the current price before confirming the new booking. The previous visit keeps its appointment time and payment history.
 
+**Waiting lists and weekly in-person visits**
+
+- Patients can choose **Pilih lewat kalender → Masuk daftar tunggu** to request an in-person slot that is already full. The patient agrees to be contacted and can ask the clinic to remove the request. A receptionist or owner can also add a patient under **Daftar tunggu → Tambah pasien**. The same phone number can appear once per service and time. No slot is held and no payment is taken.
+- When a slot opens, select **Perbarui** and contact the first person waiting for that service and time. Confirm the fee and time before selecting **Buat reservasi**. If the patient declines, remove their request to offer the slot to the next person. A regular booking can still take the slot. The desk checks availability again before saving. Review past entries under **Lihat yang lewat** and remove requests the clinic no longer needs.
+- To schedule weekly follow-ups from a confirmed or completed visit, open **Jadwalkan kunjungan berulang**. Pick a first date and a window of 2 to 12 weeks at the original hour. Review the available dates, deselect any the patient cannot attend, and confirm their agreement. If a selected date is taken during review, check again. No part of the selection is saved on a conflict.
+- Both desk workflows use the current service price and payment at the cashier, even if the public checkout normally requires a deposit. Each visit has its own balance and cancellation. No prior notes, payments or reminder opt-ins are copied. Owners and receptionists must belong to the same clinic as the practitioner. Regular patient checkout is unchanged.
+
 Owners can also choose **Reservasi → Jadwalkan ulang** for an upcoming visit with an active practitioner. The booking keeps its original deposit and receipts.
 
 Choose **Tim Staf → Nonaktifkan staf** when a team member leaves. This ends account access and removes the practitioner from public booking. Owners and receptionists can open **Reservasi → Kunjungan praktisi nonaktif** to contact patients with upcoming appointments. Once the patient agrees, select **Alihkan kunjungan** and choose an available time with a practitioner who offers the same service, duration, price and visit format.
@@ -248,7 +255,7 @@ Cancelled and no-show bookings are automatically excluded, freeing up slots for 
 Siapkan server Linux dengan Git, Docker Compose v2, dan OpenSSL. Di Windows, jalankan perintah di direktori home WSL dengan integrasi Docker Desktop. Langkah berikut memasang rilis stabil, membuat basis data kosong untuk klinik, lalu membuat akun pemilik. Setelah masuk, buka **Layanan** untuk menambah layanan pertama dan **Jadwal** untuk mengatur jam praktik. [Panduan instalasi Docker Compose](https://docs.docker.com/compose/install/)
 
 ```bash
-git clone --branch v2.21.0 --depth 1 https://github.com/ribato22/nexcal.git
+git clone --branch v2.22.0 --depth 1 https://github.com/ribato22/nexcal.git
 cd nexcal
 sh scripts/init-env.sh
 ```
@@ -257,16 +264,16 @@ The setup script creates a private `.env` with a new database password and sessi
 
 Before first startup, edit `NEXCAL_TIMEZONE` to match the practice. New configurations use `Asia/Jakarta` (WIB). Use `Asia/Makassar` for WITA or `Asia/Jayapura` for WIT. For patients accessing the site remotely, set `NEXT_PUBLIC_APP_URL` to the clinic’s public HTTPS address and configure a reverse proxy before sharing the booking page. For a local trial, the supplied URL works as written.
 
-Once the clinic is running, use the HTTPS checker from another network to verify database readiness and see the exact Google Calendar and Midtrans callback URLs. The v2.21.0 Docker image includes the checker. [Set up and verify public HTTPS](docs/public-https.md)
+Once the clinic is running, use the HTTPS checker from another network to verify database readiness and see the exact Google Calendar and Midtrans callback URLs. The v2.22.0 Docker image includes the checker. [Set up and verify public HTTPS](docs/public-https.md)
 
 On an x86-64 Linux host with Docker Compose 2.24.4 or later, start the versioned application image with the release override. Keep both Compose files in the same checkout. The override uses the same network, PostgreSQL volume and environment as the source build.
 
 ```bash
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
-release=https://github.com/ribato22/nexcal/releases/download/v2.21.0
-curl -fLO "$release/nexcal-2.21.0-linux-amd64.tar.gz"
+release=https://github.com/ribato22/nexcal/releases/download/v2.22.0
+curl -fLO "$release/nexcal-2.22.0-linux-amd64.tar.gz"
 curl -fLO "$release/SHA256SUMS"
-sha256sum -c SHA256SUMS && docker load -i nexcal-2.21.0-linux-amd64.tar.gz
+sha256sum -c SHA256SUMS && docker load -i nexcal-2.22.0-linux-amd64.tar.gz
 docker pull postgres:16-alpine
 nexcal up -d --no-build --pull never --wait
 nexcal exec app node prisma/first-owner.mjs
@@ -274,7 +281,7 @@ nexcal exec app node prisma/first-owner.mjs
 
 To build locally, including on ARM64 hosts, run `docker compose -f docker-compose.prod.yml up -d --build --wait` in the tagged checkout. On a new installation, run `docker compose -f docker-compose.prod.yml exec app node prisma/first-owner.mjs` once the application is healthy. [Release notes](CHANGELOG.md) · [Upgrades and rollback](docs/upgrades.md)
 
-Hosts with registry access can use `nexcal pull app` to fetch `ghcr.io/ribato22/nexcal:2.21.0`. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.21.0)
+Hosts with registry access can use `nexcal pull app` to fetch `ghcr.io/ribato22/nexcal:2.22.0`. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.22.0)
 
 The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
 
@@ -282,7 +289,7 @@ If an existing owner loses access, the host operator can run `nexcal exec app no
 
 For a first check, book a free test service from the public page in a private browser window. Open the patient’s management link and compare the appointment time with **Admin → Reservasi**. Before accepting real bookings, practice restoring the database on a separate instance. [Backup and restore guide](docs/backup-and-restore.md)
 
-The v2.21.0 image exposes `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
+The v2.22.0 image exposes `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
 
 The booking migration uses PostgreSQL's `btree_gist` extension. For an existing deployment, ensure the migration role can install it or ask the database administrator to install it first. Resolve overlapping active bookings for the same provider before upgrading.
 
@@ -301,7 +308,7 @@ Untuk melatih resepsionis menangani pasien yang ingin kembali saat jam pilihanny
 Jalankan NexCal di komputer sendiri untuk melihat jadwal dan reservasi pasien fiktif. Gunakan Bash di Linux x86-64 atau WSL dengan integrasi Docker Desktop. Siapkan Git, OpenSSL, dan Docker Compose 2.24.4 atau lebih baru. Mulai dari direktori baru.
 
 ```bash
-git clone --branch v2.21.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
+git clone --branch v2.22.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
 cd nexcal-demo &&
 sh scripts/init-env.sh
 ```
@@ -340,7 +347,7 @@ Kamu juga bisa masuk sebagai `dr.budi@kliniku.com` atau `bidan.sari@kliniku.com`
 Di komputer fasilitator, siapkan Git, Docker lokal dengan Compose 2.24.4 atau lebih baru, Google Chrome, dan Node.js 22 LTS (minimal 22.12) atau 24 LTS. Image rilis memakai Linux x86-64. Dari folder kosong, ambil tag rilis dan pasang dependensi satu kali.
 
 ```sh
-git clone --branch v2.21.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-latihan
+git clone --branch v2.22.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-latihan
 cd nexcal-latihan
 npm ci
 ```
@@ -481,6 +488,8 @@ The clinic can run the Docker installation itself or ask an IT partner to operat
 
 Agree who maintains HTTPS, installs updates, monitors backups and performs a recovery drill. The clinic owner manages practitioners, schedules and payment review in NexCal. Keep the domain and a recoverable copy of the database accessible to the clinic if its operator changes. [Backup and restore guide](docs/backup-and-restore.md)
 
+Owners can open **Kesehatan sistem** to review local backup freshness, database access, Midtrans reviews, calendar links, WhatsApp reminders and outbound webhook failures. **Periksa lagi** reads local state without making a live payment or sending test messages. A Midtrans check more than ten minutes past its scheduled time needs attention. Install the [optional backup status report](docs/backup-and-restore.md#tampilkan-status-cadangan-kepada-pemilik) to replace **Belum dipantau** with the latest archive check. Backups over 26 hours old trigger a warning. The separate recovery host and restore drills still need their own monitoring.
+
 The recovery host can pull completed backups over SSH on a schedule. Operators can receive an email if its latest backup is over 26 hours old or fails its checksum, and another when a valid copy arrives. [Schedule backup transfers](docs/backup-and-restore.md#ambil-cadangan-otomatis-lewat-ssh) · [Set up backup alerts](docs/backup-and-restore.md#peringatan-email-untuk-pengelola)
 
 The weekly PostgreSQL restore drill checks each overpayment closure against the booking’s receipts and refunds. Operators can receive an email if the drill fails or becomes overdue. If you already run weekly drills, update `restore-drill.sh` on the recovery host. [Schedule and monitor a weekly restore](docs/backup-and-restore.md#jadwalkan-uji-pulih-mingguan)
@@ -509,7 +518,7 @@ Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fit
 
 ## 💡 Roadmap
 
-### Completed through v2.21.0
+### Completed through v2.22.0
 
 - [x] Multi-provider support (organizations with OWNER/STAFF roles)
 - [x] Staff management UI & provider-aware booking wizard
@@ -542,6 +551,8 @@ Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fit
 - [x] Check the latest booking balance before recording a refund from an older tab (v2.20.1)
 - [x] Recover a verified payment when the Midtrans notification is missing and close fully refunded payments on expired reservations (v2.21.0)
 - [x] Check both types of refund review during a weekly restore drill and full Docker recovery (v2.21.0)
+- [x] Offer openings to patients on a waiting list and schedule weekly in-person visits with separate cashier payments (v2.22.0)
+- [x] Review local backup freshness and integration failures from the owner’s workspace (v2.22.0)
 
 The [roadmap](ROADMAP.md) lists workflows under consideration and the questions clinics can help answer.
 

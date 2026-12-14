@@ -1,0 +1,10 @@
+# Optional owner-only backup status. Never mount the backup archive here.
+services:
+  app:
+    volumes:
+      - type: bind
+        source: ${NEXCAL_HEALTH_DIR:?Set NEXCAL_HEALTH_DIR to the dedicated status directory}
+        target: /run/nexcal-health
+        read_only: true
+        bind:
+          create_host_path: false

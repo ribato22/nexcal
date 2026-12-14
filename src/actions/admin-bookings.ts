@@ -5,6 +5,7 @@ import { BookingStatus, type CashierMethod, type Prisma } from "@prisma/client";
 import { retryBookingLifecycle } from "@/lib/booking-lifecycle-queue";
 import { lockBookingForStaff } from "@/lib/booking-authorization";
 import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
+import { seriesDefaults } from "@/lib/booking-series";
 import { pageWindow } from "@/lib/pagination";
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
@@ -41,6 +42,7 @@ export interface BookingWithService {
   canRescheduleAtDesk: boolean;
   canTransferAtDesk: boolean;
   returnVisitServiceId: string | null;
+  series?: { firstDate: string; earliest: string; sourceVersion: string };
   id: string;
   scheduleRevision: number;
   status: string;
@@ -129,7 +131,8 @@ export async function getBookings(filters?: BookingFilters) {
     const total = await tx.booking.count({ where });
     const { page, pageCount, skip, take } = pageWindow(total, filters?.page ?? 1);
     const order = hasDateRange || filters?.inactiveUpcoming || filters?.missingCheckout ? "asc" : "desc";
-    const rows = await findBookingRows(where, order, scope?.role === "OWNER", tx, { skip, take });
+    const canScheduleSeries = !scope || (scope.role === "OWNER" && Boolean(scope.organizationId));
+    const rows = await findBookingRows(where, order, scope?.role === "OWNER", tx, { skip, take }, canScheduleSeries);
     const hasInactiveUpcoming = scope?.role === "STAFF" ? false : Boolean(await tx.booking.findFirst({
       where: { AND: [bookingFilter, upcomingWithInactiveProvider] }, select: { id: true },
     }));
@@ -143,6 +146,7 @@ async function findBookingRows(
   owner: boolean,
   db: Pick<Prisma.TransactionClient, "booking"> = prisma,
   pagination?: { skip: number; take: number },
+  canScheduleSeries = owner,
 ): Promise<BookingWithService[]> {
   const bookings = await db.booking.findMany({
     where,
@@ -150,6 +154,7 @@ async function findBookingRows(
     select: {
       id: true,
       rescheduleCount: true,
+      updatedAt: true,
       status: true,
       confirmationRequested: true,
       whatsappReminderOptIn: true,
@@ -179,7 +184,7 @@ async function findBookingRows(
         select: { recordedAt: true, recordedByName: true, fromProviderName: true, toProviderName: true,
           oldStart: true, newStart: true, patientAgreed: true, previousCalendarNeedsReview: true } },
       serviceType: {
-        select: { id: true, userId: true, name: true, duration: true, color: true, isActive: true },
+        select: { id: true, userId: true, name: true, duration: true, color: true, isActive: true, isVirtual: true },
       },
       // OWNER sees provider name per booking
       user: {
@@ -190,11 +195,11 @@ async function findBookingRows(
   });
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
-  return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentExpiredAt, paymentRefId, rescheduleCount,
+  return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentExpiredAt, paymentRefId, rescheduleCount, updatedAt,
     midtransReviewReason, overpaymentReview, expiredDepositReview, ...booking }) => {
     const amountRefunded = totalReceived(receipts.flatMap(row => row.refunds));
     const upcoming = ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now();
-    const { id: serviceId, userId: serviceProviderId, ...serviceType } = booking.serviceType;
+    const { id: serviceId, userId: serviceProviderId, isVirtual, ...serviceType } = booking.serviceType;
     const canBookReturn = serviceType.isActive && serviceProviderId === booking.user.id
       && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
     return { ...booking, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
@@ -204,6 +209,9 @@ async function findBookingRows(
         ? expiredDepositState({ ...booking, paymentDueAt, paymentExpiredAt, midtransReviewReason, receipts }, amountRefunded) : null,
       canCloseOverpayment: owner && !overpaymentReview && canCloseOverpayment({ ...booking, midtransReviewReason, receipts }, amountRefunded),
       scheduleRevision: rescheduleCount, returnVisitServiceId: canBookReturn ? serviceId : null,
+      ...(canScheduleSeries && canBookReturn && !isVirtual && ["CONFIRMED", "COMPLETED"].includes(booking.status) && {
+        series: { ...seriesDefaults(booking.startTime), sourceVersion: updatedAt.toISOString() },
+      }),
       canRescheduleAtDesk: upcoming && !booking.user.deactivatedAt,
       canTransferAtDesk: upcoming && Boolean(booking.user.deactivatedAt),
       date: toDatabaseDate(booking.startTime), amountReceived: totalReceived(receipts) };

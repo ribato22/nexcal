@@ -11,3 +11,14 @@ Set `NEXCAL_BROWSER_SCREENSHOT_DIR` to save the patient and staff captures. The 
 The service price preview is captured on [desktop](screenshots/buku-janji/service-preview-desktop.png) and [mobile](screenshots/buku-janji/service-preview-phone.png). The same output directory also receives the synthetic CSV downloaded by the signed-in test owner.
 
 The [booking walkthrough](screenshots/buku-janji/booking-motion.webm) shows the desktop flow with normal motion. To make a new recording, set `NEXCAL_BROWSER_RECORDING` to the desired `.webm` path. Recording uses the Playwright FFmpeg binary, installable with `npx playwright-core install ffmpeg`.
+
+## Waiting list, weekly visits and system health
+
+Use the disposable database and browser setup above. Stop any development server running from the same checkout, then run these suites in sequence.
+
+```sh
+npm run test:clinic
+npm run test:clinic-browser
+```
+
+The first suite checks local archive reports, clinic access, booking conflicts, queue order and separate cashier payments. Its backup checks use a POSIX shell and GNU utilities on Linux or Git Bash on Windows. The browser suite checks patient requests, duplicate phone formats, receptionist confirmation, weekly scheduling and owner access on desktop and mobile. The backup status test supplies a temporary report so it can exercise stale, malformed and valid data without reading a clinic archive.

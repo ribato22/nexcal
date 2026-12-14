@@ -1,5 +1,13 @@
 # NexCal changelog
 
+## 2.22.0
+
+- Pasien dapat memilih **Masuk daftar tunggu** saat jam tatap muka yang diinginkan penuh. Pemilik atau resepsionis menghubungi pasien sesuai urutan antrean untuk layanan dan jam tersebut. Pendaftaran tidak menahan slot. NexCal memeriksa ulang ketersediaan saat petugas menyimpan reservasi.
+- Dari detail kunjungan tatap muka yang sudah dikonfirmasi atau selesai, pilih **Jadwalkan kunjungan berulang**. Tinjau jadwal mingguan selama 2–12 minggu dan pilih tanggal yang disetujui pasien. Jika satu tanggal pilihan sudah terisi, periksa ulang seluruh pilihan sebelum menyimpan.
+- Reservasi dari daftar tunggu dan kunjungan berulang memakai tarif layanan saat dikonfirmasi. Pasien membayar di kasir per kunjungan. DP dan kuitansi reservasi sebelumnya tetap pada reservasi asal.
+- Pemilik dapat membuka **Kesehatan sistem** untuk melihat akses basis data, pembayaran Midtrans yang perlu ditinjau dan kendala integrasi. Aktifkan [laporan cadangan lokal](https://github.com/ribato22/nexcal/blob/v2.22.0/docs/backup-and-restore.md#tampilkan-status-cadangan-kepada-pemilik) untuk melihat hasil pemeriksaan arsip dan peringatan jika usianya melewati 26 jam.
+- Upgrade dari v2.21.0 menambahkan dua migrasi PostgreSQL. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.22.0/docs/upgrades.md#upgrade-from-2210-to-2220)
+
 ## 2.21.0
 
 - Jika notifikasi Midtrans belum masuk, NexCal memeriksa pesanan Snap secara berkala hingga 24 jam setelah batas pembayaran. Pembayaran terverifikasi dicatat sekali. Untuk DANA, pemilik tetap dapat memasukkan ID transaksi melalui **Cek status Midtrans**.

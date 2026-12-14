@@ -132,7 +132,13 @@
 .pt-form { display: flex; flex-direction: column; align-items: stretch; }
 .pt-form label { font-size: 14px; font-weight: 600; margin: 17px 0 7px; }
 .pt-form label:first-of-type { margin-top: 4px; }
-.pt-form input:not([type="hidden"], [type="checkbox"]), .pt-form textarea { padding: 10px 12px; min-width: 0; width: 100%; min-height: 44px; border: 1px solid var(--nc-control-line, var(--nc-muted)); border-radius: 7px; background: var(--nc-surface); color: var(--nc-ink); font-size: 16px; }
+.pt-form input:not([type="hidden"], [type="checkbox"]), .pt-form textarea, .pt-form select { padding: 10px 12px; min-width: 0; width: 100%; min-height: 44px; border: 1px solid var(--nc-control-line, var(--nc-muted)); border-radius: 7px; background: var(--nc-surface); color: var(--nc-ink); font-size: 16px; }
+.pt-waitlist { margin-top: 16px; border-top: 1px solid var(--nc-line); padding-top: 6px; }
+.pt-waitlist .pt-text-button { min-height: 44px; }
+.pt-waitlist .pt-help { max-width: 58ch; margin: 0 0 12px; }
+.pt-waitlist .pt-primary { margin-top: 16px; }
+.pt-waitlist select { font-variant-numeric: tabular-nums; }
+.pt-waitlist .pt-note strong { display: block; }
 .pt-reminder-choice { display: flex; gap: .7rem; align-items: start; border-bottom: 1px solid var(--nc-line); padding: 10px 0 14px; }
 .pt-reminder-choice input { width: 20px; height: 20px; margin-top: 12px; flex: none; accent-color: var(--nc-accent); }
 .pt-form .pt-reminder-choice label { display: flex; align-items: center; min-height: 44px; margin: 0; cursor: pointer; }

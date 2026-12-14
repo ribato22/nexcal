@@ -47,9 +47,11 @@ jobs:
       - run: npm run test:gcal
       - run: npm run test:integrations
       - run: npm run test:lifecycle
+      - run: npm run test:clinic
       - run: node --import tsx --test tests/booking-transfer.integration.test.ts
       - run: node --import tsx --test tests/first-booking-browser.test.ts
       - run: npm run test:booking-browser
+      - run: npm run test:clinic-browser
       - run: node --import tsx --test tests/receptionist-browser.test.ts
       - run: node --import tsx --test tests/patient-schedule-review.browser.test.ts
       - run: node --import tsx --test tests/staff-status-review.browser.test.ts
@@ -81,9 +83,14 @@ jobs:
       - run: sh tests/init-env.sh
       - run: sh tests/check-backup.sh
       - name: Exercise backup alert and recovery email
+        shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends monit python3-aiosmtpd openssh-client openssh-server
+          # All test packages come from Ubuntu. Ignore unrelated vendor feeds on the runner.
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$sources"
+          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends monit python3-aiosmtpd openssh-client openssh-server
           /usr/bin/python3 tests/backup-alerts.py
       - name: Exercise disk space alerts on two small memory filesystems
         run: |
@@ -171,9 +178,9 @@ jobs:
         run: node --test tests/clinic-recovery.docker.test.mjs
       - name: Upgrade a clinic from the verified previous release
         env:
-          PREVIOUS_VERSION: '2.20.1'
-          PREVIOUS_REVISION: 1a4924eb077207518b9e51cc1cf886e934034094
-          PREVIOUS_ARCHIVE_SHA256: e6bcf84f59f4c8b7c99a19a1760ac9c381e830cdfe28347ddb66e55d9df3bfdf
+          PREVIOUS_VERSION: '2.21.0'
+          PREVIOUS_REVISION: dbd07a956f4907a21d129fe9d9a53bf2f0029f0e
+          PREVIOUS_ARCHIVE_SHA256: 97e25013dd738ac5678ce42fe46005c4f64b9768c90b928ae547d6bbfe3ca545
         shell: bash
         run: |
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"

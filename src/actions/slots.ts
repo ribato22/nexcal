@@ -38,14 +38,15 @@ export async function getProviders(): Promise<
 function findActiveService(serviceTypeId: string) {
   return prisma.serviceType.findUnique({
     where: { id: serviceTypeId, isActive: true, user: { role: { not: "RECEPTIONIST" }, deactivatedAt: null } },
-    select: { duration: true, bufferTime: true, userId: true, user: { select: { calendarFeedUrl: true } } },
+    select: { duration: true, bufferTime: true, userId: true, isVirtual: true,
+      user: { select: { calendarFeedUrl: true, organizationId: true } } },
   });
 }
 
 export async function getAvailableSlotsAction(
   dateStr: string,
   serviceTypeId: string
-): Promise<{ slots: (TimeSlot & { reminderEligible: boolean })[]; error: string | null; serviceUnavailable?: true }> {
+): Promise<{ slots: (TimeSlot & { reminderEligible: boolean; waitlistEligible?: boolean })[]; error: string | null; serviceUnavailable?: true }> {
   try {
     const service = await findActiveService(serviceTypeId);
 
@@ -59,9 +60,11 @@ export async function getAvailableSlotsAction(
     const slots = await readProviderSlots(targetDate, service, calendarBusy);
     const now = new Date();
     return {
-      slots: slots.map(slot => ({
-        ...slot, reminderEligible: reminderScheduledFor(parse(slot.startTime, "HH:mm", targetDate)) >= now,
-      })),
+      slots: slots.map(slot => {
+        const start = parse(slot.startTime, "HH:mm", targetDate);
+        const canWait = !slot.available && start > now && !service.isVirtual && service.user.organizationId;
+        return { ...slot, reminderEligible: reminderScheduledFor(start) >= now, ...(canWait && { waitlistEligible: true }) };
+      }),
       error: null,
     };
   } catch (error) {

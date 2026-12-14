@@ -76,7 +76,7 @@ function DeleteServiceDialog({ service, onClose }: { service: ServiceData; onClo
     <OperationsDialog label="Hapus layanan?" onClose={onClose}>
       <div className="svc-confirm">
         <h2>Hapus layanan?</h2>
-        <p>Hapus <strong>{service.name}</strong> dari katalog? Jika sudah ada reservasi, layanan akan dinonaktifkan dan riwayatnya tetap tersedia.</p>
+        <p>Hapus <strong>{service.name}</strong> dari katalog? Jika ada reservasi, kuitansi, atau pasien di daftar tunggu, layanan akan dinonaktifkan dan datanya tetap tersedia.</p>
         {error && <p role="alert" className="ops-notice danger">{error}</p>}
         <div className="svc-buttons">
           <button type="button" className="svc-secondary" onClick={onClose}>Batal</button>
