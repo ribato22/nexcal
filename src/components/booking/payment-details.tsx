@@ -22,7 +22,7 @@ export function formatRupiah(amount: number) {
   return rupiah.format(amount);
 }
 
-const paymentLabels: Record<string, string> = {
+export const paymentLabels: Record<string, string> = {
   PAID: "Lunas",
   UNPAID: "Belum bayar",
   PARTIAL: "Dibayar sebagian",

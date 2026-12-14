@@ -218,6 +218,17 @@ async function findBookingRows(
   });
 }
 
+// A linked visit can be outside the current page or filters. Check both ends of the series.
+export async function getSeriesVisitDetail(sourceId: string, visitId: string) {
+  if (typeof sourceId !== "string" || !sourceId || typeof visitId !== "string" || !visitId) return null;
+  const scope = await getDeskBookingFilter();
+  if (!scope) return null;
+  const [visit] = await findBookingRows({
+    ...scope, id: visitId, seriesSource: { ...scope, id: sourceId },
+  }, "asc", false);
+  return visit ?? null;
+}
+
 export async function retryDeliveryAction(id: string, channel: string) {
   const scope = await getDataScope();
   if (!scope || (channel !== "calendar" && channel !== "whatsapp")) return false;

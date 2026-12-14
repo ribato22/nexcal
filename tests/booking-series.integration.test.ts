@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import Module, { createRequire } from "node:module";
 import test from "node:test";
-import { addMinutes, addWeeks, format, parseISO, set, startOfDay } from "date-fns";
+import { addDays, addMinutes, addWeeks, format, parseISO, set, startOfDay } from "date-fns";
 import nextCache from "next/cache";
 import { seriesDefaults, weeklyDates } from "../src/lib/booking-series";
 import { toDatabaseDate } from "../src/lib/booking-date";
@@ -32,7 +32,7 @@ test("weekly appointments require consent and fresh slots and never share money"
   loader.cache[path] = auth;
   t.after(() => { if (previous) loader.cache[path] = previous; else delete loader.cache[path]; });
   const { previewBookingSeries, createBookingSeries } = await import("../src/actions/booking-series");
-  const { getBookings, markAsPaidAction } = await import("../src/actions/admin-bookings");
+  const { getBookings, getSeriesVisitDetail, markAsPaidAction } = await import("../src/actions/admin-bookings");
 
   const clinic = await prisma.organization.create({ data: { name: "Klinik simulasi", slug: randomUUID() } });
   const other = await prisma.organization.create({ data: { name: "Klinik lain", slug: randomUUID() } });
@@ -131,10 +131,39 @@ test("weekly appointments require consent and fresh slots and never share money"
   const again = await previewBookingSeries(plan);
   assert.ok(again.success);
   assert.deepEqual(again.days.map(d => d.status), ["booked", "busy", "booked", "available"]);
+  assert.equal(again.days[0].visit?.time, "10:00");
+  assert.equal(again.days[0].visit?.paymentStatus, "UNPAID");
+  assert.equal(again.days[1].visit, null);
+  assert.doesNotMatch(JSON.stringify(again), /Pasien lain|Rahasia|patientPhone|managementToken/);
   assert.ok((await markAsPaidAction(made[0].id, 350000, "CASH")).success);
   assert.ok((await markAsPaidAction(made[0].id, 350000, "CASH")).success);
   assert.deepEqual((await visits()).map(b => [b.paymentStatus, b.receipts.map(r => [r.source, r.amount])]),
     [["PAID", [["MANUAL", 350000]]], ["UNPAID", []]]);
+  const moved = addMinutes(addDays(weeks[0], 1), 120);
+  await prisma.booking.update({ where: { id: made[0].id }, data: {
+    date: toDatabaseDate(moved), startTime: moved, endTime: addMinutes(moved, 30),
+  } });
+  await prisma.booking.update({ where: { id: made[1].id }, data: { status: "CANCELLED" } });
+  const revised = await visits();
+  actorId = desk.id;
+  const latest = await previewBookingSeries(plan);
+  assert.ok(latest.success);
+  const [first, , third] = latest.days;
+  assert.deepEqual([first.date, first.visit?.id, first.visit?.date, first.visit?.time, first.visit?.paymentStatus],
+    [dates[0], made[0].id, format(moved, "yyyy-MM-dd"), "11:00", "PAID"]);
+  assert.deepEqual([third.date, third.visit?.status], [dates[2], "CANCELLED"]);
+  assert.equal((await createBookingSeries({ ...save, selectedDates: [dates[2]] })).success, false);
+  const detail = await getSeriesVisitDetail(source.id, made[0].id);
+  assert.equal(detail?.amountReceived, 350000);
+  assert.deepEqual(detail?.startTime, moved);
+  assert.equal((await getSeriesVisitDetail(source.id, made[1].id))?.status, "CANCELLED");
+  assert.equal(await getSeriesVisitDetail(made[1].id, made[0].id), null);
+  for (actorId of [null, staff.id, outsider.id]) {
+    assert.equal(await getSeriesVisitDetail(source.id, made[0].id), null);
+  }
+  actorId = owner.id;
+  assert.equal((await getSeriesVisitDetail(source.id, made[0].id))?.id, made[0].id);
+  assert.deepEqual(await visits(), revised);
   assert.deepEqual(await snapshot(), before);
   assert.equal((await visits()).length, 2);
   await prisma.booking.update({ where: { id: source.id }, data: { rescheduleCount: { increment: 2 } } });

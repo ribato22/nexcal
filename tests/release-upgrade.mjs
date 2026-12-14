@@ -278,10 +278,10 @@ async function captureEvidence(page, name) {
   if (original) await page.setViewportSize(original);
 }
 
-async function verifyClinicOperations(page, baseline, count, ownerId, boot) {
+async function verifyClinicOperations(page, baseline, count, ownerId, boot, version, existingQueue) {
   await page.goto(origin + "/admin/health");
   await page.getByText("Belum dipantau", { exact: true }).waitFor();
-  await page.getByText("NexCal v2.22.0", { exact: true }).waitFor();
+  await page.getByText("NexCal v" + version, { exact: true }).waitFor();
   await captureEvidence(page, "kesehatan-upgrade");
 
   // A paid appointment from the previous image can have a queue without being displaced.
@@ -294,7 +294,9 @@ async function verifyClinicOperations(page, baseline, count, ownerId, boot) {
   await form.getByLabel("Tanggal").fill(baseline.booking.date);
   await form.getByLabel("Jam yang penuh").selectOption("09:00");
   await form.getByRole("button", { name: "Masukkan ke daftar" }).click();
-  await page.getByText("Masih penuh", { exact: true }).waitFor();
+  await page.getByText("Pasien Antrean Simulasi", { exact: true }).waitFor();
+  const expectedQueue = existingQueue ? 2 : 1;
+  assert.equal(await page.getByText("Masih penuh", { exact: true }).count(), expectedQueue);
   assert.equal(await page.getByRole("button", { name: "Buat reservasi" }).count(), 0);
   assert.deepEqual(snapshot(count), baseline);
   await captureEvidence(page, "antrean-upgrade");
@@ -311,7 +313,11 @@ async function verifyClinicOperations(page, baseline, count, ownerId, boot) {
   await page.getByText("2 kunjungan baru untuk " + patient + " tersimpan.", { exact: true }).waitFor();
   const verify = () => {
     assert.equal(sql(`SELECT count(*) FROM waitlist_entries w JOIN bookings b
-      ON w.service_type_id = b.service_type_id AND w.start_time = b.start_time WHERE b.id = '${bookingId}'`), "1");
+      ON w.service_type_id = b.service_type_id AND w.start_time = b.start_time WHERE b.id = '${bookingId}'`), String(expectedQueue));
+    if (existingQueue) {
+      assert.equal(sql("SELECT id FROM waitlist_entries ORDER BY created_at, id LIMIT 1"), "upgrade-queue");
+      assert.equal(sql("SELECT to_jsonb(w) FROM waitlist_entries w WHERE id='upgrade-queue'"), existingQueue);
+    }
     assert.equal(sql(`SELECT string_agg((v.date - b.date)::text, ',' ORDER BY v.date)
       FROM bookings v JOIN bookings b ON b.id = v.series_source_id WHERE b.id = '${bookingId}'
       AND v.service_type_id = b.service_type_id AND v.user_id = b.user_id AND v.series_scheduled_for = v.date
@@ -330,7 +336,7 @@ async function verifyClinicOperations(page, baseline, count, ownerId, boot) {
   await waitForPublicWebhook();
   await callback();
   verify();
-  console.log(JSON.stringify({ phase: "clinic-operations", waitlist: 1, weeklyVisits: 2, newReceipts: 0,
+  console.log(JSON.stringify({ phase: "clinic-operations", waitlist: expectedQueue, weeklyVisits: 2, newReceipts: 0,
     originalReceipts: baseline.receipts.length, originalPaid: baseline.gross, verifiedAfterRestart: true }));
 }
 
@@ -723,6 +729,7 @@ try {
     "2.21.0": { next: "2.22.0", migrations: [
       "20261214170000_waitlist", "20261214173000_booking_series",
     ] },
+    "2.22.0": { next: "2.22.1", migrations: [] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
@@ -738,7 +745,8 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkClinicOperations = before.version === "2.21.0";
+  const hasWaitingList = before.version === "2.22.0";
+  const checkClinicOperations = before.version === "2.21.0" || hasWaitingList;
   const closedBeforeUpgrade = before.version === "2.20.1" || checkClinicOperations;
   const concurrentRefund = before.version === "2.20.0" || closedBeforeUpgrade;
   const overpayment = before.version === "2.19.1" || concurrentRefund ? await import("./fixtures/upgrade-overpayment.mjs") : null;
@@ -884,6 +892,13 @@ try {
     `);
   }
   const bookingCount = closedBeforeUpgrade ? 3 : missingCheckout || occupiedBefore || overpayment ? 2 : 1;
+  if (hasWaitingList) {
+    sql(`INSERT INTO waitlist_entries (id, organization_id, service_type_id, patient_name, patient_phone, start_time)
+      SELECT 'upgrade-queue', u.organization_id, b.service_type_id, 'Pasien Antrean Awal', '+6281200000122', b.start_time
+      FROM bookings b JOIN users u ON u.id=b.user_id WHERE b.id='${bookingId}'`);
+  }
+  const existingQueue = hasWaitingList && sql("SELECT to_jsonb(w) FROM waitlist_entries w WHERE id='upgrade-queue'");
+  if (hasWaitingList) assert.ok(existingQueue);
   env.NEXCAL_IMAGE = toImage;
   env.NEXCAL_TEST_MIDTRANS_CHECKOUT = simulateCheckout ? "1" : "0";
   env.NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT = missingCheckout?.id ?? "";
@@ -903,7 +918,7 @@ try {
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
   if (checkClinicOperations) {
-    assert.equal(sql("SELECT count(*) FROM waitlist_entries"), "0");
+    assert.equal(sql("SELECT count(*) FROM waitlist_entries"), hasWaitingList ? "1" : "0");
     assert.equal(sql("SELECT count(*) FROM bookings WHERE desk_agreed_at IS NOT NULL OR desk_created_by_id IS NOT NULL OR series_source_id IS NOT NULL OR series_scheduled_for IS NOT NULL"), "0");
   }
   const defaults = () => {
@@ -1051,7 +1066,7 @@ try {
     console.log(JSON.stringify({ phase: "automatic-midtrans-reconciliation", amount: 175000, receipts: 1, retries: 2 }));
   }
   if (checkClinicOperations) {
-    await verifyClinicOperations(reportPage, baseline, bookingCount, originalOwner.id, boot);
+    await verifyClinicOperations(reportPage, baseline, bookingCount, originalOwner.id, boot, after.version, existingQueue);
     assert.deepEqual(lateDepositLedger(refundSource), latePaid);
     assert.deepEqual(readOwnerReview(originalOwner), closedReview);
   }

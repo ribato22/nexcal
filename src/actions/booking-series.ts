@@ -67,15 +67,24 @@ export async function previewBookingSeries(input: unknown) {
     const [slots, existing] = await Promise.all([
       prepareDeskSlots(service, dates),
       prisma.booking.findMany({
-        where: { seriesSourceId: plan.data.bookingId, seriesScheduledFor: { in: dates.map(toDatabaseDate) } },
-        select: { seriesScheduledFor: true },
+        where: { seriesSourceId: plan.data.bookingId, seriesScheduledFor: { in: dates.map(toDatabaseDate) },
+          user: { organizationId: service.organizationId } },
+        select: { id: true, seriesScheduledFor: true, startTime: true, status: true, paymentStatus: true,
+          totalPrice: true, user: { select: { name: true } }, serviceType: { select: { name: true } } },
       }),
     ]);
-    const booked = new Set(existing.map(row => row.seriesScheduledFor?.toISOString().slice(0, 10)));
+    // The original date prevents duplicates. The linked visit can change independently.
+    const booked = new Map(existing.map(row => [row.seriesScheduledFor?.toISOString().slice(0, 10), {
+      id: row.id, status: row.status, paymentStatus: row.paymentStatus, totalPrice: row.totalPrice,
+      date: format(row.startTime, "yyyy-MM-dd"), time: format(row.startTime, "HH:mm"),
+      providerName: row.user.name, serviceName: row.serviceType.name,
+    }]));
     const days = slots.map(day => {
       const date = format(day.date, "yyyy-MM-dd");
+      const visit = booked.get(date);
+      if (visit) return { date, status: "booked", visit } as const;
       const available = day.slots.some(slot => slot.startTime === startTime && slot.available);
-      return { date, status: booked.has(date) ? "booked" : available ? "available" : "busy" } as const;
+      return { date, status: available ? "available" : "busy", visit: null } as const;
     });
     return { success: true, days, quote, startTime } as const;
   } catch (error) { return failure(error); }
