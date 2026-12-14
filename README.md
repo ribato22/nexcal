@@ -87,6 +87,13 @@ Open **Dashboard → Tinjau pembayaran** to find bookings with a payment that ne
 
 For a return visit, the receptionist opens the previous appointment under **Reservasi** and selects **Pesan kunjungan berikutnya**. The calendar opens with the same practitioner and service selected and shows their current availability. Choose an available time, enter the patient's details and check the current price before confirming the new booking. The previous visit keeps its appointment time and payment history.
 
+**In-person visits in the source build after v2.21.0**
+
+- **Daftar tunggu** lets a patient request a full time under **Pilih lewat kalender**. The patient consents to a call and can ask the clinic to remove the request. A receptionist or owner can also add a patient at the desk. The same phone number can appear once per service and time. No slot is held and no payment is taken.
+- When a slot opens, select **Perbarui** and contact the first person waiting for that service and time. Confirm the fee and time before selecting **Buat reservasi**. If the patient declines, remove their request to offer the slot to the next person. A regular booking can still take the slot. The desk checks availability again before saving. Review past entries under **Lihat yang lewat** and remove requests the clinic no longer needs.
+- To schedule weekly follow-ups from a confirmed or completed visit, open **Jadwalkan kunjungan berulang**. Pick a first date and a window of 2 to 12 weeks at the original hour. Review the available dates, deselect any the patient cannot attend, and confirm their agreement. If a selected date is taken during review, check again. No part of the selection is saved on a conflict.
+- Both desk workflows use the current service price and payment at the cashier, even if the public checkout normally requires a deposit. Each visit has its own balance and cancellation. No prior notes, payments or reminder opt-ins are copied. Owners and receptionists must belong to the same clinic as the practitioner. Regular patient checkout is unchanged.
+
 Owners can also choose **Reservasi → Jadwalkan ulang** for an upcoming visit with an active practitioner. The booking keeps its original deposit and receipts.
 
 Choose **Tim Staf → Nonaktifkan staf** when a team member leaves. This ends account access and removes the practitioner from public booking. Owners and receptionists can open **Reservasi → Kunjungan praktisi nonaktif** to contact patients with upcoming appointments. Once the patient agrees, select **Alihkan kunjungan** and choose an available time with a practitioner who offers the same service, duration, price and visit format.
@@ -480,6 +487,8 @@ NexCal checks the Server Key and optional Client Key against the selected enviro
 The clinic can run the Docker installation itself or ask an IT partner to operate it. Give each independent clinic its own Compose project, database, domain and integration credentials. The public directory lists the practitioners in that installation.
 
 Agree who maintains HTTPS, installs updates, monitors backups and performs a recovery drill. The clinic owner manages practitioners, schedules and payment review in NexCal. Keep the domain and a recoverable copy of the database accessible to the clinic if its operator changes. [Backup and restore guide](docs/backup-and-restore.md)
+
+In the source build after v2.21.0, owners can open **Kesehatan sistem** to review local backup freshness, database access, Midtrans reviews, calendar links, WhatsApp reminders and outbound webhook failures. **Periksa lagi** reads local state without making a live payment or sending test messages. A Midtrans check more than ten minutes past its scheduled time needs attention. Install the [optional backup status report](docs/backup-and-restore.md#tampilkan-status-cadangan-kepada-pemilik) to replace **Belum dipantau** with the latest archive check. The separate recovery host and restore drills still need their own monitoring.
 
 The recovery host can pull completed backups over SSH on a schedule. Operators can receive an email if its latest backup is over 26 hours old or fails its checksum, and another when a valid copy arrives. [Schedule backup transfers](docs/backup-and-restore.md#ambil-cadangan-otomatis-lewat-ssh) · [Set up backup alerts](docs/backup-and-restore.md#peringatan-email-untuk-pengelola)
 

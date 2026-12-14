@@ -44,6 +44,7 @@ model Organization {
   members User[]
   outboundWebhook OutboundWebhook?
   dailyCashClosings DailyCashClosing[]
+  waitlistEntries WaitlistEntry[]
 
   @@map("organizations")
 }
@@ -127,8 +128,25 @@ model ServiceType {
   user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   bookings Booking[]
   attributedReceipts PaymentReceipt[]
+  waitlistEntries WaitlistEntry[]
 
   @@map("service_types")
+}
+
+model WaitlistEntry {
+  id             String       @id @default(cuid())
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  serviceTypeId  String       @map("service_type_id")
+  serviceType    ServiceType  @relation(fields: [serviceTypeId], references: [id], onDelete: Cascade)
+  patientName    String       @map("patient_name")
+  patientPhone   String       @map("patient_phone")
+  startTime      DateTime     @map("start_time")
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([serviceTypeId, startTime, patientPhone])
+  @@index([organizationId, startTime, createdAt])
+  @@map("waitlist_entries")
 }
 
 // ============================================================
@@ -215,6 +233,12 @@ model Booking {
   meetingUrl      String?       @map("meeting_url")
   rescheduleCount Int           @default(0) @map("reschedule_count")
   deskRescheduleCount Int       @default(0) @map("desk_reschedule_count")
+  deskCreatedById    String?    @map("desk_created_by_id")
+  deskAgreedAt       DateTime?  @map("desk_agreed_at") @db.Timestamptz(3)
+  seriesSourceId     String?    @map("series_source_id")
+  seriesSource       Booking?   @relation("WeeklyVisits", fields: [seriesSourceId], references: [id], onDelete: SetNull)
+  seriesVisits       Booking[]  @relation("WeeklyVisits")
+  seriesScheduledFor DateTime?  @map("series_scheduled_for") @db.Date
   transfers       BookingTransfer[]
   createdAt       DateTime      @default(now()) @map("created_at")
   updatedAt       DateTime      @updatedAt @map("updated_at")
@@ -229,6 +253,7 @@ model Booking {
   @@index([userId, date, status])
   @@index([userId, startTime])
   @@index([whatsappReminderOrganizationId])
+  @@unique([seriesSourceId, seriesScheduledFor])
   @@map("bookings")
 }
 

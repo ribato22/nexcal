@@ -12,6 +12,8 @@ const product = process.env.NEXT_PUBLIC_APP_NAME || "NexCal";
 const outlines = {
   dashboard: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   bookings: "M4 6.5h16V21H4z M8 3v6 M16 3v6 M4 11h16 M8 15h3 M13 15h3",
+  waitlist: "M3 5h16M3 10h7M3 15h5 M21 15a5 5 0 1 1-10 0 5 5 0 0 1 10 0M16 12.5V15l1.5 1",
+  health: "M3 12h4l3-8 4 16 3-8h4",
   schedule: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0z M12 7v5l3 2",
   services: "M3 5.5V3h8l10 10-8 8L3 11z M7.5 7.5h.1",
   staff: "M3 20v-2a4 4 0 0 1 4-4h3a4 4 0 0 1 4 4v2 M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M16 4a3.3 3.3 0 0 1 0 6.5 M17 14a4 4 0 0 1 4 4v2",
@@ -29,15 +31,20 @@ function Icon({ name, size = 19 }: { name: IconName; size?: number }) {
 }
 
 const groups = [
-  { title: "Ruang kerja", items: [["dashboard","Dashboard"], ["bookings","Reservasi"], ["schedule","Jadwal"], ["services","Layanan"]] },
+  { title: "Ruang kerja", items: [["dashboard","Dashboard"], ["bookings","Reservasi"], ["waitlist","Daftar tunggu"], ["schedule","Jadwal"], ["services","Layanan"]] },
   { title: "Keuangan", items: [["reports","Laporan penerimaan"]] },
-  { title: "Pengelolaan", items: [["staff","Tim staf"], ["settings","Pengaturan"]] },
+  { title: "Pengelolaan", items: [["staff","Tim staf"], ["health","Kesehatan sistem"], ["settings","Pengaturan"]] },
 ] as const;
 
-type SidebarUser = { name?: string | null; email?: string | null; clinicName?: string; role?: string };
+type SidebarUser = { name?: string | null; email?: string | null; clinicName?: string; role?: string; organizationId?: string | null };
 export function AdminSidebar({ user }: { user: SidebarUser }) {
   const pathname = usePathname();
   const desk = user.role === "RECEPTIONIST";
+  function visible(slug: string) {
+    if (slug === "waitlist") return !!user.organizationId && (desk || user.role === "OWNER");
+    if (desk) return slug === "bookings";
+    return user.role === "OWNER" || (slug !== "staff" && slug !== "health");
+  }
   const home = desk ? "/admin/bookings" : "/admin/dashboard";
   const drawer = useRef<HTMLDialogElement>(null);
   const rail = useRef<HTMLElement>(null);
@@ -91,7 +98,7 @@ export function AdminSidebar({ user }: { user: SidebarUser }) {
       <nav className="nc-nav" aria-label="Navigasi admin">
         {groups.filter(group => !desk || group.title === "Ruang kerja").map(group => <div key={group.title} className="nc-nav-group">
           <p>{group.title}</p>
-          {group.items.filter(([slug]) => desk ? slug === "bookings" : slug !== "staff" || user.role === "OWNER").map(([slug,label]) => (
+          {group.items.filter(([slug]) => visible(slug)).map(([slug,label]) => (
             <Link key={slug} href={"/admin/" + slug} aria-current={section?.slug === slug ? "page" : undefined} onNavigate={mobile ? () => followLink("/admin/" + slug) : undefined}>
               <Icon name={slug} /><span>{label}</span>
             </Link>

@@ -1,0 +1,45 @@
+.health .ops-sheet-head { flex-wrap: wrap; }
+.health .ops-header p span { white-space: nowrap; }
+.health li {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1fr) minmax(12rem, 2fr) minmax(9rem, auto);
+  align-items: baseline;
+  gap: 1.5rem;
+  padding: 1.15rem clamp(1rem, 2vw, 1.5rem);
+  font-size: .92rem;
+  line-height: 1.55;
+}
+.health li + li { border-top: 1px solid var(--nc-line); }
+.health h3, .health li strong { font-weight: 620; }
+.health li strong { color: var(--nc-muted); }
+.health [data-tone="attention"] strong { color: var(--ops-warn); }
+.health [data-tone="ok"] strong { color: var(--ops-positive); }
+.health li strong::before {
+  content: "";
+  display: inline-block;
+  margin-right: .5rem;
+  width: .5rem;
+  height: .5rem;
+  background: currentColor;
+  border-radius: 50%;
+  vertical-align: .08em;
+}
+.health li p, .health-caption { color: var(--nc-muted); font-size: .86rem; line-height: 1.6; max-width: 68ch; }
+.health li p { margin-top: .2rem; }
+.health li a {
+  color: var(--nc-accent);
+  justify-self: end;
+  font-size: .86rem;
+  font-weight: 580;
+  padding: .72rem 0;
+  margin: -.72rem 0;
+  text-underline-offset: .23em;
+  text-decoration: underline;
+  text-decoration-color: var(--nc-line);
+}
+.health li a:hover { text-decoration-color: currentColor; }
+@media (max-width: 820px) {
+  .health li { grid-template-columns: 1fr; gap: .3rem; }
+  .health li a { justify-self: start; margin-top: -.36rem; }
+  .health h3 { font-size: 1rem; }
+}

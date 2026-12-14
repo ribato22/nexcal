@@ -87,6 +87,35 @@ sh scripts/check-backup.sh /srv/cadangan/klinik
 
 Perintah membaca cadangan selesai paling baru, mencocokkan checksum arsip dan waktu UTC, lalu mengembalikan kode `0` jika usianya paling lama 26 jam. Batas ini memberi kelonggaran dua jam untuk jadwal harian. Berikan jumlah jam sebagai argumen kedua untuk jadwal lain. Waktu mulai pencadangan tetap menjadi acuan meski salinan baru tiba hari ini.
 
+### Tampilkan status cadangan kepada pemilik
+
+Fitur ini opsional. Tanpa laporan, pemilik melihat **Belum dipantau** di **Kesehatan sistem**. Status ini tidak memengaruhi pemeriksaan kesiapan aplikasi.
+
+Contoh berikut memeriksa **cadangan lokal di server klinik**. Buat direktori kosong khusus untuk status di luar direktori arsip. Hanya akun pemeriksa yang boleh menulis ke sana. Jangan gunakan direktori yang berisi arsip, log, atau `.env`.
+
+```sh
+install -d -m 0711 "$HOME/nexcal-health"
+sh scripts/report-backup-health.sh /srv/nexcal-backups "$HOME/nexcal-health"
+```
+
+Skrip memeriksa cadangan terbaru dengan `check-backup.sh` lalu mengganti `backup.json` secara atomik. Laporan hanya berisi hasil pemeriksaan, waktu pemeriksaan, dan waktu mulai cadangan yang lolos verifikasi. Kode keluar `0` berarti sehat. Jika usia melebihi 26 jam, arsip hilang, checksum salah, atau waktu mulai tidak valid, skrip menulis status bermasalah dan keluar dengan kode `1`. Jalankan `sh scripts/check-backup.sh /srv/nexcal-backups` di server untuk melihat penyebabnya.
+
+Tambahkan `NEXCAL_HEALTH_DIR` ke `.env` dengan **path absolut** direktori status, misalnya `NEXCAL_HEALTH_DIR=/home/operator/nexcal-health`. Gunakan juga berkas Compose tambahan saat memperbarui instalasi. Untuk instalasi dari kode sumber, jalankan perintah berikut.
+
+```sh
+docker compose -f docker-compose.prod.yml -f docker-compose.health.yml up -d --build --wait
+```
+
+Jika memakai image yang sudah mendukung fitur ini, pertahankan `-f docker-compose.image.yml` sebelum `-f docker-compose.health.yml` dan hilangkan `--build`. Kontainer aplikasi hanya mendapat akses baca ke direktori status. Pembaruan laporan berikutnya terlihat saat halaman dimuat ulang tanpa memulai ulang kontainer.
+
+Jadwalkan pemeriksaan berkala secara terpisah dari proses pencadangan agar tetap berjalan saat pencadangan gagal. Contoh crontab untuk akun yang sama memeriksa setiap jam.
+
+```cron
+15 * * * * cd /srv/nexcal && sh scripts/report-backup-health.sh /srv/nexcal-backups "$HOME/nexcal-health"
+```
+
+Aplikasi menghitung kembali usia dari **waktu mulai cadangan** meski jadwal pemeriksaan terhenti. Setelah cadangan baru tersedia, jalankan pemeriksaan lagi untuk memperbarui status. Tetap pantau salinan di server pemulihan dan lakukan uji pemulihan mingguan secara terpisah.
+
 ### Peringatan email untuk pengelola
 
 Pasang [aturan Monit untuk cadangan NexCal](../deploy/monit/nexcal-backup) di **host pemulihan** agar yang diperiksa adalah salinan yang benar-benar tiba. Contoh untuk Debian atau Ubuntu berikut memakai layanan Monit dan relay email pilihan pengelola. Dari direktori NexCal yang memuat aturan tersebut, jalankan langkah pemasangan awal ini.
