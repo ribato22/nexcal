@@ -42,7 +42,7 @@ test("recover one checkout on the same reservation without taking a released slo
       startTime: start, endTime: addMinutes(start,30), patientName:"Simulasi", patientPhone:"0000000000",
       paymentGateway:"MIDTRANS", totalPrice:350000, dpAmount:175000, paymentDueAt:addMinutes(new Date(), expired ? -5 : 30),
       status: expired ? "CANCELLED" : "PENDING", paymentStatus: expired ? "FAILED" : "UNPAID",
-      cancelReason: expired ? paymentExpiredReason : null,
+      cancelReason: expired ? paymentExpiredReason : null, paymentExpiredAt: expired ? new Date() : null,
     } });
   };
   const booking = await visit(9,true);
@@ -149,12 +149,14 @@ test("recover one checkout on the same reservation without taking a released slo
   assert.deepEqual([held.id,held.startTime,held.totalPrice,held.paymentStatus,held.status,held.cancelReason],
     [booking.id,booking.startTime,350000,"UNPAID","PENDING",null]);
   assert.ok(held.paymentDueAt && +held.paymentDueAt>Date.now());
+  assert.equal(held.paymentExpiredAt, null);
   assert.equal(await prisma.booking.count({where:{userId:provider.id}}),1);
   assert.equal(await prisma.paymentReceipt.count({where:{bookingId:booking.id}}),0);
 
   const missed = await visit(10,true);
   const replacement = await visit(10,false);
   assert.equal((await retry(missed.id)).success,false);
+  assert.deepEqual((await prisma.booking.findUniqueOrThrow({where:{id:missed.id}})).paymentExpiredAt, missed.paymentExpiredAt);
   assert.equal((await prisma.booking.findUniqueOrThrow({where:{id:replacement.id}})).status,"PENDING");
   const manual = await visit(11,true);
   await prisma.booking.update({where:{id:manual.id},data:{cancelReason:"Dibatalkan oleh pasien."}});

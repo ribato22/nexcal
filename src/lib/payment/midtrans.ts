@@ -38,7 +38,7 @@ export function parseMidtransNotification(input: unknown): MidtransNotification 
 
 type VerifiedMidtransStatus =
   | { status: "PAID"; amount: number; receivedAt: Date | null }
-  | { status: "PENDING" | "FAILED" | "EXPIRED" | "DENIED_OR_CANCELLED" | "REVIEW" | "IGNORED" | "REJECTED" | "UNAVAILABLE" };
+  | { status: "PENDING" | "FAILED" | "EXPIRED" | "DENIED_OR_CANCELLED" | "REFUND_NOTICE" | "REVIEW" | "IGNORED" | "REJECTED" | "UNAVAILABLE" };
 
 type MidtransLookup = VerifiedMidtransStatus | { status: "NOT_FOUND" };
 
@@ -89,6 +89,7 @@ function readVerifiedStatus(data: Record<string, unknown>, amount: number): Veri
       return { status: "FAILED" };
     case "refund":
     case "partial_refund":
+      return { status: "REFUND_NOTICE" };
     case "chargeback":
     case "partial_chargeback":
     case "reversal":

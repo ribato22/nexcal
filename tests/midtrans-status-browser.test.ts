@@ -98,7 +98,7 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
   };
   const queueName = "Tautan pembayaran belum tersedia";
   const marker = page.getByRole("link", { name: new RegExp(queueName) });
-  await page.goto(url + "/admin/dashboard");
+  await page.waitForURL(url + "/admin/dashboard");
   assert.match(await marker.innerText(), /2\s+reservasi/);
   await saveEvidence("dashboard-tautan-belum-tersedia.png");
   await marker.click();

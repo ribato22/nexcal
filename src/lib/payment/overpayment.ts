@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { authorizedBookingUsers } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
+import { hasExpiredDeposit, type DepositReviewBooking } from "./deposit-hold";
 import { hasFullCashierPayment, PaymentActionError, totalReceived } from "./receipts";
 
 const reviewInput = z.object({
@@ -9,7 +10,7 @@ const reviewInput = z.object({
 });
 
 export const reviewReceipts = {
-  select: { source: true, amount: true, refunds: { select: { amount: true } } },
+  select: { source: true, amount: true, receivedAt: true, refunds: { select: { amount: true } } },
 };
 
 type ReviewBooking = Parameters<typeof hasFullCashierPayment>[0] & {
@@ -24,7 +25,23 @@ export function canCloseOverpayment(booking: ReviewBooking, refunded: number) {
     refunded === booking.dpAmount;
 }
 
-export async function closeOverpayment(bookingId: string, actorId: string, note: string) {
+export function expiredDepositState(booking: DepositReviewBooking, refunded: number) {
+  const [receipt] = booking.receipts;
+  if (!hasExpiredDeposit(booking) || refunded > receipt.amount) return null;
+  if (booking.midtransReviewReason === null) return "CHECK";
+  if (booking.midtransReviewReason !== "EXPIRED_DEPOSIT" || !receipt.receivedAt) return null;
+  return refunded === receipt.amount ? "READY" : "REFUND";
+}
+
+export function closeOverpayment(bookingId: string, actorId: string, note: string) {
+  return closeReview("OVERPAYMENT", bookingId, actorId, note);
+}
+
+export function closeExpiredDeposit(bookingId: string, actorId: string, note: string) {
+  return closeReview("EXPIRED_DEPOSIT", bookingId, actorId, note);
+}
+
+async function closeReview(kind: "EXPIRED_DEPOSIT" | "OVERPAYMENT", bookingId: string, actorId: string, note: string) {
   const input = reviewInput.safeParse({ bookingId, note });
   if (!input.success) throw new PaymentActionError("Isi catatan peninjauan sepanjang 1–500 karakter.");
 
@@ -41,24 +58,31 @@ export async function closeOverpayment(bookingId: string, actorId: string, note:
       where: { id: bookingId },
       select: {
         status: true, paymentGateway: true, paymentStatus: true, legacyPaymentReview: true,
+        paymentExpiredAt: true, paymentDueAt: true, cancelReason: true,
         midtransReviewReason: true, totalPrice: true, dpAmount: true, receipts: reviewReceipts,
         overpaymentReview: { select: { reviewedById: true, note: true } },
+        expiredDepositReview: { select: { reviewedById: true, note: true } },
       },
     });
-    const previous = booking.overpaymentReview;
-    if (previous && booking.paymentStatus === "PAID" && previous.reviewedById === actorId && previous.note === input.data.note) return;
+    const expired = kind === "EXPIRED_DEPOSIT";
+    const previous = expired ? booking.expiredDepositReview : booking.overpaymentReview;
+    if (previous && booking.paymentStatus === (expired ? "REFUNDED" : "PAID") &&
+        previous.reviewedById === actorId && previous.note === input.data.note) return;
     const refunded = totalReceived(booking.receipts.flatMap(row => row.refunds));
-    if (previous || !canCloseOverpayment(booking, refunded)) {
+    const ready = expired ? expiredDepositState(booking, refunded) === "READY" : canCloseOverpayment(booking, refunded);
+    if (booking.overpaymentReview || booking.expiredDepositReview || !ready) {
       throw new PaymentActionError("Data pembayaran berubah. Periksa kembali penerimaan dan pengembalian dana.");
     }
+    const audit = { reviewedById: actorId, reviewedByName: owner.name, note: input.data.note };
+    // A refunded hold stays CANCELLED. Never reacquire the appointment or create a new receipt.
     await tx.booking.update({
       where: { id: bookingId },
-      data: {
+      data: expired ? {
+        paymentStatus: "REFUNDED", midtransReviewReason: null,
+        expiredDepositReview: { create: { ...audit, amount: refunded } },
+      } : {
         paymentStatus: "PAID", midtransReviewReason: null,
-        overpaymentReview: { create: {
-          reviewedById: actorId, reviewedByName: owner.name, note: input.data.note,
-          gross: totalReceived(booking.receipts), refunded,
-        } },
+        overpaymentReview: { create: { ...audit, gross: totalReceived(booking.receipts), refunded } },
       },
     });
   }, { isolationLevel: "ReadCommitted" });

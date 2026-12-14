@@ -15,7 +15,7 @@ import { MidtransProvider } from "@/lib/payment/midtrans";
 import { checkoutOptions, missingMidtransCheckoutFilter, openBookingCheckout, ownerMidtransBookingFilter } from "@/lib/payment/booking-checkout";
 import { CalendarFeedError } from "@/lib/calendar-feed";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
-import { canCloseOverpayment, closeOverpayment, reviewReceipts } from "@/lib/payment/overpayment";
+import { canCloseOverpayment, closeExpiredDeposit, closeOverpayment, expiredDepositState, reviewReceipts } from "@/lib/payment/overpayment";
 import { applyMidtransStatus, PaymentActionError, recordCashBalance, recordMidtransPayment, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
 // ============================================================
@@ -66,6 +66,8 @@ export interface BookingWithService {
   amountRefunded: number;
   canCloseOverpayment: boolean;
   overpaymentReview: { reviewedByName: string; reviewedAt: Date; note: string } | null;
+  expiredDepositReview: { reviewedByName: string; reviewedAt: Date; note: string } | null;
+  expiredDepositState: ReturnType<typeof expiredDepositState>;
   legacyPaymentReview: boolean;
   serviceType: {
     name: string;
@@ -163,6 +165,7 @@ async function findBookingRows(
       paymentStatus: true,
       paymentGateway: true,
       paymentDueAt: true,
+      paymentExpiredAt: true,
       paymentRefId: true,
       paymentUrl: true,
       totalPrice: true,
@@ -171,6 +174,7 @@ async function findBookingRows(
       receipts: reviewReceipts,
       midtransReviewReason: true,
       overpaymentReview: owner && { select: { reviewedAt: true, reviewedByName: true, note: true } },
+      expiredDepositReview: owner && { select: { reviewedAt: true, reviewedByName: true, note: true } },
       transfers: { orderBy: [{ recordedAt: "desc" }, { requestId: "desc" }],
         select: { recordedAt: true, recordedByName: true, fromProviderName: true, toProviderName: true,
           oldStart: true, newStart: true, patientAgreed: true, previousCalendarNeedsReview: true } },
@@ -186,7 +190,8 @@ async function findBookingRows(
   });
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
-  return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentRefId, rescheduleCount, midtransReviewReason, overpaymentReview, ...booking }) => {
+  return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentExpiredAt, paymentRefId, rescheduleCount,
+    midtransReviewReason, overpaymentReview, expiredDepositReview, ...booking }) => {
     const amountRefunded = totalReceived(receipts.flatMap(row => row.refunds));
     const upcoming = ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now();
     const { id: serviceId, userId: serviceProviderId, ...serviceType } = booking.serviceType;
@@ -194,6 +199,9 @@ async function findBookingRows(
       && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
     return { ...booking, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
       amountRefunded, overpaymentReview: overpaymentReview ?? null,
+      expiredDepositReview: expiredDepositReview ?? null,
+      expiredDepositState: owner && !expiredDepositReview && !overpaymentReview
+        ? expiredDepositState({ ...booking, paymentDueAt, paymentExpiredAt, midtransReviewReason, receipts }, amountRefunded) : null,
       canCloseOverpayment: owner && !overpaymentReview && canCloseOverpayment({ ...booking, midtransReviewReason, receipts }, amountRefunded),
       scheduleRevision: rescheduleCount, returnVisitServiceId: canBookReturn ? serviceId : null,
       canRescheduleAtDesk: upcoming && !booking.user.deactivatedAt,
@@ -272,6 +280,7 @@ export async function checkMidtransStatusAction(bookingId: string, danaTransacti
           DENIED_OR_CANCELLED: "Midtrans melaporkan transaksi ditolak atau dibatalkan.",
           FAILED: "Midtrans melaporkan transaksi gagal.",
           REVIEW: "Transaksi Midtrans memerlukan peninjauan.",
+          REFUND_NOTICE: "Midtrans melaporkan pengembalian. Cocokkan dengan bukti pengembalian pada kuitansi asal.",
         };
         message = messages[checked.status];
         await applyMidtransStatus(bookingId, checked.status, actor);
@@ -279,7 +288,9 @@ export async function checkMidtransStatusAction(bookingId: string, danaTransacti
     }
     const [fresh] = await findBookingRows({ AND: [where, { user: { organizationId } }] }, "asc", true);
     if (!fresh) return { success: false, error: "Reservasi atau akses pemilik telah berubah. Muat ulang daftar reservasi." };
-    if (checked.status === "PAID" && fresh.status === "CANCELLED") {
+    if (fresh.paymentStatus === "REFUNDED") {
+      message = "DP sudah dikembalikan. Reservasi tetap dibatalkan.";
+    } else if (checked.status === "PAID" && fresh.status === "CANCELLED") {
       message = "Pembayaran Midtrans tercatat pada reservasi yang dibatalkan. Tinjau penerimaan ini sebelum menyepakati jadwal baru.";
     }
     revalidatePath("/admin/bookings");
@@ -405,13 +416,21 @@ export async function reconcileLegacyPaymentAction(bookingId: string, decision: 
   return applyCashierAction(bookingId, { kind: "reconcile", decision, amount: displayedReceived });
 }
 
-export async function closeOverpaymentAction(bookingId: string, note: string): Promise<
+export async function closeOverpaymentAction(bookingId: string, note: string) {
+  return closeReviewAction(bookingId, note, closeOverpayment);
+}
+
+export async function closeExpiredDepositAction(bookingId: string, note: string) {
+  return closeReviewAction(bookingId, note, closeExpiredDeposit);
+}
+
+async function closeReviewAction(bookingId: string, note: string, close: typeof closeOverpayment): Promise<
   { success: true; booking: BookingWithService } | { success: false; error: string }
 > {
   try {
     const ownerId = (await auth())?.user?.id;
     if (!ownerId) return { success: false, error: "Masuk sebagai pemilik untuk menutup peninjauan." };
-    await closeOverpayment(bookingId, ownerId, note);
+    await close(bookingId, ownerId, note);
     revalidatePath("/admin/bookings");
     revalidatePath("/admin/dashboard");
     revalidatePath("/admin/reports");

@@ -245,7 +245,9 @@ test("distinguishes confirmed receipts, transitions, and unavailable verificatio
     [{ transaction_status: "deny" }, "DENIED_OR_CANCELLED"],
     [{ transaction_status: "cancel" }, "DENIED_OR_CANCELLED"],
     [{ transaction_status: "expire" }, "EXPIRED"],
-    [{ transaction_status: "partial_refund" }, "REVIEW"],
+    [{ transaction_status: "partial_refund" }, "REFUND_NOTICE"],
+    [{ transaction_status: "refund" }, "REFUND_NOTICE"],
+    [{ transaction_status: "reversal" }, "REVIEW"],
     [{ transaction_status: "chargeback" }, "REVIEW"],
     [{ transaction_status: "unrecognized" }, "IGNORED"],
   ] as const) {
