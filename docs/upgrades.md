@@ -9,6 +9,34 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.19.1 to 2.20.0
+
+Before upgrading, save the booking IDs, receipt IDs, sources, amounts and any refunds you plan to compare. Keep the existing Compose project, PostgreSQL volume, environment file and clinic time zone when you [start the target release](#start-the-target-release).
+
+Startup applies `20261214090000_overpayment_reviews`. This migration adds the `MidtransReviewReason` enum, the nullable `bookings.midtrans_review_reason` column and the `overpayment_reviews` table. Existing reviews keep their status and start with an unknown reason. The migration leaves receipts and refunds unchanged.
+
+Compare each booking separately in **Laporan penerimaan**. The upgrade rehearsal uses two Rp350,000 bookings with different payment histories.
+
+| Booking | Recorded on v2.19.1 | Expected on v2.20.0 |
+|---|---|---|
+| Normal payment | Rp175,000 Midtrans deposit followed by Rp175,000 at the cashier | **Lunas** with the same two receipts, Rp350,000 gross and zero balance. |
+| Late deposit | Rp350,000 at the cashier followed by a late Rp175,000 Midtrans deposit. The clinic already returned and recorded Rp175,000 before the upgrade. | **Perlu rekonsiliasi** with the same two receipts and refund. Gross is Rp525,000, net is Rp350,000 before fees and **Sisa kelebihan** is Rp0. |
+
+For the second booking, sign in as the owner and open **Reservasi → Pembayaran perlu ditinjau**.
+
+1. Check the existing refund under **Penerimaan dan pengembalian**. Do not return or record it again.
+2. In the reservation details, select **Cek status Midtrans**. A repeated settlement notification alone cannot verify an older review.
+3. Once the lookup confirms the deposit and the recorded refunds equal the excess, enter a **Catatan peninjauan** and select **Tutup peninjauan**. Check for **Lunas** and one entry with the owner's name, time and note.
+
+Another notification for the same settlement should leave the review closed and all receipts and refunds intact. Investigate any new dispute or reversal separately.
+
+To rehearse with simulated Midtrans responses, use Docker Compose, Node.js 22 and Chrome. Have both NexCal images and `postgres:16-alpine` available locally. From the v2.20.0 checkout, run the following commands for a temporary clinic.
+
+```sh
+npm ci --ignore-scripts
+node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.19.1 ghcr.io/ribato22/nexcal:2.20.0
+```
+
 ## Upgrade from 2.19.0 to 2.19.1
 
 Use the v2.19.1 checkout and image together. Both releases use the same PostgreSQL schema. Keep the clinic's existing Compose project, volume, environment file and time zone when you [start the target release](#start-the-target-release).
@@ -189,13 +217,13 @@ The script creates a temporary clinic on loopback. On 2.8.0 it records an unpaid
 
 ## Start the target release
 
-These Bash commands install v2.19.1 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.20.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.19.1 checkout defaults to `ghcr.io/ribato22/nexcal:2.19.1`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.20.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.20.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.19.1
-git switch --detach v2.19.1
+git fetch origin tag v2.20.0
+git switch --detach v2.20.0
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait
@@ -212,6 +240,10 @@ Open the saved booking in **Laporan penerimaan** and repeat the CSV download for
 After staff verify the records, reopen the proxy and inspect any Midtrans notifications received during maintenance.
 
 ## Roll back
+
+For an application rollback after the v2.20.0 migration has completed, keep the clinic in maintenance mode, stop the app and back up the current database. Start the saved v2.19.1 image with the original Compose project, settings and current PostgreSQL volume. Leave the new enum, column, table and migration history in place. Restoring the pre-upgrade backup would discard later bookings and payments.
+
+Version 2.19.1 cannot display overpayment notes or close overpayment reviews. Before reopening, compare the latest payment statuses, receipt IDs, gross amounts and refunds per booking with the records saved at rollback. Keep track of Midtrans events during the rollback. After redeploying v2.20.0, check the saved notes and use **Cek status Midtrans** for any new unclassified reviews before closing them.
 
 To roll back from v2.19.1, start the v2.19.0 image on the same PostgreSQL volume using the saved Compose project, configuration and time zone. Verify the booking ID, its receipts and the owner report. On v2.19.0, reopen booking details before making changes when another person may have moved the visit.
 

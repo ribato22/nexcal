@@ -22,10 +22,13 @@ await new Promise(resolve => openPort.close(resolve));
 const envFile = join(directory, "config.env");
 const testConfig = join(directory, "simulation.json");
 const followUpId = "upgrade-followup";
+const lateBookingId = "upgrade-late-deposit";
+const latePatient = "Simulasi Kelebihan Bayar";
 writeFileSync(envFile, "", { mode: 0o600 });
 writeFileSync(testConfig, JSON.stringify({ services: { app: {
   configs: [{ source: "upgrade_gateway", target: "/tmp/upgrade-midtrans.cjs" }],
   environment: { NODE_OPTIONS: "--require=/tmp/upgrade-midtrans.cjs", NEXCAL_TEST_MIDTRANS_DANA_BOOKING: followUpId,
+    NEXCAL_TEST_MIDTRANS_OVERPAYMENT: lateBookingId,
     NEXCAL_TEST_MIDTRANS_CHECKOUT: "${NEXCAL_TEST_MIDTRANS_CHECKOUT:-0}",
     NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT: "${NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT:-}" },
 } }, configs: { upgrade_gateway: { file: mock } } }));
@@ -61,24 +64,54 @@ function deployment() {
   };
 }
 
-function snapshot(expectedBookings = 1, id = bookingId) {
-  assert.equal(sql("SELECT count(*) FROM bookings"), String(expectedBookings));
+function bookingLedger(id) {
   const booking = JSON.parse(sql(`SELECT row_to_json(b) FROM (SELECT id,user_id,service_type_id,status,payment_status,total_price,dp_amount,date,start_time,end_time FROM bookings WHERE id = '${id}') b`));
   // cashier_method was added in v2.10.0. Historical archives return null for the absent field.
   const receipts = JSON.parse(sql(`SELECT json_agg(r ORDER BY r.source) FROM
     (SELECT id,booking_id,source,amount,received_at,to_jsonb(pr)->>'cashier_method' AS cashier_method
      FROM payment_receipts pr WHERE booking_id = '${id}') r`));
-  assert.deepEqual([booking.id, booking.status, booking.payment_status, booking.total_price, booking.dp_amount],
-    [id, "CONFIRMED", "PAID", 350000, 175000]);
-  assert.deepEqual(receipts.map(r => [r.booking_id, r.source, r.amount]),
-    [[id, "MANUAL", 175000], [id, "MIDTRANS", 175000]]);
+  assert.deepEqual([booking.id, booking.status, booking.total_price, booking.dp_amount], [id, "CONFIRMED", 350000, 175000]);
+  assert.deepEqual(receipts.map(r => [r.booking_id, r.source]), [[id, "MANUAL"], [id, "MIDTRANS"]]);
   assert.equal(new Set(receipts.map(r => r.id)).size, 2);
   assert.ok(receipts.every(r => r.id && r.received_at));
   const gross = receipts.reduce((sum, r) => sum + r.amount, 0);
+  return { booking, receipts, gross };
+}
+
+function snapshot(expectedBookings = 1, id = bookingId) {
+  assert.equal(sql("SELECT count(*) FROM bookings"), String(expectedBookings));
+  const { booking, receipts, gross } = bookingLedger(id);
+  assert.equal(booking.payment_status, "PAID");
+  assert.deepEqual(receipts.map(r => r.amount), [175000, 175000]);
   assert.equal(gross, 350000);
   const balanceDue = booking.total_price - gross;
   assert.equal(balanceDue, 0);
   return { booking, receipts, gross, balanceDue };
+}
+
+function lateDepositLedger() {
+  const ledger = bookingLedger(lateBookingId);
+  assert.deepEqual(ledger.receipts.map(r => [r.amount, r.cashier_method]), [[350000, "CASH"], [175000, null]]);
+  checkReceiptAttribution(ledger);
+  const refunds = JSON.parse(sql(`SELECT json_agg(f) FROM payment_refunds f
+    JOIN payment_receipts r ON r.id = f.receipt_id WHERE r.booking_id = '${lateBookingId}'`));
+  assert.equal(refunds.length, 1);
+  const [refund] = refunds;
+  assert.deepEqual([refund.receipt_id, refund.amount, refund.method], [ledger.receipts[1].id, 175000, "BANK_TRANSFER"]);
+  const net = ledger.gross - refund.amount;
+  assert.deepEqual([ledger.gross, net, net - ledger.booking.total_price], [525000, 350000, 0]);
+  return { ...ledger, refund, net };
+}
+
+function readOwnerReview(owner) {
+  assert.equal(sql(`SELECT midtrans_review_reason IS NULL FROM bookings WHERE id = '${lateBookingId}'`), "t");
+  const reviews = JSON.parse(sql("SELECT json_agg(r) FROM overpayment_reviews r"));
+  assert.equal(reviews.length, 1);
+  const [review] = reviews;
+  assert.deepEqual([review.booking_id, review.reviewed_by_id, review.reviewed_by_name, review.gross, review.refunded],
+    [lateBookingId, owner.id, owner.name, 525000, 175000]);
+  assert.ok(review.reviewed_at && review.note.trim());
+  return review;
 }
 
 // The desk may move this visit several times. Compare every other ledger field
@@ -165,7 +198,7 @@ async function reports(page, ledger) {
   }
   assert.equal(result.length, 2);
   for (const receipt of ledger.receipts) {
-    assert.equal(result.filter(row => row.startsWith('"' + receipt.id + '","' + ledger.booking.id + '"') && row.endsWith(",175000")).length, 1);
+    assert.equal(result.filter(row => row.startsWith('"' + receipt.id + '","' + ledger.booking.id + '"') && row.endsWith("," + receipt.amount)).length, 1);
   }
   return result.sort();
 }
@@ -324,7 +357,7 @@ async function account(context) {
 
 function checkReceiptAttribution(baseline) {
   const rows = JSON.parse(sql(`SELECT json_agg(r ORDER BY r.source) FROM
-    (SELECT id,source,provider_id,service_type_id FROM payment_receipts WHERE booking_id = '${bookingId}') r`));
+    (SELECT id,source,provider_id,service_type_id FROM payment_receipts WHERE booking_id = '${baseline.booking.id}') r`));
   assert.deepEqual(rows, baseline.receipts.map(receipt => ({
     id: receipt.id, source: receipt.source, provider_id: baseline.booking.user_id, service_type_id: baseline.booking.service_type_id,
   })));
@@ -620,6 +653,7 @@ try {
     "2.17.0": { next: "2.18.0", migrations: [] },
     "2.18.0": { next: "2.19.0", migrations: [] },
     "2.19.0": { next: "2.19.1", migrations: [] },
+    "2.19.1": { next: "2.20.0", migrations: ["20261214090000_overpayment_reviews"] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
@@ -635,9 +669,10 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
+  const overpayment = before.version === "2.19.1" ? await import("./fixtures/upgrade-overpayment.mjs") : null;
   const simulateCheckout = checkCheckout || checkCheckoutRetry || checkReturnVisit;
   const needsCashRefund = checkCashClosing || checkClosingReview;
-  const usesCashFixture = needsCashRefund || checkRestore || checkReturnVisit || checkStaleReview;
+  const usesCashFixture = needsCashRefund || checkRestore || checkReturnVisit || checkStaleReview || Boolean(overpayment);
   const existingAttribution = checkRecovery || checkFollowUp || checkCheckout || checkCheckoutRetry || checkRefundMethod || usesCashFixture;
   const supportsCashierMethod = checkDeactivation || existingAttribution;
   assert.equal(before.imageId, fromId);
@@ -654,7 +689,7 @@ try {
       await db.user.create({data:{name:"Kasir Simulasi",email:${JSON.stringify(login)},role:"OWNER",hashedPassword,organizationId:org.id}});
       const user = await db.user.create({data:{name:${JSON.stringify(practitionerName)},email:${JSON.stringify(practitionerLogin)},
         role:"STAFF",hashedPassword,organizationId:org.id}});
-      const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30,dpPercentage:${simulateCheckout ? 50 : 0}}});
+      const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30,dpPercentage:${simulateCheckout || overpayment ? 50 : 0}}});
       const start = new Date(); start.setDate(start.getDate()+${checkFollowUp ? 1 : 3}); start.setHours(9,0,0,0);
       await db.schedule.create({data:{userId:user.id,dayOfWeek:start.getDay(),startTime:"09:00",endTime:${JSON.stringify(checkStaleReview ? "14:00" : "12:00")}}});
       await db.booking.create({data:{id:${JSON.stringify(bookingId)},userId:user.id,serviceTypeId:svc.id,
@@ -705,13 +740,40 @@ try {
     assert.equal(oldRefund.receipt_id, depositReceipt.id);
   }
   if (checkClosingReview) savedClosing = await closeFixtureDay(page, baseline, oldRefund, originalOwner);
+  let lateVisit, lateBefore, lateExport, closedReview;
+  if (overpayment) {
+    // Simulate a real pre-upgrade review. The old image has no review reason or closure table.
+    const token = appNode(`
+      const { PrismaClient } = require("@prisma/client");
+      const { PrismaPg } = require("@prisma/adapter-pg");
+      const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
+      (async () => {
+        const first = await db.booking.findUniqueOrThrow({ where: { id: ${JSON.stringify(bookingId)} } });
+        const startTime = new Date(first.startTime);
+        startTime.setHours(10, 0, 0, 0);
+        const visit = await db.booking.create({ data: { id: ${JSON.stringify(lateBookingId)}, userId: first.userId,
+          serviceTypeId: first.serviceTypeId, date: first.date, startTime, endTime: new Date(+startTime + 1800000),
+          patientName: ${JSON.stringify(latePatient)}, patientPhone: "0000000001", status: "CONFIRMED",
+          totalPrice: 350000, dpAmount: 175000, paymentGateway: "MIDTRANS" } });
+        console.log(visit.managementToken);
+      })().finally(() => db.$disconnect());
+    `);
+    lateVisit = { origin, bookingId: lateBookingId, patientName: latePatient, token, notify: () => callback(lateBookingId) };
+    const { refundDay } = await overpayment.prepareOverpayment({ ...lateVisit, page });
+    lateVisit.refundDay = refundDay;
+    lateBefore = lateDepositLedger();
+    assert.equal(lateBefore.booking.payment_status, "REVIEW");
+    lateExport = await reports(page, lateBefore);
+    console.log(JSON.stringify({ phase: "late-deposit-before", version: before.version, ...lateBefore }));
+  }
+  const dashboardLedger = lateBefore ? { receipts: [...baseline.receipts, ...lateBefore.receipts] } : baseline;
   // Keep the authenticated session, while releasing the old build's pending client navigations.
   await page.close();
   let dashboardBefore;
   if (supportsCashierMethod) {
     const cashierReport = await context.newPage();
     await checkCashierReport(cashierReport, baseline);
-    dashboardBefore = await checkDashboard(cashierReport, baseline);
+    dashboardBefore = await checkDashboard(cashierReport, dashboardLedger);
     await cashierReport.close();
   }
   console.log(JSON.stringify({ phase: "before", ...before, ...baseline, dashboard: dashboardBefore }));
@@ -724,7 +786,7 @@ try {
     checkReviewedVisit(baseline, 9, 0);
     verifyStaleReview = await prepareStaleReview({ browser, origin, password, practitionerLogin, patient, bookingId, baseline, sql, appNode });
   }
-  const bookingCount = missingCheckout || occupiedBefore ? 2 : 1;
+  const bookingCount = missingCheckout || occupiedBefore || overpayment ? 2 : 1;
   env.NEXCAL_IMAGE = toImage;
   env.NEXCAL_TEST_MIDTRANS_CHECKOUT = simulateCheckout ? "1" : "0";
   env.NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT = missingCheckout?.id ?? "";
@@ -745,7 +807,7 @@ try {
   assert.deepEqual(added, upgrade.migrations);
   const defaults = () => {
     assert.equal(sql("SELECT (SELECT count(*) FROM booking_reminders),(SELECT count(*) FROM payment_refunds),(SELECT count(*) FROM bookings WHERE whatsapp_reminder_opt_in)"),
-      oldRefund ? "0|1|0" : "0|0|0");
+      oldRefund || lateBefore ? "0|1|0" : "0|0|0");
     if (oldRefund) assert.deepEqual(JSON.parse(sql("SELECT to_jsonb(f) FROM payment_refunds f")), { ...oldRefund, method: oldRefund.method ?? null });
   };
   defaults();
@@ -754,13 +816,31 @@ try {
   const reportPage = await context.newPage();
   assert.deepEqual(await reports(reportPage, baseline), grossExport);
   if (before.version !== "2.8.0") await checkCashierReport(reportPage, baseline);
-  const dashboardAfter = supportsCashierMethod ? await checkDashboard(reportPage, baseline) : undefined;
+  const dashboardAfter = supportsCashierMethod ? await checkDashboard(reportPage, dashboardLedger) : undefined;
   if (existingAttribution) {
     checkReceiptAttribution(baseline);
     assert.deepEqual(await account(context), originalOwner);
     assert.deepEqual(await account(practitionerContext), originalPractitioner);
   }
   console.log(JSON.stringify({ phase: "upgraded", ...after, ...snapshot(bookingCount), dashboard: dashboardAfter }));
+  if (overpayment) {
+    assert.deepEqual(lateDepositLedger(), lateBefore);
+    assert.deepEqual(await reports(reportPage, lateBefore), lateExport);
+    // Redelivery cannot classify an existing review in place of the owner's status check.
+    await lateVisit.notify();
+    assert.deepEqual(lateDepositLedger(), lateBefore);
+    assert.equal(sql(`SELECT midtrans_review_reason IS NULL, (SELECT count(*) FROM overpayment_reviews)
+      FROM bookings WHERE id = '${lateBookingId}'`), "t|0");
+    const expected = { ...lateBefore, booking: { ...lateBefore.booking, payment_status: "PAID" } };
+    await overpayment.closeOverpayment({ ...lateVisit, page: reportPage, onClosed() {
+      assert.deepEqual(lateDepositLedger(), expected);
+      closedReview = readOwnerReview(originalOwner);
+    } });
+    assert.deepEqual(lateDepositLedger(), expected);
+    assert.deepEqual(readOwnerReview(originalOwner), closedReview);
+    console.log(JSON.stringify({ phase: "late-deposit-closed", version: after.version, ...expected,
+      reviewedAt: closedReview.reviewed_at, concurrentRetries: 3 }));
+  }
   if (checkCashClosing) savedClosing = await closeFixtureDay(reportPage, baseline, oldRefund, originalOwner);
   if (checkDeactivation) {
     checkReceiptAttribution(baseline);
@@ -788,12 +868,22 @@ try {
   await waitForPublicWebhook();
   await callback();
   defaults();
+  if (overpayment) {
+    await lateVisit.notify();
+    const final = lateDepositLedger();
+    assert.deepEqual(final, { ...lateBefore, booking: { ...lateBefore.booking, payment_status: "PAID" } });
+    assert.deepEqual(readOwnerReview(originalOwner), closedReview);
+    assert.deepEqual(await reports(reportPage, final), lateExport);
+    await overpayment.verifyClosedOverpayment({ ...lateVisit, page: reportPage });
+    console.log(JSON.stringify({ phase: "late-deposit-after-restart", version: after.version, ...final,
+      reviewedAt: closedReview.reviewed_at, reviews: 1, additionalRetries: 1 }));
+  }
   assert.deepEqual(snapshot(bookingCount), baseline);
   assert.deepEqual(await reports(reportPage, baseline), grossExport);
   const migrated = before.version !== "2.8.0" ? await checkCashierReport(reportPage, baseline) : {};
   if (supportsCashierMethod) {
     await captureEvidence(reportPage, "laporan");
-    migrated.dashboard = await checkDashboard(reportPage, baseline);
+    migrated.dashboard = await checkDashboard(reportPage, dashboardLedger);
     await captureEvidence(reportPage, "dashboard");
     checkReceiptAttribution(baseline);
     assert.deepEqual(await account(context), originalOwner);

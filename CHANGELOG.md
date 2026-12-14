@@ -1,5 +1,12 @@
 # NexCal changelog
 
+## 2.20.0
+
+- Jika DP Midtrans masuk setelah pasien melunasi layanan di kasir, pemilik klinik dapat menutup peninjauan setelah seluruh kelebihan dikembalikan dan dicatat. Untuk kasus dari versi sebelumnya, pilih **Cek status Midtrans** di detail reservasi untuk memverifikasi DP.
+- Portal pasien menampilkan penerimaan bruto, pengembalian dana, penerimaan bersih, dan sisa kelebihan. Untuk layanan Rp350.000 dengan DP susulan Rp175.000, pengembalian Rp175.000 menyisakan penerimaan bersih Rp350.000 dan sisa kelebihan Rp0.
+- Pemilik mengisi **Catatan peninjauan** lalu memilih **Tutup peninjauan**. Status pembayaran menjadi **Lunas**. Nama pemilik, waktu, dan catatan tersimpan di detail reservasi. Notifikasi Midtrans berulang untuk penerimaan DP yang sama tidak membuka kembali peninjauan. Sengketa baru tetap perlu diperiksa.
+- Upgrade dari v2.19.1 menambahkan kolom alasan peninjauan dan tabel riwayat pada volume PostgreSQL yang sama. Kuitansi dan pengembalian yang sudah tercatat tetap tersimpan. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.20.0/docs/upgrades.md#upgrade-from-2191-to-2200)
+
 ## 2.19.1
 
 - Jika klinik memindahkan janji saat portal pasien terbuka, pasien melihat jadwal terbaru sebelum memilih ulang tindakan batal atau ubah jadwal. Perpindahan oleh klinik tetap menyisakan jatah perubahan pasien.
