@@ -89,7 +89,7 @@ Perintah membaca cadangan selesai paling baru, mencocokkan checksum arsip dan wa
 
 ### Tampilkan status cadangan kepada pemilik
 
-Fitur ini opsional. Tanpa laporan, pemilik melihat **Belum dipantau** di **Kesehatan sistem**. Status ini tidak memengaruhi pemeriksaan kesiapan aplikasi.
+Mulai v2.22.0, pemilik dapat melihat hasil pemeriksaan cadangan di **Kesehatan sistem**. Fitur ini opsional. Tanpa laporan, statusnya **Belum dipantau**. Status cadangan tidak memengaruhi pemeriksaan kesiapan aplikasi.
 
 Contoh berikut memeriksa **cadangan lokal di server klinik**. Buat direktori kosong khusus untuk status di luar direktori arsip. Hanya akun pemeriksa yang boleh menulis ke sana. Jangan gunakan direktori yang berisi arsip, log, atau `.env`.
 
@@ -106,7 +106,13 @@ Tambahkan `NEXCAL_HEALTH_DIR` ke `.env` dengan **path absolut** direktori status
 docker compose -f docker-compose.prod.yml -f docker-compose.health.yml up -d --build --wait
 ```
 
-Jika memakai image yang sudah mendukung fitur ini, pertahankan `-f docker-compose.image.yml` sebelum `-f docker-compose.health.yml` dan hilangkan `--build`. Kontainer aplikasi hanya mendapat akses baca ke direktori status. Pembaruan laporan berikutnya terlihat saat halaman dimuat ulang tanpa memulai ulang kontainer.
+Jika memakai image rilis v2.22.0 yang sudah tersedia di komputer klinik, gunakan perintah berikut.
+
+```sh
+docker compose -f docker-compose.prod.yml -f docker-compose.image.yml -f docker-compose.health.yml up -d --no-build --pull never --wait
+```
+
+Kontainer aplikasi hanya mendapat akses baca ke direktori status. Buka **Kesehatan sistem → Periksa lagi** untuk membaca laporan terbaru tanpa memulai ulang kontainer. Tombol ini tidak menjalankan pencadangan atau memeriksa ulang isi arsip.
 
 Jadwalkan pemeriksaan berkala secara terpisah dari proses pencadangan agar tetap berjalan saat pencadangan gagal. Contoh crontab untuk akun yang sama memeriksa setiap jam.
 

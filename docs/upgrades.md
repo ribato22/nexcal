@@ -9,6 +9,26 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.21.0 to 2.22.0
+
+After the preparation above, [start the target release](#start-the-target-release) with the same Compose project, volume, environment file and clinic time zone. Two migrations run at startup. `20261214170000_waitlist` creates the waiting list. `20261214173000_booking_series` records the staff member and the time they confirmed patient agreement. Each weekly visit also keeps a reference to the original booking and the date first scheduled for that follow-up. Existing bookings retain their schedule and payment records.
+
+Before reopening the clinic, compare a paid booking and both receipt IDs with the pre-upgrade report. If you have a closed late-payment case, check that the refund, closure note, net amount and holder of the appointment slot are unchanged.
+
+In an isolated practice with simulated patients, verify the new workflows.
+
+1. Join **Daftar tunggu** for a full in-person slot. Release the slot and select **Perbarui** at the desk. Contact the first patient in the queue for that service and time. Check the fee and save only after the patient agrees. Until the booking is saved, another patient can take the slot.
+2. Open a confirmed or completed in-person booking and select **Jadwalkan kunjungan berulang**. Review 2–12 weeks at the same hour. Confirm only the dates the patient accepts. Each new visit has its own cashier balance, even if public checkout requires a deposit. Check the original visit and its receipts again.
+3. Sign in as the owner and open **Kesehatan sistem**. Without the [optional local backup report](backup-and-restore.md#tampilkan-status-cadangan-kepada-pemilik), **Belum dipantau** is expected. The report checks the age and checksum of the local archive. Continue monitoring the recovery host and rehearsing restores separately.
+
+To rehearse the upgrade and recovery on a disposable clinic, have both NexCal images and `postgres:16-alpine` available locally. Run these commands from the v2.22.0 checkout with Node.js 22, Chrome and Docker Compose.
+
+```sh
+npm ci --ignore-scripts
+node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.21.0 ghcr.io/ribato22/nexcal:2.22.0
+NEXCAL_SMOKE_IMAGE=ghcr.io/ribato22/nexcal:2.22.0 node --test tests/clinic-recovery.docker.test.mjs
+```
+
 ## Upgrade from 2.20.1 to 2.21.0
 
 After the preparation above, [start the target release](#start-the-target-release) with the same Compose project, PostgreSQL volume, time zone and environment file. Two migrations add the payment expiry marker, owner review history and the next Midtrans lookup time. No historical receipt is rewritten. Recent issued Snap orders without a Midtrans receipt become eligible for automatic checks, including orders settled at the cashier. Keep the payment notification URL configured.
@@ -251,13 +271,13 @@ The script creates a temporary clinic on loopback. On 2.8.0 it records an unpaid
 
 ## Start the target release
 
-These Bash commands install v2.21.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.22.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.21.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.21.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.22.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.22.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.21.0
-git switch --detach v2.21.0
+git fetch origin tag v2.22.0
+git switch --detach v2.22.0
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait
@@ -274,6 +294,10 @@ Open the saved booking in **Laporan penerimaan** and repeat the CSV download for
 After staff verify the records, reopen the proxy and inspect any Midtrans notifications received during maintenance.
 
 ## Roll back
+
+For v2.22.0, put the site into maintenance mode, stop the app, and take a fresh database backup. Rehearse the saved v2.21.0 image against an isolated copy of the current database before switching back. Keep the new table, booking columns and migration history intact. Verify recent bookings, receipt IDs, refunds and review notes. The older app can show the individual appointments but has no waiting list, weekly scheduling or system health page. Plan how staff will handle outstanding requests during the rollback. Restoring a pre-upgrade backup would discard later bookings and payments.
+
+If only the optional local backup status is affected, check the host report and the read-only mount before considering a rollback. To disable the report in the app, omit `-f docker-compose.health.yml` and recreate the app using the same project and image. Keep scheduled backups and recovery checks running.
 
 For v2.21.0, first stop the app in maintenance mode and preserve a fresh backup and the current ledger. If the problem is limited to automatic checks, disable them as described above. Version 2.20.1 cannot read the new `EXPIRED_DEPOSIT` review reason. Check for affected rows with `SELECT count(*) FROM bookings WHERE midtrans_review_reason::text = 'EXPIRED_DEPOSIT';`. If any exist, keep the clinic in maintenance mode and fix forward. Never clear review reasons to force a downgrade.
 

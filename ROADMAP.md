@@ -1,10 +1,10 @@
 # NexCal roadmap
 
-## 2.21.0 — self-hosted clinics
+## 2.22.0 — self-hosted clinics
 
 One installation serves one independent practice. The patient chooses a practitioner and time. Staff follow the appointment and collect its balance. The owner reviews individual receipts and gross receipts for the practice.
 
-| Available in the 2.21 release line | What a clinic can do |
+| Available in the 2.22 release line | What a clinic can do |
 |---|---|
 | Scheduling and Buku Janji | Owners and receptionists can reschedule an upcoming visit with an active practitioner, or transfer one from a deactivated practitioner after the patient agrees. The visit keeps its booking ID and payment history. Set practitioner hours and service buffer times, import blocked times from an ICS calendar, and test the first available appointment from the dashboard. |
 | Payments | Collect a Midtrans deposit, settle the balance at the cashier, and review the two receipts on one booking. Owners can find upcoming visits with missing checkout links from their dashboard, recover a link on the original booking, and check a payment with Midtrans when a receipt is missing. |
@@ -16,6 +16,9 @@ One installation serves one independent practice. The patient chooses a practiti
 | Operations | Install the tagged container or build from source, create the first owner and recover an existing owner's access from the host. Verify the clinic's HTTPS address and callback URLs, check database readiness, and run the backup, freshness check and restore-drill commands. |
 | Recovery and training | Schedule SSH copies and weekly PostgreSQL restore drills on a recovery host. Receive alerts when a copy or drill fails or becomes overdue. Compare receipt counts, refunds and closing records during a restore drill. |
 | Return visits | Receptionists can open the calendar for the same practitioner and service from an earlier visit. The practice clinic lets staff rehearse choosing an alternative time when the requested slot is full. |
+| Waiting list | Patients can join the queue for a full in-person appointment. Owners and receptionists can contact patients in order and book an opening with their consent. Joining the queue does not hold the slot. |
+| Weekly follow-ups | Owners and receptionists can review 2–12 weeks of in-person appointments, skip conflicts and confirm the agreed dates. The cashier records payment for each visit separately. |
+| System health | Owners can check database access, Midtrans reviews and integration failures. The optional [local backup report](docs/backup-and-restore.md#tampilkan-status-cadangan-kepada-pemilik) shows archive integrity and warns when a backup is over 26 hours old. |
 | Changes from another tab | Patients review the latest appointment before cancelling or rescheduling. Practitioners review it before changing status, and receptionists choose a new time if a colleague has already moved the visit. |
 
 See the [changelog](CHANGELOG.md) for the release history and the [installation guide](README.md#self-hosting-guide) for supported deployment paths.
@@ -24,12 +27,6 @@ See the [changelog](CHANGELOG.md) for the release history and the [installation 
 
 - Staff can preview the online charge and cashier balance while editing a service. The preview uses the same whole-rupiah calculation and payment configuration as the patient booking flow.
 - For daily cash closing, open **Laporan penerimaan**, choose **Harian** and the receipt date, then select **Unduh CSV harian**. The download includes one row per dated receipt in the current view, across all pages. When a booking filter is active, **Unduh CSV reservasi** exports that booking's receipts for the selected day. The gross amount column contains whole rupiah and each timestamp includes its local UTC offset.
-
-## In the source build after v2.21.0
-
-- Owners can review the clinic's database, local backup checks and integration queues under **Kesehatan sistem**.
-- Patients can request a full in-person slot. Receptionists can offer it in queue order once it becomes available.
-- Receptionists and owners can schedule weekly follow-ups, review conflicts and collect payment separately for each visit.
 
 ## Candidates for a future release
 

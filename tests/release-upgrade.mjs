@@ -278,6 +278,62 @@ async function captureEvidence(page, name) {
   if (original) await page.setViewportSize(original);
 }
 
+async function verifyClinicOperations(page, baseline, count, ownerId, boot) {
+  await page.goto(origin + "/admin/health");
+  await page.getByText("Belum dipantau", { exact: true }).waitFor();
+  await page.getByText("NexCal v2.22.0", { exact: true }).waitFor();
+  await captureEvidence(page, "kesehatan-upgrade");
+
+  // A paid appointment from the previous image can have a queue without being displaced.
+  await page.goto(origin + "/admin/waitlist");
+  await page.getByRole("button", { name: "Tambah pasien" }).click();
+  const form = page.getByRole("dialog");
+  await form.getByLabel("Nama pasien").fill("Pasien Antrean Simulasi");
+  await form.getByLabel("Nomor telepon").fill("081200000123");
+  await form.getByLabel("Praktisi dan layanan").selectOption(baseline.booking.service_type_id);
+  await form.getByLabel("Tanggal").fill(baseline.booking.date);
+  await form.getByLabel("Jam yang penuh").selectOption("09:00");
+  await form.getByRole("button", { name: "Masukkan ke daftar" }).click();
+  await page.getByText("Masih penuh", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Buat reservasi" }).count(), 0);
+  assert.deepEqual(snapshot(count), baseline);
+  await captureEvidence(page, "antrean-upgrade");
+
+  await page.goto(origin + "/admin/bookings");
+  await page.getByRole("button", { name: "Detail reservasi " + patient, exact: true }).click();
+  await page.getByRole("button", { name: "Jadwalkan kunjungan berulang" }).click();
+  const series = page.getByRole("dialog", { name: "Kunjungan berulang" });
+  await series.getByLabel("Jumlah minggu").selectOption("2");
+  await series.getByRole("button", { name: "Periksa jadwal" }).click();
+  await series.getByRole("checkbox", { name: /Pasien menyetujui/ }).check();
+  await captureEvidence(page, "kunjungan-upgrade");
+  await series.getByRole("button", { name: "Simpan 2 kunjungan" }).click();
+  await page.getByText("2 kunjungan baru untuk " + patient + " tersimpan.", { exact: true }).waitFor();
+  const verify = () => {
+    assert.equal(sql(`SELECT count(*) FROM waitlist_entries w JOIN bookings b
+      ON w.service_type_id = b.service_type_id AND w.start_time = b.start_time WHERE b.id = '${bookingId}'`), "1");
+    assert.equal(sql(`SELECT string_agg((v.date - b.date)::text, ',' ORDER BY v.date)
+      FROM bookings v JOIN bookings b ON b.id = v.series_source_id WHERE b.id = '${bookingId}'
+      AND v.service_type_id = b.service_type_id AND v.user_id = b.user_id AND v.series_scheduled_for = v.date
+      AND v.status = 'CONFIRMED' AND v.payment_status = 'UNPAID' AND v.total_price = 350000
+      AND v.desk_created_by_id = '${ownerId}' AND v.desk_agreed_at IS NOT NULL
+      AND v.dp_amount = 0 AND v.payment_gateway IS NULL AND v.payment_due_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM payment_receipts WHERE booking_id = v.id)`), "7,14");
+    assert.deepEqual(snapshot(count + 2), baseline);
+  };
+  verify();
+  // Recreate the app with the simulator serving the original paid order again.
+  // A plain restart would retain the missed-webhook order used by the worker test.
+  env.NEXCAL_TEST_MIDTRANS_BOOKING = bookingId;
+  env.NEXCAL_LIFECYCLE_DELIVERY_DISABLED = "true";
+  boot();
+  await waitForPublicWebhook();
+  await callback();
+  verify();
+  console.log(JSON.stringify({ phase: "clinic-operations", waitlist: 1, weeklyVisits: 2, newReceipts: 0,
+    originalReceipts: baseline.receipts.length, originalPaid: baseline.gross, verifiedAfterRestart: true }));
+}
+
 async function openAccount(context, email, secret = password) {
   const page = await context.newPage();
   await page.goto(origin + "/login");
@@ -664,6 +720,9 @@ try {
     "2.20.1": { next: "2.21.0", migrations: [
       "20261214130000_expired_deposit_reviews", "20261214160000_midtrans_reconciliation",
     ] },
+    "2.21.0": { next: "2.22.0", migrations: [
+      "20261214170000_waitlist", "20261214173000_booking_series",
+    ] },
   };
   const upgrade = versions[before.version];
   assert.ok(upgrade, "Unsupported fixture release " + before.version);
@@ -679,7 +738,8 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const closedBeforeUpgrade = before.version === "2.20.1";
+  const checkClinicOperations = before.version === "2.21.0";
+  const closedBeforeUpgrade = before.version === "2.20.1" || checkClinicOperations;
   const concurrentRefund = before.version === "2.20.0" || closedBeforeUpgrade;
   const overpayment = before.version === "2.19.1" || concurrentRefund ? await import("./fixtures/upgrade-overpayment.mjs") : null;
   const refundSource = concurrentRefund ? "MANUAL" : "MIDTRANS";
@@ -818,6 +878,7 @@ try {
           serviceTypeId: first.serviceTypeId, date: first.date, startTime, endTime: new Date(+startTime + 1800000),
           patientName: "Simulasi otomatis", patientPhone: "0000000002", paymentGateway: "MIDTRANS",
           paymentRefId: "fixture-issued", paymentDueAt: new Date(Date.now() + 1800000),
+          ${checkClinicOperations ? "midtransNextCheckAt: new Date(Date.now() + 120000)," : ""}
           totalPrice: 350000, dpAmount: 175000 } });
       })().finally(() => db.$disconnect());
     `);
@@ -841,6 +902,10 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
+  if (checkClinicOperations) {
+    assert.equal(sql("SELECT count(*) FROM waitlist_entries"), "0");
+    assert.equal(sql("SELECT count(*) FROM bookings WHERE desk_agreed_at IS NOT NULL OR desk_created_by_id IS NOT NULL OR series_source_id IS NOT NULL OR series_scheduled_for IS NOT NULL"), "0");
+  }
   const defaults = () => {
     assert.equal(sql("SELECT (SELECT count(*) FROM booking_reminders),(SELECT count(*) FROM payment_refunds),(SELECT count(*) FROM bookings WHERE whatsapp_reminder_opt_in)"),
       oldRefund || lateBefore?.refund || latePaid ? "0|1|0" : "0|0|0");
@@ -984,6 +1049,11 @@ try {
     assert.deepEqual(lateDepositLedger(refundSource), latePaid);
     assert.deepEqual(readOwnerReview(originalOwner), closedReview);
     console.log(JSON.stringify({ phase: "automatic-midtrans-reconciliation", amount: 175000, receipts: 1, retries: 2 }));
+  }
+  if (checkClinicOperations) {
+    await verifyClinicOperations(reportPage, baseline, bookingCount, originalOwner.id, boot);
+    assert.deepEqual(lateDepositLedger(refundSource), latePaid);
+    assert.deepEqual(readOwnerReview(originalOwner), closedReview);
   }
   if (recoveredDatabase) {
     env.POSTGRES_DB = recoveredDatabase;
