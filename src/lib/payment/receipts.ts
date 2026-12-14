@@ -1,7 +1,7 @@
 import type { Prisma, CashierMethod } from "@prisma/client";
 import { lockBookingForStaff } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
-import { expiredBeforeCollection, paymentExpiredReason } from "./deposit-hold";
+import { expiredBeforeCollection, hasExpiredDeposit, paymentExpiredReason, wasPaymentExpired } from "./deposit-hold";
 
 export class PaymentActionError extends Error {}
 
@@ -19,6 +19,7 @@ async function lockBooking(tx: Prisma.TransactionClient, id: string, actorId: st
     select: {
       id: true, status: true, paymentStatus: true, totalPrice: true, dpAmount: true,
       paymentGateway: true, legacyPaymentReview: true, midtransReviewReason: true, paymentDueAt: true,
+      paymentExpiredAt: true, cancelReason: true,
       serviceType: { select: { isVirtual: true } },
       receipts: { select: { source: true, amount: true, receivedAt: true, cashierMethod: true } },
     },
@@ -62,6 +63,7 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
         amount !== (booking.dpAmount || booking.totalPrice) || (providerTime !== null && !Number.isFinite(+providerTime))) {
       throw new Error("Pembayaran tidak sesuai dengan tagihan Midtrans.");
     }
+    const deposit = !booking.legacyPaymentReview && booking.dpAmount > 0 && booking.dpAmount < booking.totalPrice;
     const online = booking.receipts.find(r => r.source === "MIDTRANS");
     if (online) {
       if (online.receivedAt === null && providerTime) {
@@ -71,9 +73,12 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
       }
       // Older installations did not save why a payment was under review. Only
       // an explicit owner status lookup can identify such a settled deposit.
-      if (owner && booking.paymentStatus === "REVIEW" && booking.midtransReviewReason === null &&
-          online.amount === amount && booking.receipts.length === 2 && hasFullCashierPayment(booking)) {
-        await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "OVERPAYMENT" } });
+      if (owner && booking.paymentStatus === "REVIEW" && booking.midtransReviewReason === null && online.amount === amount) {
+        if (booking.receipts.length === 2 && hasFullCashierPayment(booking)) {
+          await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "OVERPAYMENT" } });
+        } else if (hasExpiredDeposit(booking)) {
+          await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "EXPIRED_DEPOSIT" } });
+        }
       }
       return { confirmed: false };
     }
@@ -85,6 +90,8 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
     const legacyPaymentReview = booking.legacyPaymentReview && received < booking.totalPrice;
     // Confirming an old DP establishes only the online portion of the historical balance.
     const expired = expiredBeforeCollection(booking);
+    const expiredDeposit = deposit && !booking.receipts.length && !booking.midtransReviewReason &&
+      (expired || (wasPaymentExpired(booking) && (booking.paymentExpiredAt !== null || Boolean(owner))));
     const unresolved = expired || booking.status === "CANCELLED" || booking.paymentStatus === "REFUNDED" ||
       (booking.paymentStatus === "REVIEW" && !booking.legacyPaymentReview) || legacyPaymentReview;
     const paymentStatus = unresolved ? "REVIEW" : balanceStatus(received, booking.totalPrice);
@@ -96,8 +103,9 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
       data: {
         paymentStatus, legacyPaymentReview, confirmationRequested: canConfirm && booking.serviceType.isVirtual,
         ...(lateDeposit && { midtransReviewReason: "OVERPAYMENT" }),
+        ...(expiredDeposit && { midtransReviewReason: "EXPIRED_DEPOSIT" }),
         ...(canConfirm && { meetingUrl: null }),
-        ...(expired && { status: "CANCELLED", cancelReason: paymentExpiredReason, paymentUrl: null }),
+        ...(expired && { status: "CANCELLED", cancelReason: paymentExpiredReason, paymentUrl: null, paymentExpiredAt: new Date() }),
         ...(confirmed && { status: "CONFIRMED" }),
       },
     });
@@ -105,19 +113,28 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
   });
 }
 
-export function applyMidtransStatus(bookingId: string, event: "PENDING" | "FAILED" | "EXPIRED" | "REVIEW" | "DENIED_OR_CANCELLED", owner?: OwnerCheck) {
+export function applyMidtransStatus(bookingId: string, event: "PENDING" | "FAILED" | "EXPIRED" | "REVIEW" | "REFUND_NOTICE" | "DENIED_OR_CANCELLED", owner?: OwnerCheck) {
   if (event === "PENDING") return Promise.resolve();
   return prisma.$transaction(async tx => {
     const booking = await lockBooking(tx, bookingId, owner?.ownerId ?? null, owner?.organizationId);
-    if (booking.paymentGateway !== "MIDTRANS" || booking.paymentStatus === "REFUNDED") return;
+    if (booking.paymentGateway !== "MIDTRANS") return;
+    // Refund notifications never post a refund. Keep the manual review and its
+    // audit trail intact, but still escalate a distinct reversal or dispute.
+    if (booking.paymentStatus === "REFUNDED" && event !== "REVIEW" && event !== "DENIED_OR_CANCELLED") return;
+    if (event === "REFUND_NOTICE" && hasExpiredDeposit(booking)) {
+      if (owner && booking.midtransReviewReason === null) {
+        await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "EXPIRED_DEPOSIT" } });
+      }
+      return;
+    }
     const hasOnlineReceipt = booking.receipts.some(r => r.source === "MIDTRANS");
     if (event === "EXPIRED" && booking.status === "PENDING" && !booking.receipts.length &&
         ["UNPAID", "FAILED"].includes(booking.paymentStatus)) {
       await tx.booking.update({ where: { id: bookingId }, data: { status: "CANCELLED", paymentStatus: "FAILED",
-        paymentUrl: null, confirmationRequested: false, cancelReason: paymentExpiredReason } });
+        paymentUrl: null, confirmationRequested: false, cancelReason: paymentExpiredReason, paymentExpiredAt: new Date() } });
       return;
     }
-    if (event === "REVIEW" || (event === "DENIED_OR_CANCELLED" && hasOnlineReceipt)) {
+    if (event === "REVIEW" || event === "REFUND_NOTICE" || (event === "DENIED_OR_CANCELLED" && hasOnlineReceipt)) {
       await tx.booking.update({ where: { id: bookingId }, data: {
         paymentStatus: "REVIEW", midtransReviewReason: "GATEWAY", legacyPaymentReview: false, confirmationRequested: false,
       } });

@@ -48,12 +48,20 @@ export function PaymentDetails({ booking, showCheckout = false }: PaymentDetails
   const refunded = paymentStatus === "REFUNDED";
   const amountRefunded = booking.amountRefunded ?? 0;
   const netReceived = amountReceived - amountRefunded;
+  const overpaid = amountReceived > totalPrice;
+  const cancelledReturn = status === "CANCELLED" && (needsReview || refunded) && amountRefunded > 0;
   const collectible = ["PENDING", "CONFIRMED", "COMPLETED"].includes(status);
   const isDeposit = dpAmount > 0 && dpAmount < totalPrice;
   const initialCharge = isDeposit ? dpAmount : totalPrice;
   const remaining = Math.max(0, totalPrice - amountReceived);
   const canCheckout = status === "PENDING" && paymentStatus === "UNPAID" && amountReceived === 0 && initialCharge > 0;
   const label = paymentLabels[paymentStatus] ?? paymentStatus;
+  let reviewHint = "Jumlah akhir masih perlu diverifikasi.";
+  if (showCheckout && status === "CANCELLED" && amountReceived > 0) {
+    reviewHint = cancelledReturn
+      ? "Klinik masih meninjau pengembalian dana Anda."
+      : "Pembayaran Anda sudah tercatat. Hubungi klinik untuk menyepakati jadwal atau penyelesaian pembayaran sebelum memesan kembali.";
+  }
   const statusColor = needsReview || paymentStatus === "FAILED"
     ? "text-[var(--nc-danger)]"
     : paymentStatus === "PAID" || paymentStatus === "PARTIAL" ? "text-[var(--nc-accent)]" : "text-[var(--nc-muted)]";
@@ -63,12 +71,12 @@ export function PaymentDetails({ booking, showCheckout = false }: PaymentDetails
       <p className={`inline-flex items-center gap-2 font-semibold ${statusColor}`}><span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />{label}</p>
       <dl className="space-y-1.5">
         <Amount label="Total layanan" value={totalPrice} />
-        {amountReceived > totalPrice ? (
+        {overpaid || cancelledReturn ? (
           <>
             <Amount label="Penerimaan bruto" value={amountReceived} />
             <Amount label="Pengembalian dana" value={amountRefunded} />
             <Amount label="Penerimaan bersih" value={netReceived} />
-            <Amount label="Sisa kelebihan" value={Math.max(0, netReceived - totalPrice)} />
+            {overpaid && <Amount label="Sisa kelebihan" value={Math.max(0, netReceived - totalPrice)} />}
             {collectible && paymentStatus === "PAID" && <Amount label="Sisa pembayaran" value={remaining} />}
           </>
         ) : needsReview ? (
@@ -81,9 +89,7 @@ export function PaymentDetails({ booking, showCheckout = false }: PaymentDetails
           </>
         )}
       </dl>
-      {needsReview && <p className="text-xs text-[var(--nc-muted)]">{showCheckout && status === "CANCELLED" && amountReceived > 0
-        ? "Pembayaran Anda sudah tercatat. Hubungi klinik untuk menyepakati jadwal atau penyelesaian pembayaran sebelum memesan kembali."
-        : "Jumlah akhir masih perlu diverifikasi."}</p>}
+      {needsReview && <p className="text-xs text-[var(--nc-muted)]">{reviewHint}</p>}
       {showCheckout && canCheckout && (
         booking.paymentUrl ? (
           <a href={booking.paymentUrl} target="_blank" rel="noopener noreferrer" className="pt-primary mt-3 w-full">

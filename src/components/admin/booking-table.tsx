@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { checkMidtransStatusAction, closeOverpaymentAction, updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
+import { checkMidtransStatusAction, closeExpiredDepositAction, closeOverpaymentAction, updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
 import { PaymentDetails, formatRupiah } from "@/components/booking/payment-details";
 import { format } from "date-fns";
 import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
@@ -137,24 +137,27 @@ function MidtransStatusCheck({ booking, keepInDetail }: {
 
 type KeepInDetail = (row: BookingWithService, reviewError?: string) => void;
 
-function OverpaymentReview({ booking, timeZone, keepInDetail }: {
+function PaymentReview({ booking, timeZone, keepInDetail }: {
   booking: BookingWithService; timeZone: string; keepInDetail: KeepInDetail;
 }) {
   const router = useRouter();
   const [note, setNote] = useState("");
   const [pending, start] = useTransition();
   const hintId = useId();
-  const review = booking.overpaymentReview;
+  const expired = Boolean(booking.expiredDepositState || booking.expiredDepositReview);
+  const review = booking.expiredDepositReview ?? booking.overpaymentReview;
+  const canClose = expired ? booking.expiredDepositState === "READY" : booking.canCloseOverpayment;
   const netReceived = booking.amountReceived - booking.amountRefunded;
-  if (!review && (booking.paymentStatus !== "REVIEW" || booking.amountReceived <= booking.totalPrice)) return null;
+  if (!expired && !review && (booking.paymentStatus !== "REVIEW" || booking.amountReceived <= booking.totalPrice)) return null;
 
   function closeReview() {
     const trimmed = note.trim();
-    if (!trimmed || pending || !booking.canCloseOverpayment || review) return;
+    if (!trimmed || pending || !canClose || review) return;
     keepInDetail(booking);
     start(async () => {
       try {
-        const result = await closeOverpaymentAction(booking.id, trimmed);
+        const close = expired ? closeExpiredDepositAction : closeOverpaymentAction;
+        const result = await close(booking.id, trimmed);
         if (result.success) keepInDetail(result.booking);
         else keepInDetail(booking, result.error);
       } catch {
@@ -165,26 +168,33 @@ function OverpaymentReview({ booking, timeZone, keepInDetail }: {
   }
 
   return <section>
-    <h3>Peninjauan kelebihan pembayaran</h3>
+    <h3>{expired ? "Peninjauan DP terlambat" : "Peninjauan kelebihan pembayaran"}</h3>
     {review ? <div className="space-y-1 [overflow-wrap:anywhere]" role="status">
       <strong>{booking.paymentStatus === "REVIEW" ? "Peninjauan sebelumnya ditutup" : "Peninjauan ditutup"}</strong>
       <p>{review.reviewedByName} · {reminderTimestamp(review.reviewedAt, timeZone)}</p>
       <p className="whitespace-pre-wrap">{review.note}</p>
     </div> : <>
-      {netReceived !== booking.totalPrice && <p>Periksa jumlah pengembalian dana pada kuitansi asal.</p>}
-      {netReceived === booking.totalPrice && !booking.canCloseOverpayment && booking.paymentGateway === "MIDTRANS" &&
+      {booking.expiredDepositState === "REFUND" && <p>
+        DP masuk setelah batas pembayaran. Pengembalian yang belum tercatat sebesar {formatRupiah(netReceived)}.
+        Catat dana yang sudah dikembalikan pada kuitansi Midtrans.
+      </p>}
+      {!expired && netReceived !== booking.totalPrice && <p>Periksa jumlah pengembalian dana pada kuitansi asal.</p>}
+      {(booking.expiredDepositState === "CHECK" ||
+        (!expired && netReceived === booking.totalPrice && !canClose && booking.paymentGateway === "MIDTRANS")) &&
         <p>Periksa status Midtrans untuk memverifikasi pembayaran ini.</p>}
       <Link href={`/admin/reports?booking=${encodeURIComponent(booking.id)}`} className="ops-detail-trigger">
         Penerimaan dan pengembalian
       </Link>
-      {booking.canCloseOverpayment && <form className="space-y-2" onSubmit={event => { event.preventDefault(); closeReview(); }}>
+      {canClose && <form className="space-y-2" onSubmit={event => { event.preventDefault(); closeReview(); }}>
         <label className="block font-medium">
           Catatan peninjauan
           <textarea className="mt-1 block w-full rounded-lg border border-[var(--nc-line)] px-3 py-2 font-normal"
             value={note} onChange={event => setNote(event.target.value)} rows={3} maxLength={500}
             required disabled={pending} aria-describedby={hintId} />
         </label>
-        <p id={hintId}>Catatan wajib diisi, maksimal 500 karakter. Setelah ditutup, pembayaran ditandai lunas.</p>
+        <p id={hintId}>Catatan wajib diisi, maksimal 500 karakter. {expired
+          ? "DP sudah dikembalikan sepenuhnya. Menutup peninjauan tidak mengaktifkan kembali reservasi ini."
+          : "Setelah ditutup, pembayaran ditandai lunas."}</p>
         <button type="submit" className="ops-primary" disabled={pending || !note.trim()}>
           {pending ? "Menyimpan…" : "Tutup peninjauan"}
         </button>
@@ -234,12 +244,12 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
       </section>
       {!reviewFirst && scheduleForm}
       <section><h3>Pembayaran</h3><PaymentDetails booking={booking} />
-        {keepCheckedInDetail && booking.paymentGateway === "MIDTRANS" && <>
+        {keepCheckedInDetail && booking.paymentGateway === "MIDTRANS" && booking.paymentStatus !== "REFUNDED" && <>
           <MidtransCheckoutLink booking={booking} keepInDetail={keepCheckedInDetail} />
           <MidtransStatusCheck booking={booking} keepInDetail={keepCheckedInDetail} />
         </>}
       </section>
-      {keepCheckedInDetail && <OverpaymentReview booking={booking} timeZone={timeZone} keepInDetail={keepCheckedInDetail} />}
+      {keepCheckedInDetail && <PaymentReview booking={booking} timeZone={timeZone} keepInDetail={keepCheckedInDetail} />}
       {reviewError && <div className="mb-3 text-[var(--nc-danger)]" role="alert">{reviewError}</div>}
       {reviewFirst && scheduleForm}
       {booking.transfers.length > 0 && <section><h3>Riwayat pengalihan</h3>
@@ -716,6 +726,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
   }
   const transfer = canManageSchedule && bookings.find(b => b.id === transferId && b.canTransferAtDesk);
   function cancellationNote(booking: BookingWithService) {
+    if (booking.paymentStatus === "REFUNDED") return "Dana sudah dikembalikan. Reservasi tetap dibatalkan.";
     if (role === "OWNER" && booking.status === "CANCELLED" && booking.canRetryMidtransCheckout) {
       return "Batas pembayaran sudah lewat. NexCal akan memeriksa ketersediaan jadwal saat tautan dibuat ulang.";
     }

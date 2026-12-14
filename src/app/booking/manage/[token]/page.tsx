@@ -32,9 +32,11 @@ export default async function ManageBookingPage({ params }: { params: Promise<{ 
       <PatientHeader clinic={booking.user.clinicName} />
       <main className="pt-frame pt-portal">
         <header className="pt-portal-intro"><h1 className="pt-title">Reservasi Anda.</h1><span className="pt-status" data-status={booking.status}>{statusLabels[booking.status] || booking.status}</span></header>
-        {booking.cancelReason && <p className="pt-notice-error">{booking.paymentStatus === "REVIEW" && booking.amountReceived > 0
-          ? "Jadwal ini sudah dibatalkan. Lihat rincian pembayaran di bawah."
-          : `Alasan pembatalan: ${booking.cancelReason}`}</p>}
+        {booking.cancelReason && (booking.paymentStatus === "REFUNDED"
+          ? <p className="pt-note">Dana Anda sudah dikembalikan. Reservasi ini tetap dibatalkan.</p>
+          : <p className="pt-notice-error">{booking.paymentStatus === "REVIEW" && booking.amountReceived > 0
+            ? "Jadwal ini sudah dibatalkan. Lihat rincian pembayaran di bawah."
+            : `Alasan pembatalan: ${booking.cancelReason}`}</p>)}
         <div className="pt-portal-grid">
           <section className="pt-sheet" aria-label="Detail reservasi">
             <div className="pt-appointment">

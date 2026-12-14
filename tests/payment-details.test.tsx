@@ -35,6 +35,27 @@ test("a received deposit shows its remaining balance and cannot be charged again
   assert.doesNotMatch(result, /Bayar DP/);
 });
 
+test("a cancelled visit shows the actual deposit and returns without offering a new payment", () => {
+  const late = { status: "CANCELLED", totalPrice: 350000, dpAmount: 175000, amountReceived: 175000, paymentStatus: "REVIEW" };
+  assert.match(receipt(late), /Penerimaan tercatat Rp\s*175\.000/);
+  const partial = receipt({ ...late, amountRefunded: 100000 });
+  assert.match(partial, /Pengembalian dana Rp\s*100\.000/);
+  assert.match(partial, /Penerimaan bersih Rp\s*75\.000/);
+  const pending = receipt({ ...late, amountRefunded: 175000 });
+  assert.match(pending, /Perlu rekonsiliasi/);
+  assert.doesNotMatch(pending, /menyepakati jadwal/);
+  for (const showCheckout of [false, true]) {
+    const closed = { ...booking, ...late, paymentStatus: "REFUNDED", amountRefunded: 175000 };
+    const html = renderToStaticMarkup(<PaymentDetails booking={closed} showCheckout={showCheckout} />);
+    const text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    assert.match(text, /Dikembalikan/);
+    assert.match(text, /Penerimaan bruto Rp\s*175\.000/);
+    assert.match(text, /Pengembalian dana Rp\s*175\.000/);
+    assert.match(text, /Penerimaan bersih Rp\s*0\b/);
+    assert.doesNotMatch(html, /href=|Sisa pembayaran|Sisa kelebihan|Bayar DP|Bayar sekarang|Hubungi klinik|rekonsiliasi|diverifikasi/);
+  }
+});
+
 test("a missing Midtrans checkout directs the patient to request a link from the clinic", () => {
   assert.match(receipt({ paymentUrl: "" }), /Hubungi klinik untuk meminta tautan pembayaran/);
   assert.match(receipt({ paymentGateway: "MANUAL", paymentUrl: "" }), /Hubungi pengelola untuk membayar langsung/);

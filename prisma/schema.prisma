@@ -95,6 +95,7 @@ model User {
   recordedCashClosings   DailyCashClosing[] @relation("RecordedCashClosings")
   cashClosingReviews     DailyCashClosingReview[]
   overpaymentReviews     OverpaymentReview[]
+  expiredDepositReviews  ExpiredDepositReview[]
 
   @@map("users")
 }
@@ -192,12 +193,14 @@ model Booking {
   totalPrice      Int           @default(0) @map("total_price")       // Jumlah yang harus dibayar (Rupiah)
   dpAmount        Int           @default(0) @map("dp_amount")         // Jumlah DP (Rupiah)
   paymentDueAt    DateTime?     @map("payment_due_at") @db.Timestamptz(3)
+  paymentExpiredAt DateTime?    @map("payment_expired_at") @db.Timestamptz(3)
   paymentGateway  String?       @map("payment_gateway")              // 'MIDTRANS', 'XENDIT', dll
   paymentRefId    String?       @map("payment_ref_id")               // Token checkout Snap, berbeda dari order_id
   paymentUrl      String?       @map("payment_url")                  // Redirect URL pembayaran
   legacyPaymentReview Boolean   @default(false) @map("legacy_payment_review")
   midtransReviewReason MidtransReviewReason? @map("midtrans_review_reason")
   overpaymentReview OverpaymentReview?
+  expiredDepositReview ExpiredDepositReview?
   receipts        PaymentReceipt[]
 
   // Metadata
@@ -350,6 +353,20 @@ model PaymentRefund {
 enum MidtransReviewReason {
   OVERPAYMENT
   GATEWAY
+  EXPIRED_DEPOSIT
+}
+
+model ExpiredDepositReview {
+  bookingId      String    @id @map("booking_id")
+  booking        Booking   @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  reviewedById   String?   @map("reviewed_by_id")
+  reviewedBy     User?     @relation(fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedByName String    @map("reviewed_by_name")
+  reviewedAt     DateTime  @default(now()) @map("reviewed_at") @db.Timestamptz(3)
+  note           String    @db.VarChar(500)
+  amount         Int
+
+  @@map("expired_deposit_reviews")
 }
 
 model OverpaymentReview {

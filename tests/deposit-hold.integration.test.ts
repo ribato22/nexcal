@@ -32,6 +32,7 @@ test("an expired online reservation releases its slot and late settlement never 
   await Promise.all([recordMidtransPayment(old.id, 175000, new Date()), recordMidtransPayment(old.id, 175000, new Date())]);
   const reviewed = await prisma.booking.findUniqueOrThrow({ where: { id: old.id }, include: { receipts: true } });
   assert.deepEqual([reviewed.status, reviewed.paymentStatus, reviewed.receipts.map(r => r.amount)], ["CANCELLED", "REVIEW", [175000]]);
+  assert.equal(reviewed.midtransReviewReason, "EXPIRED_DEPOSIT");
   await recordMidtransPayment(replacement.id, 175000, new Date());
   await expireDepositHolds(prisma, scope);
   assert.equal(await prisma.booking.count({ where: { ...scope, status: "CONFIRMED" } }), 1);
@@ -46,4 +47,5 @@ test("an expired online reservation releases its slot and late settlement never 
   await Promise.all([recordMidtransPayment(late.id, 175000, new Date()), expireDepositHolds(prisma, scope)]);
   const outcome = await prisma.booking.findUniqueOrThrow({ where: { id: late.id }, include: { receipts: true } });
   assert.deepEqual([outcome.status, outcome.paymentStatus, outcome.receipts.length], ["CANCELLED", "REVIEW", 1]);
+  assert.equal(outcome.midtransReviewReason, "EXPIRED_DEPOSIT");
 });

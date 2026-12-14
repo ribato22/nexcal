@@ -111,7 +111,7 @@ export async function openBookingCheckout(bookingId: string, ownerId?: string) {
       dueAt = new Date(Math.min(+addMinutes(new Date(), minutes), +booking.startTime));
       // Reacquire the original slot (including the DB overlap constraint) before asking Snap to take money.
       await tx.booking.update({ where: { id: bookingId }, data: {
-        status: "PENDING", paymentStatus: "UNPAID", cancelReason: null, paymentDueAt: dueAt,
+        status: "PENDING", paymentStatus: "UNPAID", cancelReason: null, paymentDueAt: dueAt, paymentExpiredAt: null,
       } });
     }
 

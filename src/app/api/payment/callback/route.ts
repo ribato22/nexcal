@@ -39,6 +39,7 @@ export async function POST(request: NextRequest) {
       case "FAILED":
       case "EXPIRED":
       case "DENIED_OR_CANCELLED":
+      case "REFUND_NOTICE":
       case "REVIEW":
         await applyMidtransStatus(booking.id, verified.status);
         break;
