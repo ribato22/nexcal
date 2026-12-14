@@ -259,3 +259,20 @@ node --import tsx --test tests/backup-restore.integration.test.ts
 ```
 
 The test restores a paid booking with one Rp175,000 Midtrans receipt and one Rp175,000 cashier receipt into a separate PostgreSQL 16 database. It checks the original timestamps, Rp350,000 gross, refund, Rp5,000 drawer shortage and recorded review. It also checks receipt constraints, access to the report, and how the command handles older schemas and mismatched counts.
+
+## Rehearse full clinic recovery before a release
+
+The weekly drill restores a clinic backup into isolated PostgreSQL. The release test starts the full application using disposable, simulated data with outbound delivery disabled. It requires no patient data or live payment credentials. CI runs it on pull requests and on `main`, then repeats it on the tagged image before publication. A failure blocks the release.
+
+From the repository root, use Docker Compose, Node.js 22, Chrome, OpenSSL and a POSIX shell. The following commands build a local image for the rehearsal.
+
+```sh
+npm ci --ignore-scripts
+docker pull postgres:16-alpine
+docker build -t nexcal:recovery-test .
+NEXCAL_SMOKE_IMAGE=nexcal:recovery-test node --test tests/clinic-recovery.docker.test.mjs
+```
+
+The test backs up the simulated clinic, stops the source, and restores the backup into an empty PostgreSQL 16 volume in a second Compose project. It verifies owner and receptionist sign-in and opens the original HTTPS patient link in a fresh browser session without signing in.
+
+The cashier collected Rp350,000 before a late Rp175,000 deposit arrived. After one Rp175,000 refund, the owner closed the case. The test replays two signed notifications against the local Midtrans callback and checks that the case stays closed with two receipts, one refund and Rp350,000 net.

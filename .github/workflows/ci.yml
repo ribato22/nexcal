@@ -124,6 +124,10 @@ jobs:
         env:
           NEXCAL_SMOKE_IMAGE: ${{ steps.versioned_image.outputs.image }}
         run: node --test tests/https-first-booking.docker.test.mjs
+      - name: Recover a clinic on a fresh volume and replay the payment notifications
+        env:
+          NEXCAL_SMOKE_IMAGE: ${{ steps.versioned_image.outputs.image }}
+        run: node --test tests/clinic-recovery.docker.test.mjs
 
   publish:
     name: Publish release image
@@ -162,6 +166,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Verify the patient's HTTPS journey on the tagged image
         run: node --test tests/https-first-booking.docker.test.mjs
+      - name: Verify full clinic recovery on the tagged image
+        run: node --test tests/clinic-recovery.docker.test.mjs
       - name: Upgrade a clinic from the verified previous release
         env:
           PREVIOUS_VERSION: '2.20.0'
