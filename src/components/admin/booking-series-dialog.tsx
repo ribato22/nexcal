@@ -1,23 +1,28 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState, useTransition, type ReactNode } from "react";
 import { format, parseISO } from "date-fns";
 import { id } from "date-fns/locale";
-import type { BookingWithService } from "@/actions/admin-bookings";
+import { getSeriesVisitDetail, type BookingWithService } from "@/actions/admin-bookings";
 import { createBookingSeries, previewBookingSeries } from "@/actions/booking-series";
-import { formatRupiah } from "@/components/booking/payment-details";
+import { formatRupiah, paymentLabels } from "@/components/booking/payment-details";
 import { formatBookingTime } from "@/lib/booking-date";
 import { MAX_SERIES_WEEKS } from "@/lib/booking-series";
 import { OperationsDialog } from "./operations-dialog";
 
 type Preview = Extract<Awaited<ReturnType<typeof previewBookingSeries>>, { success: true }>;
-const availability = { busy: "Tidak tersedia", booked: "Sudah dijadwalkan", available: "Tersedia" };
+const availability = { busy: "Tidak tersedia", available: "Tersedia" };
+const visitLabels = {
+  PENDING: "Menunggu konfirmasi", CONFIRMED: "Terjadwal", CANCELLED: "Dibatalkan",
+  COMPLETED: "Selesai", NO_SHOW: "Tidak hadir",
+};
 
-export function BookingSeriesDialog({ booking, timeZone, onClose, onSaved }: {
+export function BookingSeriesDialog({ booking, timeZone, onClose, onSaved, renderDetail }: {
   booking: BookingWithService;
   timeZone: string;
   onClose: () => void;
   onSaved: (count: number) => void;
+  renderDetail: (visit: BookingWithService, close: () => void) => ReactNode;
 }) {
   const [firstDate, setFirstDate] = useState(booking.series?.firstDate ?? "");
   const [count, setCount] = useState(4);
@@ -27,10 +32,25 @@ export function BookingSeriesDialog({ booking, timeZone, onClose, onSaved }: {
   const [error, setError] = useState("");
   const [checking, startCheck] = useTransition();
   const [saving, startSave] = useTransition();
-  const pending = checking || saving;
+  const [detail, setDetail] = useState<BookingWithService | null>(null);
+  const [opening, startOpen] = useTransition();
+  const pending = checking || saving || opening;
   const plan = { bookingId: booking.id, serviceTypeId: booking.returnVisitServiceId,
     scheduleRevision: booking.scheduleRevision, sourceVersion: booking.series?.sourceVersion, firstDate, count };
   const available = preview?.days.some(day => day.status === "available");
+
+  function openVisit(id: string) {
+    setError("");
+    startOpen(async () => {
+      try {
+        const visit = await getSeriesVisitDetail(booking.id, id);
+        if (visit) setDetail(visit);
+        else reset("Kunjungan tidak tersedia. Periksa jadwal kembali.");
+      } catch {
+        setError("Detail belum dapat dimuat. Periksa koneksi lalu coba lagi.");
+      }
+    });
+  }
 
   function reset(message = "") {
     setAgreed(false);
@@ -101,17 +121,43 @@ export function BookingSeriesDialog({ booking, timeZone, onClose, onSaved }: {
         <form onSubmit={event => { event.preventDefault(); save(); }}>
           <fieldset disabled={pending} className="min-w-0">
             <legend className="mb-1 font-semibold">Pilih tanggal</legend>
-            {preview.days.map(({ date, status }) =>
-              <label key={date} className={`ops-transfer-consent flex min-h-11 items-center gap-2.5 border-b border-[var(--nc-line)] py-2 ${status === "available" ? "cursor-pointer" : "text-[var(--nc-muted)]"}`}>
+            {preview.days.map(({ date, status, visit }) => {
+              const label = format(parseISO(date), "EEE, d MMM yyyy", { locale: id });
+              if (visit) {
+                const moved = visit.date !== date || visit.time !== preview.startTime;
+                const changedService = visit.providerName !== preview.quote.providerName || visit.serviceName !== preview.quote.name;
+                const cancelled = visit.status === "CANCELLED";
+                const payment = cancelled && visit.paymentStatus === "UNPAID" ? null
+                  : visit.totalPrice ? paymentLabels[visit.paymentStatus] : "Gratis";
+                return <div key={date} className="border-b border-[var(--nc-line)]">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2">
+                    <button type="button" className="ops-detail-trigger tabular-nums" aria-haspopup="dialog"
+                      aria-label={"Detail kunjungan " + label} onClick={() => openVisit(visit.id)}>
+                      <time dateTime={date}>{label}</time>
+                    </button>
+                    <span className={`text-xs font-medium ${cancelled ? "text-[var(--nc-danger)]" : ""}`}>
+                      {moved && visit.status === "CONFIRMED" ? "Dipindah" : visitLabels[visit.status]}{payment && " · " + payment}
+                    </span>
+                  </div>
+                  {moved && <p className="pb-2 tabular-nums">
+                    {cancelled ? "Jadwal terakhir" : "Jadwal baru"}{" "}
+                    <time dateTime={visit.date + "T" + visit.time}>{format(parseISO(visit.date), "d MMM yyyy", { locale: id })}, {visit.time}</time>
+                  </p>}
+                  {changedService && <p className="pb-2 [overflow-wrap:anywhere]">{visit.serviceName} · {visit.providerName}</p>}
+                </div>;
+              }
+              return <label key={date} className={`ops-transfer-consent flex min-h-11 items-center gap-2.5 border-b border-[var(--nc-line)] py-2 ${status === "available" ? "cursor-pointer" : "text-[var(--nc-muted)]"}`}>
                 <input type="checkbox" checked={selected.includes(date)} disabled={status !== "available"} onChange={e => {
                   setAgreed(false);
                   setSelected(e.target.checked ? [...selected, date] : selected.filter(value => value !== date));
                 }} />
-                <time dateTime={date} className="tabular-nums">{format(parseISO(date), "EEE, d MMM yyyy", { locale: id })}</time>
+                <time dateTime={date} className="tabular-nums">{label}</time>
                 <span className={`ml-auto text-right text-xs ${status === "available" ? "text-[var(--ops-positive)]" : ""}`}>{availability[status]}</span>
-              </label>)}
+              </label>;
+            })}
           </fieldset>
-          {!available ? <p role="status">Semua tanggal tidak tersedia. Pilih tanggal pertama yang lain.</p> : <>
+          {opening && <p role="status">Memuat detail kunjungan…</p>}
+          {!available ? <p role="status">Tidak ada tanggal yang bisa ditambahkan. Pilih tanggal pertama yang lain.</p> : <>
             <div aria-live="polite">
               <strong>{preview.quote.price ? formatRupiah(preview.quote.price) : "Gratis"} per kunjungan · {preview.quote.duration} menit</strong>
               <p>{preview.quote.price > 0 && "Bayar di kasir pada tiap kunjungan. "}Jadwal dan pembayaran awal tetap sama.</p>
@@ -127,5 +173,6 @@ export function BookingSeriesDialog({ booking, timeZone, onClose, onSaved }: {
         </form>
       </section>}
     </div>
+    {detail && renderDetail(detail, () => setDetail(null))}
   </OperationsDialog>;
 }

@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.22.1
+
+- Pratinjau kunjungan berulang menampilkan jadwal terbaru, pembatalan dan status pembayaran setiap kunjungan. Buka detail untuk memastikan waktu yang benar sebelum menghubungi pasien. Tanggal asal tetap mencegah pembuatan kunjungan ganda.
+- Uji pemulihan Docker memeriksa urutan pasien dalam daftar tunggu, persetujuan kunjungan berulang, perubahan jam, pembatalan dan kuitansi setelah pemulihan ke volume kosong. Uji mingguan juga memeriksa konsistensi data antrean dan kunjungan berulang.
+- Upgrade dari v2.22.0 tidak memerlukan migrasi baru. [Panduan upgrade](https://github.com/ribato22/nexcal/blob/v2.22.1/docs/upgrades.md#upgrade-from-2220-to-2221)
+
 ## 2.22.0
 
 - Pasien dapat memilih **Masuk daftar tunggu** saat jam tatap muka yang diinginkan penuh. Pemilik atau resepsionis menghubungi pasien sesuai urutan antrean untuk layanan dan jam tersebut. Pendaftaran tidak menahan slot. NexCal memeriksa ulang ketersediaan saat petugas menyimpan reservasi.

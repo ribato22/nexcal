@@ -183,7 +183,7 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
       const restored = run("1", "350000", "--paid-bookings", "1", "--receipts", "2", "--refunds", "1",
         "--refund-total", "175000", "--closings", "1", "--closing-variance", "-5000", "--reviews", "1",
         "--overpayment-reviews", "0", "--closed-overpayments", "0", "--net", "175000",
-        "--expired-payment-reviews", "0", "--closed-expired-payments", "0");
+        "--expired-payment-reviews", "0", "--closed-expired-payments", "0", "--waitlist-entries", "0", "--series-visits", "0");
       assert.equal(restored.status, 0, restored.stderr);
       assert.ok(restored.stdout.includes(startTime.trim()));
       assert.match(restored.stdout, /Jumlah reservasi: 1\b/);
@@ -237,12 +237,13 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     const missing = runDrill(beforePayments, "--paid-bookings", "0", "--receipts", "0", "--refunds", "0",
       "--refund-total", "0", "--closings", "0", "--closing-variance", "0", "--reviews", "0",
       "--overpayment-reviews", "0", "--closed-overpayments", "0", "--net", "0",
-      "--expired-payment-reviews", "0", "--closed-expired-payments", "0");
+      "--expired-payment-reviews", "0", "--closed-expired-payments", "0", "--waitlist-entries", "0", "--series-visits", "0");
     assert.equal(missing.status, 1, missing.stderr);
     for (const label of ["Reservasi lunas", "Jumlah kuitansi", "Jumlah pengembalian", "Total pengembalian (IDR)",
       "Jumlah tutup kas", "Total selisih asli tutup kas (IDR)", "Jumlah catatan pemeriksaan",
       "Riwayat penutupan kelebihan bayar", "Kasus kelebihan bayar tetap ditutup", "Penerimaan neto (IDR)",
-      "Riwayat penutupan pembayaran terlambat", "Kasus pembayaran terlambat tetap ditutup"]) {
+      "Riwayat penutupan pembayaran terlambat", "Kasus pembayaran terlambat tetap ditutup",
+      "Entri daftar tunggu", "Kunjungan berulang"]) {
       assert.ok(missing.stdout.split(/\r?\n/).includes(label + ": tidak tersedia"), missing.stdout);
       assert.ok(missing.stderr.split(/\r?\n/).some(line => line.startsWith(label + " ") && line.includes("tidak tersedia")), missing.stderr);
     }
@@ -262,6 +263,13 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     const beforeExpiry = runDrill(dump(), "--overpayment-reviews", "0");
     assert.equal(beforeExpiry.status, 0, beforeExpiry.stderr);
     assert.match(beforeExpiry.stdout, /Riwayat penutupan pembayaran terlambat: tidak tersedia/);
+    for (const name of readdirSync("prisma/migrations").sort()) {
+      if (name > "20261214090000_overpayment_reviews" && name < "20261214170000_waitlist") applyMigration(name);
+    }
+    const beforeSeries = runDrill(dump());
+    assert.equal(beforeSeries.status, 0, beforeSeries.stderr);
+    assert.match(beforeSeries.stdout, /Entri daftar tunggu: tidak tersedia/);
+    assert.match(beforeSeries.stdout, /Kunjungan berulang: tidak tersedia/);
   });
   const target = freshDatabase(t, "restored");
   execFileSync("docker", ["cp", archive, `${target.name}:/tmp/clinic.dump`]);
@@ -319,6 +327,103 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
   } finally {
     await prisma.$disconnect();
   }
+});
+
+test("the restore drill checks waiting patients, consent and weekly visits across schedule changes", { skip: !hasShell }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "nexcal-series-drill-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = freshDatabase(t, "original");
+  migrate(source.url, "deploy");
+  const snapshot = snapshots(root, source);
+  const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: source.url }) });
+  const origin = new Date("2026-01-01T09:00:00Z");
+  const patient = { patientName: "Pasien Uji Seri", patientPhone: "+12025550123" };
+  const when = (day: number) => {
+    const date = new Date(+origin + day * 86400000);
+    return { date, startTime: date, endTime: new Date(+date + 1800000) };
+  };
+  const seed = async () => {
+    const org = await db.organization.create({ data: { name: "Drill", slug: "fixture" } });
+    const other = await db.organization.create({ data: { name: "Other", slug: "other" } });
+    for (const id of ["desk", "original", "replacement"]) {
+      await db.user.create({ data: {
+        id, name: id, email: `${id}@example.invalid`, hashedPassword: "unused", organizationId: org.id,
+        role: id === "desk" ? "RECEPTIONIST" : "STAFF", deactivatedAt: id === "replacement" ? null : when(2).date,
+      } });
+    }
+    const service = (userId: string) => db.serviceType.create({ data: {
+      userId, name: "Kontrol", duration: 30, price: 350000, isActive: userId === "replacement",
+    } });
+    const first = await service("original");
+    const replacement = await service("replacement");
+    const visit = { ...patient, userId: first.userId, serviceTypeId: first.id, totalPrice: 350000, status: "CONFIRMED" as const };
+    await db.booking.create({ data: {
+      ...visit, ...when(0), id: "source", paymentStatus: "PAID", dpAmount: 175000, paymentGateway: "MIDTRANS",
+      receipts: { create: [{ source: "MIDTRANS", amount: 175000, receivedAt: origin },
+        { source: "MANUAL", cashierMethod: "CASH", amount: 175000, receivedAt: origin }] },
+    } });
+    const desk = { ...visit, deskCreatedById: "desk", deskAgreedAt: origin };
+    const series = { ...desk, seriesSourceId: "source" };
+    await db.booking.createMany({ data: [
+      { ...series, ...when(8), id: "moved", seriesScheduledFor: when(7).date,
+        userId: replacement.userId, serviceTypeId: replacement.id, rescheduleCount: 1, deskRescheduleCount: 1 },
+      { ...series, ...when(14), id: "cancelled", seriesScheduledFor: when(14).date, status: "CANCELLED" },
+      { ...series, ...when(21), id: "unchanged", seriesScheduledFor: when(21).date },
+      { ...desk, ...when(28), id: "confirmed-from-queue" },
+    ] });
+    await db.waitlistEntry.createMany({ data: ["+12025550124", "+12025550125"].map(patientPhone => ({
+      patientName: "Pasien Uji Antrean", patientPhone, serviceTypeId: first.id, startTime: when(21).date, organizationId: org.id,
+    })) });
+    const good = snapshot("nexcal-20260101T010001Z-healthy0");
+    const missing = snapshot("missing-queue", "--exclude-table=public.waitlist_entries");
+    await db.waitlistEntry.updateMany({ data: { organizationId: other.id } });
+    const wrongClinic = snapshot("other-clinic");
+    await db.waitlistEntry.updateMany({ data: { organizationId: org.id } });
+    await db.booking.update({ where: { id: "moved" }, data: { deskAgreedAt: null } });
+    const noConsent = snapshot("nexcal-20260101T010000Z-invalid0");
+    await db.booking.update({ where: { id: "moved" }, data: { deskAgreedAt: origin } });
+    await db.booking.update({ where: { id: "cancelled" }, data: { seriesSourceId: null } });
+    const noSource = snapshot("lost-source");
+    await db.booking.update({ where: { id: "cancelled" }, data: { seriesSourceId: "source" } });
+    await db.booking.update({ where: { id: "unchanged" }, data: { seriesScheduledFor: when(22).date } });
+    return { good, missing, wrongClinic, noConsent, noSource, wrongDate: snapshot("wrong-date") };
+  };
+  const { good, missing, wrongClinic, noConsent, noSource, wrongDate } = await seed().finally(() => db.$disconnect());
+  execFileSync("docker", ["stop", "--timeout", "5", source.name]);
+  const expected = ["5", "350000", "--receipts", "2", "--net", "350000", "--waitlist-entries", "2", "--series-visits", "3"];
+  const privateData = /Pasien Uji|1202555012|confirmed-from-queue/;
+  const healthy = runDrill(good, ...expected);
+  assert.equal(healthy.status, 0, healthy.stdout + healthy.stderr);
+  assert.match(healthy.stdout, /Entri daftar tunggu: 2\b/);
+  assert.match(healthy.stdout, /Kunjungan berulang: 3\b/);
+  assert.doesNotMatch(healthy.stdout + healthy.stderr, privateData);
+  const mismatch = runDrill(good, "--waitlist-entries", "1", "--series-visits", "2");
+  assert.equal(mismatch.status, 1, mismatch.stdout);
+  assert.match(mismatch.stderr, /Entri daftar tunggu berbeda/);
+  assert.match(mismatch.stderr, /Kunjungan berulang berbeda/);
+  for (const archive of [missing, wrongClinic, noConsent, noSource, wrongDate]) {
+    await t.test("reject " + basename(archive) + " without expected counts", () => {
+      const result = runDrill(archive);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stderr, archive === missing || archive === wrongClinic ? /daftar tunggu/i : /kunjungan berulang/i);
+      assert.doesNotMatch(result.stdout + result.stderr, privateData);
+    });
+  }
+  await t.test("weekly monitoring fails for missing consent and recovers on the next copy",
+    { skip: process.platform !== "linux" }, () => {
+      const copies = join(root, "recovery");
+      const state = join(root, "state");
+      cpSync(noConsent, join(copies, basename(noConsent)), { recursive: true });
+      const rejected = weekly("run", copies, state);
+      assert.equal(rejected.status, 1, rejected.stdout);
+      assert.match(rejected.stderr, /kunjungan berulang/i);
+      assert.equal(weekly("check", state).status, 1);
+      cpSync(good, join(copies, basename(good)), { recursive: true });
+      const restored = weekly("run", copies, state, ...expected);
+      assert.equal(restored.status, 0, restored.stderr);
+      assert.equal(weekly("check", state).status, 0);
+      assert.doesNotMatch(restored.stdout + readFileSync(join(state, "status.json"), "utf8"), privateData);
+    });
 });
 
 test("a restored overpayment retains the original owner review and net receipts", async t => {

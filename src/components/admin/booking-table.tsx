@@ -857,6 +857,8 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
         ))}
       </div>
       {canManageSchedule && series && <BookingSeriesDialog key={series.id} booking={series} timeZone={timeZone}
+        renderDetail={(visit, close) => <BookingDetail booking={visit} timeZone={timeZone}
+          reception={false} onConflict={setConflictedId} onClose={close} />}
         onClose={() => setSeries(null)} onSaved={count => {
           setNotice(`${count} kunjungan baru untuk ${series.patientName} tersimpan.`); setSeries(null); router.refresh();
         }} />}

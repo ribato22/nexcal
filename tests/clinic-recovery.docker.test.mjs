@@ -11,6 +11,7 @@ import { clinicDocker } from "./fixtures/clinic-docker.mjs";
 import { clinicHttps } from "./fixtures/clinic-https.mjs";
 import { verifyPrivateVisit } from "./fixtures/https-first-booking.mjs";
 import { prepareOverpayment, raceRefunds, closeOverpayment, verifyClosedOverpayment } from "./fixtures/upgrade-overpayment.mjs";
+import { seriesId, seriesPatient, prepareWeeklyVisits, weeklyLedger, verifyRecoveredDesk } from "./fixtures/recovery-weekly.mjs";
 
 const bookingId = "recovery-booking";
 const patientName = "Pasien Simulasi";
@@ -30,7 +31,7 @@ async function prepare(t, directory) {
     services: { app: {
       configs: [{ source: "gateway", target: "/tmp/upgrade-midtrans.cjs" }],
       environment: { NODE_OPTIONS: "--require=/tmp/upgrade-midtrans.cjs", NEXCAL_TEST_MIDTRANS_BOOKING: bookingId,
-        NEXCAL_TEST_MIDTRANS_OVERPAYMENT: expiredId },
+        NEXCAL_TEST_MIDTRANS_OVERPAYMENT: expiredId, NEXCAL_TEST_MIDTRANS_SERIES: seriesId },
     } },
     configs: { gateway: { file: mock } },
   }));
@@ -40,19 +41,21 @@ async function prepare(t, directory) {
   return { ...https, source, target };
 }
 
-// Only credentials, a service and two unpaid visits are seeded. All ledger entries
+// Only credentials, a schedule, a service and three unpaid visits are seeded. All ledger entries
 // must be made by the running application via its actual UI and callback.
 function seed({ compose }, origin) {
   compose(["exec", "-T", "app", "node", "prisma/first-owner.mjs", "--stdin"], JSON.stringify(owner));
   const date = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
   const serviceName = "Konsultasi Simulasi";
   const providerName = "Dr. Simulasi";
-  const data = JSON.stringify({ bookingId, patientName, date, desk, providerName, serviceName, expiredId, expiredName, expiredToken });
+  const data = JSON.stringify({ bookingId, patientName, date, desk, providerName, serviceName, expiredId, expiredName,
+    expiredToken, seriesId, seriesPatient });
   const token = compose(["exec", "-T", "app", "node", "-"], `
     const { PrismaClient } = require("@prisma/client");
     const { PrismaPg } = require("@prisma/adapter-pg");
     const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
-    const { bookingId, patientName, date, desk, providerName, serviceName, expiredId, expiredName, expiredToken } = ` + data + `;
+    const { bookingId, patientName, date, desk, providerName, serviceName, expiredId, expiredName, expiredToken,
+      seriesId, seriesPatient } = ` + data + `;
     (async () => {
       const org = await db.organization.findFirstOrThrow();
       await db.organization.update({ where: { id: org.id }, data: {
@@ -65,6 +68,9 @@ function seed({ compose }, origin) {
       const service = await db.serviceType.create({ data: { userId: doctor.id, name: serviceName, duration: 30,
         price: 350000, dpPercentage: 50 } });
       const startTime = new Date(date + "T09:00:00+07:00");
+      await db.schedule.createMany({ data: [0, 1].map(offset => ({
+        userId: doctor.id, dayOfWeek: (startTime.getDay() + offset) % 7, startTime: "09:00", endTime: "12:00",
+      })) });
       const slot = { userId: doctor.id, serviceTypeId: service.id, date: new Date(date), startTime,
         endTime: new Date(+startTime + 1800000), totalPrice: 350000, dpAmount: 175000, paymentGateway: "MIDTRANS" };
       await db.booking.create({ data: { ...slot, id: expiredId, patientName: expiredName, patientPhone: "0000000001",
@@ -78,6 +84,8 @@ function seed({ compose }, origin) {
       }
       const visit = await db.booking.create({ data: { ...slot, id: bookingId, status: "CONFIRMED",
         patientName, patientPhone: "0000000000" } });
+      await db.booking.create({ data: { ...slot, id: seriesId, patientName: seriesPatient, patientPhone: "0000000002",
+        startTime: new Date(+startTime + 3600000), endTime: new Date(+startTime + 5400000) } });
       console.log(visit.managementToken);
     })().finally(() => db.$disconnect());
   `);
@@ -160,7 +168,7 @@ function expiredLedger({ sql }) {
     'owner', (SELECT id FROM users WHERE role = 'OWNER'),
     'visits', (SELECT count(*) FROM bookings))`));
   const { booking, receipts, refunds, reviews } = state;
-  assert.equal(state.visits, 2);
+  assert.equal(state.visits, 6); // Two reviewed visits, a paid source and three weekly appointments.
   assert.deepEqual(state.occupants, [bookingId]);
   assert.ok(booking.payment_expired_at);
   assert.deepEqual([booking.status, booking.payment_status, booking.midtrans_review_reason, booking.total_price, booking.dp_amount],
@@ -248,7 +256,7 @@ async function verifyDashboard(page, receipts) {
   assert.equal((await card.locator(":scope > strong").innerText()).replace(/\s/g, ""), "Rp" + gross.toLocaleString("id-ID"));
 }
 
-test("a closed overpayment and refunded expired deposit survive clinic loss and signed retries on a fresh HTTPS deployment",
+test("payment reviews, the waiting list and weekly appointments survive clinic loss and signed retries on fresh HTTPS",
   { timeout: 360000 }, async t => {
     const directory = await mkdtemp(join(tmpdir(), "nexcal-recovery-"));
     let setup;
@@ -264,6 +272,7 @@ test("a closed overpayment and refunded expired deposit survive clinic loss and 
     const ca = await readFile(cert);
     const notify = settlement(origin, ca, bookingId);
     const notifyExpired = settlement(origin, ca, expiredId);
+    const notifySeries = settlement(origin, ca, seriesId);
     const fixture = { origin, bookingId, patientName, token: visit.token, concurrentRefund: true, notify };
     try {
       const page = await login(browser, origin, owner);
@@ -276,6 +285,9 @@ test("a closed overpayment and refunded expired deposit survive clinic loss and 
       await closeOverpayment({ ...fixture, page, onClosed() { baseline = ledger(source); } });
       await notifyExpired();
       await closeExpiredVisit(page, origin);
+      await notifySeries();
+      await prepareWeeklyVisits(page, origin, source, visit.date);
+      const weekly = weeklyLedger(source);
       const expired = expiredLedger(source);
       assert.deepEqual(ledger(source), baseline);
       await verifyPrivateVisit(browser, origin, visit);
@@ -296,20 +308,22 @@ test("a closed overpayment and refunded expired deposit survive clinic loss and 
       assert.equal(target.sql("SELECT to_regclass('public.bookings') IS NOT NULL"), "t", "The backup must restore the booking table");
       assert.deepEqual(ledger(target), baseline);
       assert.deepEqual(expiredLedger(target), expired);
+      assert.deepEqual(weeklyLedger(target), weekly);
       startApp(target, setUpstream);
       assert.deepEqual(target.identifyDb(), fresh);
-      t.diagnostic("PostgreSQL 16 baru dipulihkan dari arsip terverifikasi. Tiga kuitansi, dua pengembalian dan kedua riwayat penutupan sesuai.");
+      t.diagnostic("PostgreSQL 16 baru dipulihkan dari arsip terverifikasi. Lima kuitansi, dua pengembalian dan kedua riwayat penutupan sesuai.");
       const restored = await login(browser, origin, owner);
       const receptionist = await login(browser, origin, desk);
       await receptionist.getByRole("button", { name: "Detail reservasi " + patientName, exact: true }).click();
       await receptionist.getByRole("dialog", { name: "Detail reservasi" }).getByText("Lunas", { exact: true }).waitFor();
-      await receptionist.close();
       await verifyPrivateVisit(browser, origin, visit);
       assert.deepEqual(ledger(target), baseline);
       assert.deepEqual(expiredLedger(target), expired);
-      await Promise.all([notify(), notify(), notifyExpired(), notifyExpired()]);
+      await Promise.all([notify(), notify(), notifyExpired(), notifyExpired(), notifySeries(), notifySeries()]);
       await restored.reload();
-      await verifyDashboard(restored, [...baseline.receipts, ...expired.receipts]);
+      await verifyDashboard(restored, [...baseline.receipts, ...expired.receipts, ...weekly.receipts]);
+      await verifyRecoveredDesk(receptionist, origin, visit.date);
+      await receptionist.close();
       await verifyClosedOverpayment({ ...fixture, page: restored });
       await verifyExpiredVisit(browser, origin);
       await restored.goto(origin + "/admin/bookings?payment=REVIEW");
@@ -318,7 +332,11 @@ test("a closed overpayment and refunded expired deposit survive clinic loss and 
       const finalExpired = expiredLedger(target);
       assert.deepEqual(final, baseline);
       assert.deepEqual(finalExpired, expired);
-      t.diagnostic("Login pemilik dan resepsionis, kedua tautan pasien, dan dua webhook ulang per reservasi berhasil.");
+      assert.deepEqual(weeklyLedger(target), weekly);
+      t.diagnostic("Login pemilik dan resepsionis, kedua tautan pasien, dan dua webhook ulang per pesanan berhasil.");
+      t.diagnostic(JSON.stringify({ waitlist: weekly.queue.length, weeklyVisits: weekly.visits.length,
+        seriesSource: seriesId, sourceReceipts: weekly.receipts.length, sourcePaid: weekly.source.total_price,
+        moved: 1, cancelled: 1, newReceipts: 0 }));
       t.diagnostic(JSON.stringify({ image: target.expectedImage, payment: final.booking.payment_status, closures: final.reviews.length,
         receipts: final.receipts.length, gross: final.gross, refunds: final.refunds.length,
         refunded: final.refunds[0].amount, net: final.net, excess: final.excess }));

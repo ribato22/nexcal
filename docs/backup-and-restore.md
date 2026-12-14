@@ -106,7 +106,7 @@ Tambahkan `NEXCAL_HEALTH_DIR` ke `.env` dengan **path absolut** direktori status
 docker compose -f docker-compose.prod.yml -f docker-compose.health.yml up -d --build --wait
 ```
 
-Jika memakai image rilis v2.22.0 yang sudah tersedia di komputer klinik, gunakan perintah berikut.
+Jika memakai image rilis yang sudah tersedia di komputer klinik, gunakan perintah berikut.
 
 ```sh
 docker compose -f docker-compose.prod.yml -f docker-compose.image.yml -f docker-compose.health.yml up -d --no-build --pull never --wait
@@ -239,6 +239,21 @@ sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 1 1750
 
 Tanpa pembanding pun, uji gagal jika riwayat penutupan hilang dari pembayaran kedaluwarsa yang sudah berstatus **Dikembalikan**, kasus dibuka kembali tanpa sengketa, atau pengembalian salah kuitansi meski total neto klinik cocok.
 
+### Periksa daftar tunggu dan kunjungan berulang
+
+Pada cadangan v2.22.0 atau lebih baru, skrip memeriksa apakah layanan setiap entri daftar tunggu masih terkait dengan klinik yang benar dan data kontak terisi. Untuk reservasi dari daftar tunggu dan kunjungan berulang, skrip juga memeriksa petugas serta waktu persetujuan. Setiap kunjungan dalam seri harus merujuk ke reservasi asal pasien di klinik yang sama dan memiliki tanggal awal. Kunjungan yang belum pernah dipindahkan harus tetap pada tanggal itu. Alih praktisi, perubahan tanggal yang tercatat, dan pembatalan tetap sah.
+
+Contoh simulasi ini memiliki dua pasien dalam antrean. Satu reservasi lunas Rp350.000 memiliki tiga kunjungan lanjutan, termasuk satu yang sudah dipindah dan satu yang dibatalkan.
+
+```sh
+sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 4 350000 \
+  --receipts 2 --net 350000 --waitlist-entries 2 --series-visits 3
+```
+
+`--waitlist-entries` menghitung semua entri yang masih tersimpan, termasuk jam yang sudah lewat. `--series-visits` menghitung semua kunjungan lanjutan dalam seri, termasuk yang sudah dibatalkan. Kedua angka ditandai **tidak tersedia** untuk cadangan sebelum v2.22.0. Ringkasan tidak menampilkan identitas pasien.
+
+Tanpa pembanding, uji mingguan memeriksa konsistensi data yang dipulihkan. Untuk mendeteksi entri yang hilang seluruhnya, cocokkan jumlah dengan catatan saat pencadangan. Saat latihan di klinik simulasi, periksa juga urutan pasien dan jam aktual setiap kunjungan.
+
 ### Jadwalkan uji pulih mingguan
 
 Di server pemulihan Linux, jadwalkan pemulihan cadangan lengkap terbaru ke PostgreSQL 16 sementara. Pilih waktu setelah penyalinan SSH dan saat ruang disk cukup untuk satu basis data tambahan. Contoh berjalan setiap Minggu pukul 04.15 waktu server. Tetap aktifkan pemeriksaan usia 26 jam agar operator juga mengetahui jika server klinik berhenti mengirim cadangan baru.
@@ -313,6 +328,8 @@ The test restores a paid booking with one Rp175,000 Midtrans receipt and one Rp1
 
 Separate snapshots cover an overpayment and two expired bookings. The drill checks the original review, receipt and refund records after the source database stops. It rejects a misplaced refund even when the clinic still shows Rp0 net across both expired bookings.
 
+The schedule fixture includes a waiting list, a visit booked from the queue, and three weekly visits. The drill accepts an in-clinic transfer and a cancelled visit. It rejects missing consent, an absent source, a changed date without a recorded move, and waiting patients linked to the wrong clinic.
+
 ## Rehearse full clinic recovery before a release
 
 The weekly drill restores a clinic backup into isolated PostgreSQL. The release test starts the full application using disposable, simulated data with outbound delivery disabled. It requires no patient data or live payment credentials. CI runs it on pull requests and on `main`, then repeats it on the tagged image before publication. A failure blocks the release.
@@ -329,3 +346,5 @@ NEXCAL_SMOKE_IMAGE=nexcal:recovery-test node --test tests/clinic-recovery.docker
 The test backs up the simulated clinic, stops the source, and restores the backup into an empty PostgreSQL 16 volume in a second Compose project. It verifies owner and receptionist sign-in and opens the original HTTPS patient link in a fresh browser session without signing in.
 
 The first booking expired and another patient took the slot. The first patient’s late Rp175,000 deposit was fully refunded, leaving one receipt, one refund and Rp0 net. The second patient paid Rp350,000 at the cashier before a late Rp175,000 deposit arrived. Returning that deposit left two receipts, one refund and Rp350,000 net. The test replays two signed notifications per booking against the local Midtrans callback. Both cases must stay closed and the second patient must keep the slot.
+
+A separate appointment has two waiting patients and three weekly follow-ups. The patient moves one visit to another day at 11.00 and cancels the second. After restoration, the test checks queue order, staff consent records, available slots, the preview at the desk, and the unchanged third visit. The original appointment must remain paid with one Rp175,000 Midtrans receipt and one Rp175,000 cashier receipt, even after replaying its notification twice. The three follow-ups have no receipts.

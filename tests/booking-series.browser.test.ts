@@ -5,7 +5,8 @@ import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { addMinutes, addWeeks, format } from "date-fns";
+import { addDays, addMinutes, addWeeks, format } from "date-fns";
+import { id } from "date-fns/locale";
 import { chromium } from "playwright-core";
 import { createReturnVisitClinic } from "../scripts/seed-return-visit-clinic.cjs";
 import { toDatabaseDate } from "../src/lib/booking-date";
@@ -97,12 +98,50 @@ test("receptionists see weekly conflicts and confirm only the dates agreed with 
       await consent.check();
       await save.click();
       await page.getByText("2 kunjungan baru untuk Ayu Simulasi tersimpan.", { exact: true }).waitFor();
+      // Wait for the refreshed table before changing the visits or navigating away.
+      await page.getByRole("button", { name: "Detail reservasi " + patientName, exact: true }).nth(2).waitFor();
       const created = await prisma.booking.findMany({ where: { seriesSourceId: source.id }, orderBy: { startTime: "asc" }, include: { receipts: true } });
       assert.deepEqual(created.map(b => b.startTime), [dates[0], dates[2]]);
       for (const row of created) {
         assert.deepEqual([row.userId, row.serviceTypeId, row.paymentStatus, row.receipts.length],
           [source.userId, source.serviceTypeId, "UNPAID", 0]);
       }
+      const moved = addMinutes(addDays(dates[0], 1), 60);
+      await prisma.booking.update({ where: { id: created[0].id }, data: {
+        startTime: moved, endTime: addMinutes(moved, 30), date: toDatabaseDate(moved),
+        paymentStatus: "PAID", receipts: { create: { source: "MANUAL", cashierMethod: "CASH", amount: 350000, receivedAt: new Date() } },
+      } });
+      await prisma.booking.update({ where: { id: created[1].id }, data: { status: "CANCELLED" } });
+      const seriesSnapshot = () => prisma.booking.findMany({ where: { seriesSourceId: source.id }, orderBy: { id: "asc" }, include: { receipts: true } });
+      const beforeReview = await seriesSnapshot();
+      // Neither child is on the filtered page. Their details must still be reachable.
+      await page.goto(url + "/admin/bookings?status=COMPLETED");
+      await page.getByRole("button", { name: "Detail reservasi " + patientName, exact: true }).click();
+      await page.getByRole("button", { name: "Jadwalkan kunjungan berulang" }).click();
+      await check.click();
+      await dialog.getByRole("group", { name: "Pilih tanggal" }).waitFor();
+      const text = await dialog.innerText();
+      assert.match(text, /Dipindah/);
+      assert.match(text, /Jadwal baru/);
+      assert.ok(text.includes(format(moved, "d MMM yyyy, HH:mm", { locale: id })));
+      assert.match(text, /Lunas/);
+      assert.match(text, /Dibatalkan/);
+      assert.doesNotMatch(text, /Pasien lain|Sudah dijadwalkan/);
+      assert.equal(await dialog.getByRole("button", { name: /Simpan/ }).count(), 0);
+      const details = dialog.getByRole("button", { name: /Detail kunjungan/ });
+      assert.equal(await details.count(), 2);
+      await details.last().scrollIntoViewIfNeeded();
+      assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth));
+      if (evidence) await page.screenshot({ path: join(evidence, `status-kunjungan-berulang-${screen}.png`),
+        animations: "disabled", style: "nextjs-portal {display:none}" });
+      for (const [index, expected] of [/11:00/, /Dibatalkan/].entries()) {
+        await details.nth(index).click();
+        const detail = page.getByRole("dialog", { name: "Detail reservasi" });
+        await detail.waitFor();
+        assert.match(await detail.innerText(), expected);
+        await detail.getByRole("button", { name: "Tutup detail reservasi" }).click();
+      }
+      assert.deepEqual(await seriesSnapshot(), beforeReview);
       assert.deepEqual(await prisma.booking.findUnique({ where: { id: source.id } }), source);
     });
   }

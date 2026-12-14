@@ -7,6 +7,7 @@ usage() {
   [--paid-bookings N] [--receipts N] [--refunds N] [--refund-total IDR]
   [--net IDR] [--overpayment-reviews N] [--closed-overpayments N]
   [--expired-payment-reviews N] [--closed-expired-payments N]
+  [--waitlist-entries N] [--series-visits N]
   [--closings N] [--reviews N] [--closing-variance IDR]'
 }
 nonnegative() {
@@ -19,6 +20,7 @@ expected_bookings='' expected_gross='' expected_paid='' expected_receipts='' exp
 expected_refund_total='' expected_closings='' expected_reviews='' expected_variance=''
 expected_net='' expected_overpayment_reviews='' expected_closed_overpayments=''
 expected_expired_reviews='' expected_closed_expired=''
+expected_waitlist='' expected_series=''
 while [ "$#" -gt 0 ]; do
   case "$1" in --*) break ;; esac
   if [ -z "$expected_bookings" ]; then
@@ -42,6 +44,7 @@ while [ "$#" -gt 0 ]; do
     --paid-bookings|--receipts|--refunds|--refund-total|--closings|--reviews) nonnegative "$value" "$option" ;;
     --overpayment-reviews|--closed-overpayments) nonnegative "$value" "$option" ;;
     --expired-payment-reviews|--closed-expired-payments) nonnegative "$value" "$option" ;;
+    --waitlist-entries|--series-visits) nonnegative "$value" "$option" ;;
     --closing-variance|--net)
       case "$value" in
         +*) value=${value#+}; nonnegative "$value" "$option" ;;
@@ -60,6 +63,8 @@ while [ "$#" -gt 0 ]; do
     --closed-overpayments) expected_closed_overpayments=$value ;;
     --expired-payment-reviews) expected_expired_reviews=$value ;;
     --closed-expired-payments) expected_closed_expired=$value ;;
+    --waitlist-entries) expected_waitlist=$value ;;
+    --series-visits) expected_series=$value ;;
     --closings) expected_closings=$value ;;
     --reviews) expected_reviews=$value ;;
     --closing-variance) expected_variance=$value ;;
@@ -124,7 +129,9 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
                  AND table_name = 'bookings' AND column_name = 'payment_expired_at') AS has_expiry,
        to_regclass('public.daily_cash_closings') IS NOT NULL AS has_closings,
-       to_regclass('public.daily_cash_closing_reviews') IS NOT NULL AS has_reviews
+       to_regclass('public.daily_cash_closing_reviews') IS NOT NULL AS has_reviews,
+       to_regclass('public.waitlist_entries') IS NOT NULL AS has_waitlist,
+       to_regclass('public._prisma_migrations') IS NOT NULL AS has_migrations
 \gset
 \if :has_status
   SELECT count(*), count(*) FILTER (WHERE payment_status = 'PAID') FROM public.bookings;
@@ -226,6 +233,60 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
 \else
   \echo -|-|0
 \endif
+
+-- Both features shipped in 2.22. A partial schema is not a legacy snapshot.
+SELECT count(*) = 4 AS has_series, count(*) > 0 AS has_desk_columns
+  FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings'
+   AND column_name IN ('desk_created_by_id', 'desk_agreed_at', 'series_source_id', 'series_scheduled_for')
+\gset
+\set desk_migrated false
+\if :has_migrations
+  SELECT EXISTS (SELECT 1 FROM public._prisma_migrations
+                  WHERE migration_name IN ('20261214170000_waitlist', '20261214173000_booking_series')
+                    AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS desk_migrated
+  \gset
+\endif
+SELECT :'has_waitlist'::boolean OR :'has_desk_columns'::boolean OR :'desk_migrated'::boolean AS expect_desk
+\gset
+\if :has_waitlist
+  -- Past requests and inactive services are still legitimate queue history.
+  SELECT count(*), count(*) FILTER (WHERE (
+           p.organization_id = w.organization_id AND btrim(w.patient_name) <> ''
+           AND w.patient_phone ~ '^[+][1-9][0-9]{7,14}$' AND w.start_time IS NOT NULL AND w.created_at IS NOT NULL
+         ) IS NOT TRUE)
+    FROM public.waitlist_entries w
+    LEFT JOIN public.service_types s ON s.id = w.service_type_id
+    LEFT JOIN public.users p ON p.id = s.user_id;
+\elif :expect_desk
+  \echo -|1
+\else
+  \echo -|0
+\endif
+\if :has_series
+  -- Desk visits made from the queue have consent but no series. A transfer can
+  -- change the practitioner, service and date within the same clinic.
+  SELECT count(b.series_source_id), count(*) FILTER (WHERE (
+           b.desk_agreed_at IS NOT NULL AND actor.organization_id = provider.organization_id
+           AND service.user_id = b.user_id AND b.start_time < b.end_time
+           AND ((b.series_source_id IS NULL AND b.series_scheduled_for IS NULL)
+             OR (b.series_source_id IS NOT NULL AND b.series_scheduled_for IS NOT NULL
+                 AND original.id <> b.id AND origin_provider.organization_id = provider.organization_id
+                 AND original.patient_name = b.patient_name AND original.patient_phone = b.patient_phone
+                 AND (b.reschedule_count > 0 OR b.series_scheduled_for = b.date)))
+         ) IS NOT TRUE)
+    FROM public.bookings b
+    LEFT JOIN public.users actor ON actor.id = b.desk_created_by_id
+    LEFT JOIN public.users provider ON provider.id = b.user_id
+    LEFT JOIN public.service_types service ON service.id = b.service_type_id
+    LEFT JOIN public.bookings original ON original.id = b.series_source_id
+    LEFT JOIN public.users origin_provider ON origin_provider.id = original.user_id
+   WHERE b.series_source_id IS NOT NULL OR b.series_scheduled_for IS NOT NULL
+      OR b.desk_created_by_id IS NOT NULL OR b.desk_agreed_at IS NOT NULL;
+\elif :expect_desk
+  \echo -|1
+\else
+  \echo -|0
+\endif
 SQL
 )
 {
@@ -236,6 +297,8 @@ SQL
   read -r reviews
   IFS='|' read -r overpayment_reviews closed_overpayments invalid_overpayments
   IFS='|' read -r expired_reviews closed_expired invalid_expired
+  IFS='|' read -r waitlist invalid_waitlist
+  IFS='|' read -r series invalid_series
 } <<EOF
 $summary
 EOF
@@ -270,6 +333,16 @@ metric 'Riwayat penutupan pembayaran terlambat' "$expired_reviews" "$expected_ex
 metric 'Kasus pembayaran terlambat tetap ditutup' "$closed_expired" "$expected_closed_expired"
 if [ "$invalid_expired" != 0 ]; then
   printf '%s\n' 'Riwayat penutupan pembayaran terlambat tidak lengkap atau tidak cocok dengan pengembalian.' >&2
+  mismatch=1
+fi
+metric 'Entri daftar tunggu' "$waitlist" "$expected_waitlist"
+metric 'Kunjungan berulang' "$series" "$expected_series"
+if [ "$invalid_waitlist" != 0 ]; then
+  printf '%s\n' 'Data daftar tunggu tidak lengkap atau tidak cocok dengan klinik layanan.' >&2
+  mismatch=1
+fi
+if [ "$invalid_series" != 0 ]; then
+  printf '%s\n' 'Data kunjungan berulang atau persetujuan pasien di meja resepsionis tidak konsisten.' >&2
   mismatch=1
 fi
 metric 'Jumlah tutup kas' "$closings" "$expected_closings"
