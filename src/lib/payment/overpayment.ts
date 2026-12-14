@@ -35,8 +35,7 @@ export async function closeOverpayment(bookingId: string, actorId: string, note:
       FOR SHARE OF actor, practitioner FOR UPDATE OF b`;
     if (!owner) throw new PaymentActionError("Reservasi tidak ditemukan atau akses pemilik diperlukan.");
 
-    // Refunds serialize on the receipt, callbacks on the booking. Wait for both
-    // before reading the committed amounts in a fresh statement.
+    // Match the booking-then-receipts lock order used when recording a refund.
     await tx.$queryRaw`SELECT id FROM payment_receipts WHERE booking_id = ${bookingId} ORDER BY id FOR UPDATE`;
     const booking = await tx.booking.findUniqueOrThrow({
       where: { id: bookingId },

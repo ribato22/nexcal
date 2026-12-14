@@ -21,6 +21,7 @@ test("an owner can close only the settled excess on their clinic's booking", asy
   loader.cache[path] = auth;
   t.after(() => { if (previous) loader.cache[path] = previous; else delete loader.cache[path]; });
   const { getBookings, closeOverpaymentAction } = await import("../src/actions/admin-bookings");
+  const { getReceiptReport } = await import("../src/actions/analytics");
   const clinic = await prisma.organization.create({ data: { name: "Klinik simulasi", slug: randomUUID() } });
   const user = (role: "OWNER" | "STAFF" | "RECEPTIONIST", organizationId: string | null = clinic.id) =>
     prisma.user.create({ data: { role, name: role, organizationId, email: randomUUID() + "@example.invalid", hashedPassword: "unused" } });
@@ -52,13 +53,66 @@ test("an owner can close only the settled excess on their clinic's booking", asy
     await recordMidtransPayment(booking.id, 175000, now);
     const receipts = await prisma.paymentReceipt.findMany({ where: { bookingId: booking.id }, orderBy: { source: "asc" } });
     assert.deepEqual(receipts.map(row => [row.source, row.amount]), [["MANUAL", 350000], ["MIDTRANS", 175000]]);
-    const refund = (amount: number) => recordRefund(owner.id, {
+    const refund = async (amount: number) => recordRefund(owner.id, {
+      balanceToken: (await report(booking.id)).balanceToken,
       receiptId: receipts[1].id, requestId: randomUUID(), amount, method: "BANK_TRANSFER",
       reason: "Kelebihan bayar", refundedAt: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
     });
     return { id: booking.id, receipts, refund };
   }
   const read = (id: string) => prisma.booking.findUniqueOrThrow({ where: { id }, include: { overpaymentReview: true } });
+
+  async function report(id: string) {
+    actorId = owner.id;
+    return (await getReceiptReport("", id)).selectedBooking!;
+  }
+
+  for (const otherReceipt of [false, true]) {
+    await t.test("two open forms record one excess return on " + (otherReceipt ? "different receipts" : "one cashier receipt"), async () => {
+      const { id, receipts } = await lateDeposit();
+      const { balanceToken } = await report(id);
+      const requests = [0, otherReceipt ? 1 : 0].map(index => ({
+        receiptId: receipts[index].id, balanceToken, requestId: randomUUID(), amount: 175000, method: "BANK_TRANSFER" as const,
+        reason: "Kelebihan bayar", refundedAt: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
+      }));
+      const actors = [owner.id, provider.id];
+      const results = await Promise.allSettled(requests.map((request, i) => recordRefund(actors[i], request)));
+      assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+      const winner = results.findIndex(result => result.status === "fulfilled");
+      assert.match(String(results.find(result => result.status === "rejected")?.reason), /Saldo reservasi berubah/);
+      const after = await report(id);
+      assert.equal(after.receipts.reduce((net, row) => net + row.amount - row.refunded, 0), 350000);
+      assert.equal(after.excess, 0);
+      const stale = { ...requests[0], requestId: randomUUID(), balanceToken: after.balanceToken, separateRefund: true };
+      await closeOverpayment(id, owner.id, note);
+      await assert.rejects(recordRefund(owner.id, stale), /Saldo reservasi berubah/);
+      await assert.rejects(recordRefund(owner.id, requests[1 - winner]), /Saldo reservasi berubah/);
+      assert.equal(await recordRefund(actors[winner], requests[winner]), requests[winner].requestId);
+      const closed = await read(id);
+      await Promise.all([1, 2, 3].map(() => recordMidtransPayment(id, 175000, now)));
+      assert.deepEqual(await read(id), closed);
+      assert.equal(closed.paymentStatus, "PAID");
+      assert.deepEqual(await prisma.paymentReceipt.findMany({ where: { bookingId: id }, orderBy: { source: "asc" } }), receipts);
+      assert.equal(await prisma.paymentRefund.count({ where: { receipt: { bookingId: id } } }), 1);
+    });
+  }
+
+  await t.test("a fresh form distinguishes an intentional additional return from a duplicate excess return", async () => {
+    const { id, receipts, refund } = await lateDeposit();
+    const request = { requestId: randomUUID(), receiptId: receipts[0].id, amount: 175000, method: "CASH" as const,
+      refundedAt: format(new Date(), "yyyy-MM-dd'T'HH:mm"), reason: "Pengembalian layanan" };
+    await refund(100000);
+    const partial = await report(id);
+    assert.equal(partial.excess, 75000);
+    await assert.rejects(recordRefund(owner.id, { ...request, balanceToken: partial.balanceToken }), /bukti pengembalian/i);
+    await refund(75000);
+    await closeOverpayment(id, owner.id, note);
+    const fresh = { ...request, balanceToken: (await report(id)).balanceToken };
+    await assert.rejects(recordRefund(owner.id, fresh), /bukti pengembalian/i);
+    await assert.rejects(recordRefund(owner.id, { ...fresh, balanceToken: "" }), /Saldo reservasi berubah/);
+    await recordRefund(owner.id, { ...fresh, separateRefund: true });
+    assert.equal(await prisma.paymentRefund.count({ where: { receipt: { bookingId: id } } }), 3);
+  });
 
   await t.test("partial refunds, wrong actors and an empty note cannot clear the queue", async () => {
     const { id, refund, receipts } = await lateDeposit();

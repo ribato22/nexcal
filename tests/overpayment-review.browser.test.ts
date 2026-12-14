@@ -143,6 +143,10 @@ test("an owner refunds a late Midtrans deposit after full cashier payment and cl
   assert.match(await lines.filter({ hasText: "Midtrans" }).innerText(), /Rp\s*175\.000/);
   const reason = "DP Midtrans diterima setelah pelunasan tunai.";
   await report.getByText("Catat pengembalian dana", { exact: true }).click();
+  const draft = await browser.newPage({ ...options, storageState: await page.context().storageState() });
+  await draft.goto(url + "/admin/reports?booking=" + booking.id);
+  await draft.getByText("Catat pengembalian dana", { exact: true }).click();
+  await draft.getByLabel("Jumlah pengembalian").fill("175000");
   await report.getByLabel("Penerimaan asal").selectOption(originals[1].id);
   await report.getByLabel("Jumlah pengembalian").fill("175000");
   await report.getByLabel("Cara pengembalian").selectOption("BANK_TRANSFER");
@@ -157,6 +161,11 @@ test("an owner refunds a late Midtrans deposit after full cashier payment and cl
   await checkAmount(report, "Dikembalikan", 175000);
   await checkAmount(report, "Sisa sebelum biaya", 350000);
   const recorded = await refunds();
+  // A client-side change of period must not silently bind a draft to the updated balance.
+  await draft.getByRole("link", { name: "Harian", exact: true }).click();
+  await draft.getByRole("alert").filter({ hasText: /Saldo reservasi berubah/ }).waitFor();
+  assert.equal(await draft.getByRole("button", { name: "Simpan pengembalian" }).count(), 0);
+  await draft.close();
   assert.deepEqual(recorded.map(r => [r.receiptId, r.method, r.amount]), [[originals[1].id, "BANK_TRANSFER", 175000]]);
   assert.deepEqual(await receipts(), originals);
   assert.deepEqual(await reviews(), []);
@@ -222,4 +231,11 @@ test("an owner refunds a late Midtrans deposit after full cashier payment and cl
   assert.equal(await lines.count(), 2);
   assert.equal(await refundLine.count(), 1);
   await capture(page, "kelebihan-laporan-pengembalian.png", true);
+  await report.getByText("Catat pengembalian dana", { exact: true }).click();
+  await report.getByText("Kelebihan bayar sudah dikembalikan sepenuhnya.", { exact: true }).waitFor();
+  const save = report.getByRole("button", { name: "Simpan pengembalian" });
+  assert.equal(await save.isDisabled(), true);
+  await report.getByRole("checkbox", { name: /bukti untuk pengembalian lain/i }).check();
+  assert.equal(await save.isEnabled(), true);
+  assert.deepEqual(await refunds(), recorded);
 });

@@ -15,6 +15,7 @@ import { pageWindow } from "@/lib/pagination";
 import { getDataScope } from "@/lib/rbac";
 import { receiptPeriodTotals, receiptReportQuery, receiptScope } from "@/lib/payment/receipt-report";
 import { readDailyCashClosing, readMonthlyClosingHistory } from "@/lib/payment/cash-closing";
+import { readRefundBalance } from "@/lib/payment/refunds";
 import {
   startOfMonth,
   endOfMonth,
@@ -269,13 +270,13 @@ export async function getReceiptReport(periodInput = "", bookingId = "", pageInp
         orderBy: [{ receivedAt: "asc" }, { id: "asc" }],
       } },
     }) : null;
-    const byReceipt = selected?.receipts.length ? await tx.paymentRefund.groupBy({
-      by: ["receiptId"], where: { receiptId: { in: selected.receipts.map(r => r.id) } }, _sum: { amount: true },
-    }) : [];
-    const refundBalances = new Map(byReceipt.map(row => [row.receiptId, row._sum.amount ?? 0]));
-    const selectedBooking = selected && {
+    const balance = selected && await readRefundBalance(tx, bookingId);
+    const selectedBooking = selected && balance && {
       operatorId: scope.currentUserId, patientName: selected.patientName, serviceName: selected.serviceType.name,
-      receipts: selected.receipts.map(receipt => ({ ...receipt, refunded: refundBalances.get(receipt.id) ?? 0 })),
+      balanceToken: balance.balanceToken,
+      limitedBalance: selected.receipts.length !== balance.refunded.size,
+      excess: selected.receipts.length === balance.refunded.size ? balance.excess : null,
+      receipts: selected.receipts.map(receipt => ({ ...receipt, refunded: balance.refunded.get(receipt.id) ?? 0 })),
     };
     const closing = daily && !bookingId ? await readDailyCashClosing(tx, scope, period, where.receivedAt.lte) : null;
     const closingHistory = !daily && !bookingId ? await readMonthlyClosingHistory(tx, scope, start, where.receivedAt.lte) : null;

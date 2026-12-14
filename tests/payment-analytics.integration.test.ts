@@ -340,7 +340,7 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     const stamp = new Date(2026, 0, 8, 12);
     const period = format(stamp, "yyyy-MM-dd");
     const dp = await prisma.paymentReceipt.create({ data: { bookingId: visit.id, amount: 175000, source: "MIDTRANS", receivedAt: stamp } });
-    await prisma.booking.update({ where: { id: visit.id }, data: { userId: replacement.id, serviceTypeId: replacement.serviceTypes[0].id } });
+    await prisma.booking.update({ where: { id: visit.id }, data: { userId: replacement.id, serviceTypeId: replacement.serviceTypes[0].id, totalPrice: 348000 } });
     const balance = await prisma.paymentReceipt.create({ data: { bookingId: visit.id, amount: 175000, source: "MANUAL", cashierMethod: "CASH", receivedAt: stamp } });
     const clinic = await getAnalytics();
     assert.deepEqual([departing, replacement].map(p => clinic.providerPerformance.find(row => row.userId === p.id)?.revenue), [175000, 175000]);
@@ -351,13 +351,15 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     assert.ok(exported.split("\r\n").some(line => line.includes(dp.id) && line.includes('"departing"')));
     assert.ok(exported.split("\r\n").some(line => line.includes(balance.id) && line.includes('"replacement"')));
     const { recordRefund, readRecordedRefund } = await import("../src/lib/payment/refunds");
-    const refund = { requestId: randomUUID(), receiptId: dp.id, amount: 1000, method: "PAYMENT_GATEWAY" as const, reason: "Uji atribusi",
+    const refund = { balanceToken: clinicReport.selectedBooking!.balanceToken, requestId: randomUUID(), receiptId: dp.id, amount: 1000, method: "PAYMENT_GATEWAY" as const, reason: "Uji atribusi",
       refundedAt: format(stamp, "yyyy-MM-dd'T'HH:mm") };
     try {
       signedIn = { id: replacement.id, role: "STAFF", organizationId: org.id };
       const received = await getReceiptReport(period, visit.id);
       assert.deepEqual([received.total, received.rows.map(row => row.id)], [175000, [balance.id]]);
       assert.deepEqual(received.selectedBooking?.receipts.map(row => row.id), [balance.id]);
+      assert.equal(received.selectedBooking?.excess, null);
+      assert.equal(received.selectedBooking?.limitedBalance, true);
       assert.equal((await getAnalytics()).revenue.currentMonth, 175000);
       await assert.rejects(() => recordRefund(replacement.id, refund), /tidak ditemukan/);
       signedIn = { id: departing.id, role: "STAFF", organizationId: org.id };
@@ -369,9 +371,19 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
       assert.deepEqual(await readRecordedRefund(replacement.id, lookup), { state: "missing" });
       await prisma.user.update({ where: { id: departing.id }, data: { deactivatedAt: new Date() } });
       await assert.rejects(() => recordRefund(departing.id, refund), /tidak ditemukan/);
-      await recordRefund(owner.id, { ...refund, requestId: randomUUID() });
+      signedIn = { id: owner.id, role: "OWNER", organizationId: org.id };
+      const refreshed = await getReceiptReport(period, visit.id);
+      await recordRefund(owner.id, { ...refund, balanceToken: refreshed.selectedBooking!.balanceToken, requestId: randomUUID() });
       const after = await prisma.paymentRefund.aggregate({ where: { receiptId: dp.id }, _sum: { amount: true } });
       assert.equal(after._sum.amount, 2000);
+      signedIn = { id: replacement.id, role: "STAFF", organizationId: org.id };
+      const stale = { ...refund, receiptId: balance.id, requestId: randomUUID(), separateRefund: true };
+      await assert.rejects(recordRefund(replacement.id, stale), /Saldo reservasi berubah/);
+      const limited = (await getReceiptReport(period, visit.id)).selectedBooking!;
+      assert.equal(limited.excess, null);
+      assert.deepEqual(limited.receipts.map(r => [r.id, r.refunded]), [[balance.id, 0]]);
+      await assert.rejects(recordRefund(replacement.id, { ...stale, balanceToken: limited.balanceToken, separateRefund: false }), /bukti pengembalian/i);
+      await recordRefund(replacement.id, { ...stale, balanceToken: limited.balanceToken });
     } finally { signedIn = { id: owner.id, role: "OWNER", organizationId: org.id }; }
   });
 

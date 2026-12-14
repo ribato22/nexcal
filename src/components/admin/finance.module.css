@@ -137,6 +137,10 @@
 .reviewTrail li { margin-top: .8rem; border-inline-start: 2px solid var(--nc-line); padding-inline-start: .8rem; font-size: .87rem; overflow-wrap: anywhere; }
 .reviewTrail p { white-space: pre-wrap; margin-top: .2rem; }
 .refundForm button:disabled { opacity: .65; cursor: default; }
+.refundForm .separateRefund { display: flex; align-items: center; gap: .6rem; min-height: 44px; cursor: pointer; }
+.refundForm .separateRefund input { width: 1.15rem; min-height: 1.15rem; flex-shrink: 0; accent-color: var(--nc-accent); }
+.refundConflict { margin-top: 1rem; border-left: 3px solid var(--nc-danger); padding-left: 1rem; }
+.refundConflict p { margin-bottom: .65rem; }
 .reportSummary { display: flex; flex-wrap: wrap; overflow: hidden; border: 0; border-radius: 0; }
 .reportTotal { flex: 1.6 1 15rem; }
 .reportTotal > strong { font-size: clamp(2rem,3.4vw,3rem); margin-block: .65rem .5rem; }
