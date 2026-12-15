@@ -270,6 +270,11 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     assert.equal(beforeSeries.status, 0, beforeSeries.stderr);
     assert.match(beforeSeries.stdout, /Entri daftar tunggu: tidak tersedia/);
     assert.match(beforeSeries.stdout, /Kunjungan berulang: tidak tersedia/);
+    applyMigration("20261214170000_waitlist");
+    applyMigration("20261214173000_booking_series");
+    const beforeContact = runDrill(dump(), "--waitlist-entries", "0");
+    assert.equal(beforeContact.status, 0, beforeContact.stderr);
+    assert.match(beforeContact.stdout, /Riwayat penanganan daftar tunggu: tidak tersedia/);
   });
   const target = freshDatabase(t, "restored");
   execFileSync("docker", ["cp", archive, `${target.name}:/tmp/clinic.dump`]);
@@ -374,6 +379,32 @@ test("the restore drill checks waiting patients, consent and weekly visits acros
     await db.waitlistEntry.createMany({ data: ["+12025550124", "+12025550125"].map(patientPhone => ({
       patientName: "Pasien Uji Antrean", patientPhone, serviceTypeId: first.id, startTime: when(21).date, organizationId: org.id,
     })) });
+    const [front, next] = await db.waitlistEntry.findMany({ orderBy: { patientPhone: "asc" } });
+    const event = { entryId: front.id, organizationId: org.id, actorId: "desk",
+      startTime: front.startTime, serviceName: "Kontrol" };
+    const minute = (value: number) => new Date(+origin + value * 60_000);
+    // Both assignments have already expired. The archive must preserve their deadlines.
+    await db.waitlistEvent.createMany({ data: [
+      { ...event, id: "claimed", kind: "CLAIMED", createdAt: origin, expiresAt: minute(15) },
+      { ...event, id: "waiting", kind: "WAITING", createdAt: minute(1), expiresAt: minute(16) },
+      { ...event, entryId: "removed-entry", kind: "REMOVED", createdAt: minute(2) },
+    ] });
+    const pointer = (id: string, lastEventId: string | null) =>
+      db.waitlistEntry.update({ where: { id }, data: { lastEventId } });
+    const lost = snapshot("nexcal-20260101T005959Z-pointer0");
+    await pointer(next.id, "waiting");
+    const switched = snapshot("switched-handler");
+    await pointer(next.id, null);
+    await pointer(front.id, "claimed");
+    const obsolete = snapshot("obsolete-pointer");
+    await pointer(front.id, "waiting");
+    const updateLast = (data: Prisma.WaitlistEventUncheckedUpdateInput) =>
+      db.waitlistEvent.update({ where: { id: "waiting" }, data });
+    await updateLast({ expiresAt: minute(17) });
+    const extended = snapshot("bad-deadline");
+    await updateLast({ expiresAt: minute(16), actorId: "original" });
+    const wrongAgent = snapshot("wrong-agent");
+    await updateLast({ actorId: "desk" });
     const good = snapshot("nexcal-20260101T010001Z-healthy0");
     const missing = snapshot("missing-queue", "--exclude-table=public.waitlist_entries");
     await db.waitlistEntry.updateMany({ data: { organizationId: other.id } });
@@ -386,20 +417,32 @@ test("the restore drill checks waiting patients, consent and weekly visits acros
     const noSource = snapshot("lost-source");
     await db.booking.update({ where: { id: "cancelled" }, data: { seriesSourceId: "source" } });
     await db.booking.update({ where: { id: "unchanged" }, data: { seriesScheduledFor: when(22).date } });
-    return { good, missing, wrongClinic, noConsent, noSource, wrongDate: snapshot("wrong-date") };
+    return { good, missing, wrongClinic, noConsent, noSource, wrongDate: snapshot("wrong-date"),
+      contacts: [lost, switched, obsolete, extended, wrongAgent] };
   };
-  const { good, missing, wrongClinic, noConsent, noSource, wrongDate } = await seed().finally(() => db.$disconnect());
+  const { good, missing, wrongClinic, noConsent, noSource, wrongDate, contacts } = await seed().finally(() => db.$disconnect());
   execFileSync("docker", ["stop", "--timeout", "5", source.name]);
   const expected = ["5", "350000", "--receipts", "2", "--net", "350000", "--waitlist-entries", "2", "--series-visits", "3"];
   const privateData = /Pasien Uji|1202555012|confirmed-from-queue/;
+  for (const archive of contacts) {
+    await t.test("reject waitlist history " + basename(archive) + " even with correct counts", () => {
+      const result = runDrill(archive, ...expected);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stderr, /riwayat penanganan daftar tunggu/i);
+      assert.doesNotMatch(result.stdout + result.stderr, privateData);
+    });
+  }
+  expected.push("--waitlist-events", "3");
   const healthy = runDrill(good, ...expected);
   assert.equal(healthy.status, 0, healthy.stdout + healthy.stderr);
   assert.match(healthy.stdout, /Entri daftar tunggu: 2\b/);
+  assert.match(healthy.stdout, /Riwayat penanganan daftar tunggu: 3\b/);
   assert.match(healthy.stdout, /Kunjungan berulang: 3\b/);
   assert.doesNotMatch(healthy.stdout + healthy.stderr, privateData);
-  const mismatch = runDrill(good, "--waitlist-entries", "1", "--series-visits", "2");
+  const mismatch = runDrill(good, "--waitlist-entries", "1", "--series-visits", "2", "--waitlist-events", "2");
   assert.equal(mismatch.status, 1, mismatch.stdout);
   assert.match(mismatch.stderr, /Entri daftar tunggu berbeda/);
+  assert.match(mismatch.stderr, /Riwayat penanganan daftar tunggu berbeda/);
   assert.match(mismatch.stderr, /Kunjungan berulang berbeda/);
   for (const archive of [missing, wrongClinic, noConsent, noSource, wrongDate]) {
     await t.test("reject " + basename(archive) + " without expected counts", () => {
@@ -413,6 +456,11 @@ test("the restore drill checks waiting patients, consent and weekly visits acros
     { skip: process.platform !== "linux" }, () => {
       const copies = join(root, "recovery");
       const state = join(root, "state");
+      cpSync(contacts[0], join(copies, basename(contacts[0])), { recursive: true });
+      const lostContact = weekly("run", copies, state, ...expected);
+      assert.equal(lostContact.status, 1, lostContact.stdout);
+      assert.match(lostContact.stderr, /riwayat penanganan daftar tunggu/i);
+      assert.equal(weekly("check", state).status, 1);
       cpSync(noConsent, join(copies, basename(noConsent)), { recursive: true });
       const rejected = weekly("run", copies, state);
       assert.equal(rejected.status, 1, rejected.stdout);

@@ -1,5 +1,10 @@
 # NexCal changelog
 
+## 2.23.1
+
+- Uji pemulihan mingguan memeriksa riwayat penanganan daftar tunggu, petugas dan tenggat 15 menit. Tautan ke aktivitas terakhir yang hilang atau tertukar membuat uji gagal meski jumlah pasien masih sama. Tenggat yang sudah lewat tetap sah.
+- Pengelola dapat memperbarui `restore-drill.sh` di server pemulihan saja. Opsi `--waitlist-events` membandingkan jumlah aktivitas pada cadangan yang sudah diketahui isinya. Upgrade dari v2.23.0 tidak memerlukan migrasi baru. [Panduan upgrade](https://github.com/ribato22/nexcal/blob/v2.23.1/docs/upgrades.md#upgrade-from-2230-to-2231)
+
 ## 2.23.0
 
 - Di **Daftar tunggu**, pilih **Saya hubungi** untuk menangani pasien pertama saat jamnya tersedia. Petugas lain melihat siapa yang menangani dan kapan waktunya habis. Slot tetap terbuka untuk pasien umum.

@@ -7,7 +7,7 @@ usage() {
   [--paid-bookings N] [--receipts N] [--refunds N] [--refund-total IDR]
   [--net IDR] [--overpayment-reviews N] [--closed-overpayments N]
   [--expired-payment-reviews N] [--closed-expired-payments N]
-  [--waitlist-entries N] [--series-visits N]
+  [--waitlist-entries N] [--waitlist-events N] [--series-visits N]
   [--closings N] [--reviews N] [--closing-variance IDR]'
 }
 nonnegative() {
@@ -20,7 +20,7 @@ expected_bookings='' expected_gross='' expected_paid='' expected_receipts='' exp
 expected_refund_total='' expected_closings='' expected_reviews='' expected_variance=''
 expected_net='' expected_overpayment_reviews='' expected_closed_overpayments=''
 expected_expired_reviews='' expected_closed_expired=''
-expected_waitlist='' expected_series=''
+expected_waitlist='' expected_events='' expected_series=''
 while [ "$#" -gt 0 ]; do
   case "$1" in --*) break ;; esac
   if [ -z "$expected_bookings" ]; then
@@ -44,7 +44,7 @@ while [ "$#" -gt 0 ]; do
     --paid-bookings|--receipts|--refunds|--refund-total|--closings|--reviews) nonnegative "$value" "$option" ;;
     --overpayment-reviews|--closed-overpayments) nonnegative "$value" "$option" ;;
     --expired-payment-reviews|--closed-expired-payments) nonnegative "$value" "$option" ;;
-    --waitlist-entries|--series-visits) nonnegative "$value" "$option" ;;
+    --waitlist-entries|--waitlist-events|--series-visits) nonnegative "$value" "$option" ;;
     --closing-variance|--net)
       case "$value" in
         +*) value=${value#+}; nonnegative "$value" "$option" ;;
@@ -64,6 +64,7 @@ while [ "$#" -gt 0 ]; do
     --expired-payment-reviews) expected_expired_reviews=$value ;;
     --closed-expired-payments) expected_closed_expired=$value ;;
     --waitlist-entries) expected_waitlist=$value ;;
+    --waitlist-events) expected_events=$value ;;
     --series-visits) expected_series=$value ;;
     --closings) expected_closings=$value ;;
     --reviews) expected_reviews=$value ;;
@@ -262,6 +263,56 @@ SELECT :'has_waitlist'::boolean OR :'has_desk_columns'::boolean OR :'desk_migrat
 \else
   \echo -|0
 \endif
+-- A restored 2.22 queue legitimately lacks contact history. A partial 2.23 schema does not.
+SELECT to_regclass('public.waitlist_events') IS NOT NULL AS has_events,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+                 AND table_name = 'waitlist_entries' AND column_name = 'last_event_id') AS has_pointer
+\gset
+\set contact_migrated false
+\if :has_migrations
+  SELECT EXISTS (SELECT 1 FROM public._prisma_migrations
+                  WHERE migration_name = '20261214190000_waitlist_contact'
+                    AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS contact_migrated
+  \gset
+\endif
+SELECT :'has_events'::boolean AND :'has_pointer'::boolean AS can_check_events,
+       :'has_events'::boolean OR :'has_pointer'::boolean OR :'contact_migrated'::boolean AS expect_events
+\gset
+\if :can_check_events
+  -- Use recorded times, never the time of the drill. Expired assignments are valid history.
+  WITH history AS (
+    SELECT e.*, lag(kind) OVER sequence AS previous_kind, lag(actor_id) OVER sequence AS previous_actor,
+           lag(expires_at) OVER sequence AS previous_expiry, lead(id) OVER sequence AS next_id
+      FROM public.waitlist_events e
+      WINDOW sequence AS (PARTITION BY entry_id ORDER BY created_at, id)
+  )
+  SELECT count(h.id), count(*) FILTER (WHERE (
+    CASE WHEN h.id IS NULL THEN w.last_event_id IS NULL
+    ELSE
+      h.organization_id = u.organization_id AND btrim(h.service_name) <> ''
+      AND (w.id IS NULL OR (h.organization_id = w.organization_id AND h.start_time = w.start_time))
+      AND CASE WHEN h.kind IN ('CLAIMED','TAKEN_OVER','WAITING')
+               THEN h.expires_at = h.created_at + interval '15 minutes'
+               ELSE h.expires_at IS NULL END
+      AND CASE
+        WHEN h.kind = 'CLAIMED' THEN h.previous_kind IS NULL OR h.previous_kind = 'RELEASED'
+        WHEN h.kind = 'TAKEN_OVER' THEN h.previous_expiry IS NOT NULL
+        WHEN h.kind = 'REMOVED' THEN true
+        ELSE h.previous_actor = h.actor_id AND h.previous_expiry > h.created_at
+          AND (h.kind <> 'WAITING' OR h.previous_kind IN ('CLAIMED','TAKEN_OVER'))
+      END
+      AND CASE WHEN h.kind IN ('DECLINED','BOOKED','REMOVED') THEN w.id IS NULL AND h.next_id IS NULL
+               WHEN h.next_id IS NULL THEN w.last_event_id = h.id
+               ELSE w.last_event_id IS DISTINCT FROM h.id END
+    END
+  ) IS NOT TRUE)
+    FROM history h FULL JOIN public.waitlist_entries w ON w.id = h.entry_id
+    LEFT JOIN public.users u ON u.id = h.actor_id;
+\elif :expect_events
+  \echo -|1
+\else
+  \echo -|0
+\endif
 \if :has_series
   -- Desk visits made from the queue have consent but no series. A transfer can
   -- change the practitioner, service and date within the same clinic.
@@ -298,6 +349,7 @@ SQL
   IFS='|' read -r overpayment_reviews closed_overpayments invalid_overpayments
   IFS='|' read -r expired_reviews closed_expired invalid_expired
   IFS='|' read -r waitlist invalid_waitlist
+  IFS='|' read -r events invalid_events
   IFS='|' read -r series invalid_series
 } <<EOF
 $summary
@@ -336,6 +388,11 @@ if [ "$invalid_expired" != 0 ]; then
   mismatch=1
 fi
 metric 'Entri daftar tunggu' "$waitlist" "$expected_waitlist"
+metric 'Riwayat penanganan daftar tunggu' "$events" "$expected_events"
+if [ "$invalid_events" != 0 ]; then
+  printf '%s\n' 'Riwayat penanganan daftar tunggu, petugas atau batas waktunya tidak konsisten.' >&2
+  mismatch=1
+fi
 metric 'Kunjungan berulang' "$series" "$expected_series"
 if [ "$invalid_waitlist" != 0 ]; then
   printf '%s\n' 'Data daftar tunggu tidak lengkap atau tidak cocok dengan klinik layanan.' >&2

@@ -733,6 +733,7 @@ try {
     ] },
     "2.22.0": { next: "2.22.1", migrations: [] },
     "2.22.1": { next: "2.23.0", migrations: ["20261214190000_waitlist_contact"] },
+    "2.23.0": { next: "2.23.1", migrations: [] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -747,7 +748,7 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const hasWaitingList = before.version === "2.22.0" || before.version === "2.22.1";
+  const hasWaitingList = ["2.22.0", "2.22.1", "2.23.0"].includes(before.version);
   const checkClinicOperations = before.version === "2.21.0" || hasWaitingList;
   const closedBeforeUpgrade = before.version === "2.20.1" || checkClinicOperations;
   const concurrentRefund = before.version === "2.20.0" || closedBeforeUpgrade;

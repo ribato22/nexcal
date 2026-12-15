@@ -9,6 +9,22 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.23.0 to 2.23.1
+
+If you already run [weekly restore drills](backup-and-restore.md#jadwalkan-uji-pulih-mingguan), you can update only `scripts/restore-drill.sh` on the recovery host. Install the v2.23.1 script beside `weekly-restore.py`, then run the weekly job and check its status. The clinic can stay online.
+
+For backups from v2.23.0 onward, the drill checks waiting list history, the link to the latest action, the handler and the original 15-minute deadlines. An elapsed deadline remains valid. For a known sample, pass `--waitlist-events N` to compare the total number of actions, including those for patients who left the queue. Omit fixed counts in a routine weekly job. Older backups report this metric as unavailable.
+
+For the app upgrade, keep the existing Compose project, environment, time zone and database volume when you [start the target release](#start-the-target-release). There are no new migrations. To rehearse in a disposable clinic, use the v2.23.1 checkout, Node.js 22, Chrome, Docker Compose and local copies of both NexCal images and `postgres:16-alpine`.
+
+```sh
+npm ci --ignore-scripts
+node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.23.0 ghcr.io/ribato22/nexcal:2.23.1
+NEXCAL_SMOKE_IMAGE=ghcr.io/ribato22/nexcal:2.23.1 node --test tests/clinic-recovery.docker.test.mjs
+```
+
+After restart and repeated payment notifications, verify that the original Rp350.000 booking is still paid with the same two receipts. Check the waiting list order and the weekly appointments.
+
 ## Upgrade from 2.22.x to 2.23.0
 
 Use the existing project, environment file, time zone and database volume when you [start the target release](#start-the-target-release). The migration adds a contact history table and a nullable reference on each waiting list entry. Existing entries keep their original order and begin unassigned. Close older desk tabs and finish any calls already in progress before resuming.
@@ -297,13 +313,13 @@ The script creates a temporary clinic on loopback. On 2.8.0 it records an unpaid
 
 ## Start the target release
 
-These Bash commands install v2.23.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.23.1 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.23.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.23.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.23.1 checkout defaults to `ghcr.io/ribato22/nexcal:2.23.1`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.23.0
-git switch --detach v2.23.0
+git fetch origin tag v2.23.1
+git switch --detach v2.23.1
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait
@@ -321,7 +337,9 @@ After staff verify the records, reopen the proxy and inspect any Midtrans notifi
 
 ## Roll back
 
-For v2.23.0, stop desk activity and take a fresh backup. If you switch to the previous image, preserve the extra table, column and migration history. Older versions do not enforce contact ownership. Assign a single operator to waiting list calls until you return to v2.23.0 and review the queue.
+For v2.23.1, take a fresh backup during maintenance and restart the saved v2.23.0 image with the same volume. The v2.23.1 restore script can stay on the recovery host and continue checking v2.23.0 backups.
+
+For v2.23.0, stop desk activity and take a fresh backup. If you switch to v2.22.1, preserve the extra table, column and migration history. Pause waiting list calls and changes throughout the rollback. The older image can remove an entry without recording how its contact ended, which causes the v2.23.1 recovery drill to reject the backup. Return to v2.23.0 or later and review the queue and active assignments before resuming.
 
 For v2.22.1, take a fresh backup during maintenance and use the saved v2.22.0 image with the same volume. Verify changed weekly visits in their individual booking details because the older series preview shows only the original dates.
 
