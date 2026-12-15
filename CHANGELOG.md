@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.29.0
+
+- Di **Notifikasi**, pilih **Saya tangani** untuk menangani satu kasus WhatsApp selama 10 menit. Gunakan **Serahkan ke antrean** saat berganti sif. Setelah batas waktu, rekan dapat mengambil alih.
+- Tab aktif memperbarui antrean setiap 20 detik. Riwayat menyimpan nama petugas, waktu, dan tindakannya. Mengambil atau menyerahkan kasus tidak mengirim pesan.
+- Upgrade dari v2.28.1 menambah satu migrasi PostgreSQL. [Panduan pergantian petugas](https://github.com/ribato22/nexcal/blob/v2.29.0/docs/reminder-pilot.md#pergantian-petugas) [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.29.0/docs/upgrades.md#upgrade-from-2281-to-2290)
+
 ## 2.28.1
 
 - Docker Compose memberi PostgreSQL waktu hingga 90 detik untuk berhenti dan masa awal 90 detik saat dinyalakan. Aplikasi tetap menunggu koneksi basis data siap.
