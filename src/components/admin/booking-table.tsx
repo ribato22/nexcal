@@ -12,6 +12,7 @@ import { ReceptionReschedule } from "./reception-reschedule";
 import { OperationsDialog } from "./operations-dialog";
 import { BookingTransferDialog } from "./booking-transfer-dialog";
 import { BookingSeriesDialog } from "./booking-series-dialog";
+import { SeriesManagementDialog } from "./series-management-dialog";
 import { MidtransCheckoutLink } from "./midtrans-checkout-link";
 import type { CashierMethod } from "@prisma/client";
 import type { VisitDayFilter } from "@/actions/admin-bookings";
@@ -206,11 +207,12 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   </section>;
 }
 
-function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, onConflict, onTransfer, onSeries, keepCheckedInDetail, reviewError }: {
+function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, onConflict, onTransfer, onSeries, onManageSeries, keepCheckedInDetail, reviewError }: {
   reception: boolean;
   booking: BookingWithService; timeZone: string; onClose: () => void; onRescheduled?: () => void; onTransfer?: () => void;
   onConflict: (bookingId: string | null) => void;
   onSeries?: () => void;
+  onManageSeries?: (visit: BookingWithService) => void;
   keepCheckedInDetail?: KeepInDetail;
   reviewError?: string;
 }) {
@@ -245,6 +247,8 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
           : <p>{booking.user.deactivatedAt
               ? "Praktisi ini sudah nonaktif. Pilih praktisi lain di portal reservasi untuk kunjungan berikutnya."
               : "Layanan ini sudah tidak tersedia pada praktisi tersebut untuk kunjungan berikutnya."}</p>)}
+        {onManageSeries && booking.seriesSourceId && <div><button type="button" className="ops-detail-trigger" aria-haspopup="dialog"
+          onClick={() => onManageSeries(booking)}>Kelola seri</button></div>}
         {onSeries && <div><button type="button" className="ops-detail-trigger" aria-haspopup="dialog"
           onClick={onSeries}>Jadwalkan kunjungan berulang</button></div>}
       </section>
@@ -258,6 +262,14 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
       {keepCheckedInDetail && <PaymentReview booking={booking} timeZone={timeZone} keepInDetail={keepCheckedInDetail} />}
       {reviewError && <div className="mb-3 text-[var(--nc-danger)]" role="alert">{reviewError}</div>}
       {reviewFirst && scheduleForm}
+      {!!booking.seriesChanges?.length && <section><h3>Riwayat perubahan seri</h3>
+        <ul className="ops-transfer-history">{booking.seriesChanges.map((change, index) => <li key={index}>
+          <strong>{change.toStart ? "Jadwal dipindah" : "Kunjungan dibatalkan"}</strong>
+          <p>Jadwal asal · {reminderTimestamp(change.fromStart, timeZone)}</p>
+          {change.toStart && <p>Jadwal baru · {reminderTimestamp(change.toStart, timeZone)}</p>}
+          {change.reason && <p>Alasan · {change.reason}</p>}
+          <p>Persetujuan dicatat oleh {change.actorName} · {reminderTimestamp(change.agreedAt, timeZone)}</p>
+        </li>)}</ul></section>}
       {booking.transfers.length > 0 && <section><h3>Riwayat pengalihan</h3>
         <ul className="ops-transfer-history">{booking.transfers.map((transfer, index) => <li key={index}>
           <strong>{transfer.fromProviderName} → {transfer.toProviderName}</strong>
@@ -722,6 +734,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
   const [detail, setDetail] = useState<{ id: string; checked?: BookingWithService; reviewError?: string } | null>(null);
   const [transferId, setTransferId] = useState<string | null>(null);
   const [series, setSeries] = useState<BookingWithService | null>(null);
+  const [managing, setManaging] = useState<BookingWithService | null>(null);
   // Payment updates can move the open booking out of a filtered list.
   const selected = detail && (bookings.find(b => b.id === detail.id) ?? (role === "OWNER" ? detail.checked : undefined));
   const reviewError = detail?.reviewError;
@@ -753,7 +766,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") router.refresh(); }, 15000);
     return () => window.clearInterval(timer);
   }, [waiting, router]);
-  if (bookings.length === 0 && !selected && !series) {
+  if (bookings.length === 0 && !selected && !series && !managing) {
     if (missingCheckout) return <div className="ops-empty">
       <p>Tidak ada reservasi yang memerlukan tautan pembayaran untuk filter ini.</p>
       <Link className="ops-detail-trigger" href="/admin/bookings">Semua reservasi</Link>
@@ -857,25 +870,33 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
         ))}
       </div>
       {canManageSchedule && series && <BookingSeriesDialog key={series.id} booking={series} timeZone={timeZone}
-        renderDetail={(visit, close) => <BookingDetail booking={visit} timeZone={timeZone}
-          reception={false} onConflict={setConflictedId} onClose={close} />}
+        renderDetail={(visit, close) => !managing && <BookingDetail booking={visit} timeZone={timeZone}
+          reception={false} onConflict={setConflictedId} onClose={close} onManageSeries={setManaging} />}
         onClose={() => setSeries(null)} onSaved={count => {
           setNotice(`${count} kunjungan baru untuk ${series.patientName} tersimpan.`); setSeries(null); router.refresh();
         }} />}
       {transfer && <BookingTransferDialog key={transfer.id} booking={transfer} timeZone={timeZone} onClose={() => setTransferId(null)} onSaved={providerName => {
         setNotice(`Kunjungan ${transfer.patientName} dialihkan ke ${providerName}.`); setTransferId(null); router.refresh();
       }} />}
-      {selected && <BookingDetail key={selected.id} booking={selected} timeZone={timeZone} reception={reception} onConflict={setConflictedId} onClose={() => {
+      {selected && !managing && <BookingDetail key={selected.id} booking={selected} timeZone={timeZone} reception={reception} onConflict={setConflictedId} onClose={() => {
         setDetail(null);
         if (!bookings.some(b => b.id === selected.id)) {
           requestAnimationFrame(() => document.getElementById("booking-list-title")?.focus());
         }
       }}
         keepCheckedInDetail={role === "OWNER" ? keepCheckedInDetail : undefined} reviewError={reviewError}
+        onManageSeries={canManageSchedule ? setManaging : undefined}
         onSeries={canManageSchedule && selected.series ? () => { setSeries(selected); setDetail(null); } : undefined}
         onTransfer={canManageSchedule && selected.canTransferAtDesk ? () => { setTransferId(selected.id); setDetail(null); } : undefined} onRescheduled={canManageSchedule ? () => {
         setNotice(`Jadwal kunjungan ${selected.patientName} telah diperbarui.`); setDetail(null); router.refresh();
       } : undefined} />}
+      {canManageSchedule && managing?.seriesSourceId && <SeriesManagementDialog key={managing.id}
+        booking={managing} sourceId={managing.seriesSourceId} timeZone={timeZone}
+        onClose={() => setManaging(null)} onSaved={message => {
+          setNotice(message); setDetail(null); setSeries(null); setConflictedId(null); router.refresh();
+        }}
+        renderDetail={(visit, close, saved, changed) => <BookingDetail booking={visit} timeZone={timeZone}
+          reception={false} onConflict={changed} onClose={close} onRescheduled={saved} />} />}
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
 import { getDataScope } from "@/lib/rbac";
+import { lockProviderSchedule } from "@/lib/provider-slots";
 
 // ============================================================
 // Schemas
@@ -59,37 +60,16 @@ export async function createDateOverrideAction(
       };
     }
 
-    // Cek duplikasi tanggal (always self-scoped)
-    const existing = await prisma.dateOverride.findFirst({
-      where: {
-        userId: scope.currentUserId,
-        date: new Date(date),
-      },
+    const key = { userId: scope.currentUserId, date: new Date(date) };
+    const hours = { isBlocked, startTime, endTime, reason };
+    await prisma.$transaction(async tx => {
+      await lockProviderSchedule(tx, key.userId);
+      await tx.dateOverride.upsert({
+        where: { userId_date: key },
+        create: { ...key, ...hours },
+        update: hours,
+      });
     });
-
-    if (existing) {
-      // Update existing
-      await prisma.dateOverride.update({
-        where: { id: existing.id },
-        data: {
-          isBlocked,
-          startTime,
-          endTime,
-          reason,
-        },
-      });
-    } else {
-      await prisma.dateOverride.create({
-        data: {
-          userId: scope.currentUserId,
-          date: new Date(date),
-          isBlocked,
-          startTime,
-          endTime,
-          reason,
-        },
-      });
-    }
 
     revalidatePath("/admin/schedule");
     return { error: null, success: true };
@@ -106,8 +86,9 @@ export async function deleteDateOverrideAction(id: string) {
   const scope = await getDataScope();
   if (!scope) return;
 
-  await prisma.dateOverride.delete({
-    where: { id, userId: scope.currentUserId },
+  await prisma.$transaction(async tx => {
+    await lockProviderSchedule(tx, scope.currentUserId);
+    await tx.dateOverride.delete({ where: { id, userId: scope.currentUserId } });
   });
 
   revalidatePath("/admin/schedule");
