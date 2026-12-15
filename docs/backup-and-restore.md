@@ -241,6 +241,10 @@ Tanpa pembanding pun, uji gagal jika riwayat penutupan hilang dari pembayaran ke
 
 ### Periksa daftar tunggu dan kunjungan berulang
 
+Sejak v2.25.0, perubahan melalui **Kelola seri** tersimpan di tabel `series_changes`. Setelah memulihkan cadangan, buka **Reservasi → Detail reservasi → Riwayat perubahan seri** pada kunjungan yang diubah. Cocokkan waktu asal, waktu baru atau alasan pembatalan, petugas, dan waktu persetujuan. Pada reservasi awal, bandingkan ID kuitansi, sumber, nominal, dan sisa pembayaran dengan catatan sebelum pemulihan. Cadangan v2.24.0 belum memuat tabel riwayat.
+
+[Uji rilis Docker](upgrades.md#upgrade-from-2240-to-2250) membandingkan riwayat perubahan dengan data sebelum pencadangan. Opsi mingguan `--series-visits` menghitung kunjungan, sehingga jumlah itu saja tidak membuktikan kelengkapan riwayat perubahan.
+
 Pada cadangan v2.22.0 atau lebih baru, skrip memeriksa apakah layanan setiap entri daftar tunggu masih terkait dengan klinik yang benar dan data kontak terisi. Untuk reservasi dari daftar tunggu dan kunjungan berulang, skrip juga memeriksa petugas serta waktu persetujuan. Setiap kunjungan dalam seri harus merujuk ke reservasi asal pasien di klinik yang sama dan memiliki tanggal awal. Kunjungan yang belum pernah dipindahkan harus tetap pada tanggal itu. Alih praktisi, perubahan tanggal yang tercatat, dan pembatalan tetap sah.
 
 Untuk cadangan mulai v2.23.0, skrip v2.23.1 mencocokkan riwayat penanganan dengan entri, klinik, jam, petugas, dan peristiwa terakhir. Tenggat harus berjarak 15 menit dari awal penanganan atau dari saat petugas memilih **Menunggu jawaban**. Tenggat yang sudah lewat tetap sah. Pemulihan tidak memperpanjangnya. Riwayat pasien yang sudah keluar dari antrean tetap dihitung.

@@ -1,5 +1,12 @@
 # NexCal changelog
 
+## 2.25.0
+
+- Pemilik dan resepsionis dapat membuka **Kelola seri** dari detail kunjungan lanjutan. Pilih satu kunjungan, ubah jadwal mulai tanggal pilihan, atau batalkan sisa kunjungan dengan alasan dan persetujuan pasien. [Panduan pengelolaan seri](https://github.com/ribato22/nexcal/blob/v2.25.0/docs/series-management-design.md)
+- Bila jam penuh, pertahankan jadwal lama atau pilih jam lain. Jika jadwal atau pembayaran berubah saat ditinjau, periksa ulang seluruh pilihan. Janji berbayar dan yang perlu ditinjau tetap ditangani satu per satu.
+- **Riwayat perubahan seri** mencatat petugas, waktu persetujuan, jadwal asal dan jadwal pengganti atau alasan pembatalan. Harga, tautan pasien, jatah jadwal ulang, dan kuitansi tetap melekat pada reservasi masing-masing.
+- Upgrade dari v2.24.0 menambah satu tabel PostgreSQL untuk riwayat baru. Uji rilis memeriksa riwayat serta dua kuitansi pada reservasi awal setelah pemulihan dan pengulangan notifikasi pembayaran. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.25.0/docs/upgrades.md#upgrade-from-2240-to-2250)
+
 ## 2.24.0
 
 - **Daftar tunggu** memeriksa jadwal mendatang dan petugas yang menangani pasien setiap 20 detik selama tab terlihat. Saat tab kembali aktif atau koneksi pulih, daftar diperiksa lagi. Tidak ada panggilan otomatis atau penahanan slot.
