@@ -1,9 +1,9 @@
-.ops-dialog:has(> .series-summary) {
+.ops-dialog.series-summary-dialog {
   width: min(43rem, calc(100% - 1.25rem));
   overflow: hidden;
 }
 /* Staff may turn this screen toward the patient. Hide every other booking behind it. */
-.ops-dialog:has(> .series-summary)::backdrop { background: var(--nc-canvas, Canvas); }
+.ops-dialog.series-summary-dialog::backdrop { background: var(--nc-canvas, Canvas); }
 .ops-dialog > .series-summary {
   --gutter: clamp(1rem, 4vw, 1.7rem);
   display: flex;
@@ -89,9 +89,9 @@
 /* Keep the admin table and every other patient out of print and PDF output.
    Use normal flow so a long schedule can span multiple pages. */
 @media print {
-  body:has(> .series-summary-print) { background: white; color: black; }
-  body:has(> .series-summary-print) > :not(.series-summary-print) { display: none !important; }
-  .series-summary-print {
+  body.series-summary-open { background: white; color: black; }
+  body.series-summary-open > :not(.series-summary-print) { display: none !important; }
+  body.series-summary-open > .series-summary-print {
     display: block;
     --nc-accent: black;
     --nc-danger: black;

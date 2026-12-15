@@ -65,6 +65,14 @@ function Sheet({ header, entries }: ReturnType<typeof schedule>) {
   </>;
 }
 
+// Attach print isolation only while the patient sheet is mounted, including for Ctrl+P.
+function isolateSummary(sheet: HTMLDivElement | null) {
+  if (!sheet) return;
+  const { body } = sheet.ownerDocument;
+  body.classList.add("series-summary-open");
+  return () => body.classList.remove("series-summary-open");
+}
+
 export function SeriesSummaryButton({ sourceId, timeZone, label }: { sourceId: string; timeZone: string; label: string }) {
   const [preview, setPreview] = useState<ReturnType<typeof schedule> | null>(null);
   const [pending, setPending] = useState(false);
@@ -122,7 +130,7 @@ export function SeriesSummaryButton({ sourceId, timeZone, label }: { sourceId: s
       onClick={event => { if (!pending) void run(event.currentTarget, "open"); }}>{label}</button>
     {!preview && (message || pending) && <p role="status">{message || "Memuat ringkasan…"}</p>}
     {preview && createPortal(<>
-      <OperationsDialog label="Ringkasan seri" onClose={close}>
+      <OperationsDialog label="Ringkasan seri" className="series-summary-dialog" onClose={close}>
         <div className="series-summary">
           <button type="button" className="ops-detail-close" aria-label="Tutup ringkasan" onClick={close}>
             <svg aria-hidden="true" viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="m5 5 10 10M15 5 5 15" /></svg>
@@ -142,7 +150,7 @@ export function SeriesSummaryButton({ sourceId, timeZone, label }: { sourceId: s
           </footer>
         </div>
       </OperationsDialog>
-      <div className="series-summary-print"><Sheet {...preview} /></div>
+      <div ref={isolateSummary} className="series-summary-print"><Sheet {...preview} /></div>
     </>, document.body)}
   </div>;
 }

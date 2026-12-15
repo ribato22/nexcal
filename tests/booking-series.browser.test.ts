@@ -336,6 +336,17 @@ test("receptionists create and manage only the weekly visits agreed with the pat
 
       // Exercise actual summary buttons without touching the OS clipboard, printer or messaging apps.
       await page.evaluate(`(() => {
+        // On phones simulate a browser that drops :has() rules, including inside @media print.
+        function dropUnsupportedRules(sheet) {
+          for (let i = sheet.cssRules.length - 1; i >= 0; i--) {
+            const rule = sheet.cssRules[i];
+            if (rule instanceof CSSStyleRule && rule.selectorText.includes(":has(")) sheet.deleteRule(i);
+            else if (rule instanceof CSSGroupingRule) dropUnsupportedRules(rule);
+          }
+        }
+        if (innerWidth < 600) for (const sheet of document.styleSheets) {
+          if (!sheet.href || new URL(sheet.href).origin === location.origin) dropUnsupportedRules(sheet);
+        }
         const output = document.documentElement.dataset;
         Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
           writeText: async text => { output.copied = text; },
@@ -361,6 +372,10 @@ test("receptionists create and manage only the weekly visits agreed with the pat
       if (evidence) await page.screenshot({ path: join(evidence, "ringkasan-seri-" + screen + ".png"),
         animations: "disabled", style: "nextjs-portal {display:none}" });
 
+      assert.ok(await summary.evaluate(d => {
+        const rect = d.getBoundingClientRect();
+        return rect.left >= 0 && rect.top >= 0 && rect.right <= window.screen.width && rect.bottom <= window.screen.height;
+      }), "The entire dialog including the actions must fit the device screen");
       const output = () => page.evaluate(() => ({ ...document.documentElement.dataset }));
       const copy = summary.getByRole("button", { name: "Salin ringkasan" });
       await copy.click();
@@ -404,6 +419,7 @@ test("receptionists create and manage only the weekly visits agreed with the pat
       assert.equal(await manual.inputValue(), (await output()).copied);
       await summary.getByRole("button", { name: "Tutup ringkasan" }).click();
       await reopened.waitFor();
+      assert.equal(await page.locator("body.series-summary-open").count(), 0);
       await assertProtected();
     });
   }

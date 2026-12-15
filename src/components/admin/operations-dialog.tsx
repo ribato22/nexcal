@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 
-export function OperationsDialog({ label, onClose, children }: {
+export function OperationsDialog({ label, onClose, children, className }: {
   label: string;
+  className?: string;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -21,7 +22,7 @@ export function OperationsDialog({ label, onClose, children }: {
   }, []);
 
   return (
-    <dialog ref={ref} aria-label={label} className="ops-dialog" onCancel={event => {
+    <dialog ref={ref} aria-label={label} className={className ? "ops-dialog " + className : "ops-dialog"} onCancel={event => {
       event.preventDefault();
       ref.current?.close();
       onClose();
