@@ -185,9 +185,9 @@ jobs:
         run: node --test tests/clinic-recovery.docker.test.mjs
       - name: Verify five consecutive upgrades and restored clinic histories
         env:
-          PREVIOUS_VERSION: '2.27.1'
-          PREVIOUS_REVISION: f2460afeed9059ae8e7bbbba97f4cf1cfd3fea4d
-          PREVIOUS_ARCHIVE_SHA256: 1823ed5afcc3b424b4e166266c74972f123e7c31f8f2102d66d0d24aa70577ed
+          PREVIOUS_VERSION: '2.28.0'
+          PREVIOUS_REVISION: 713a1aa4566b7e2604e781566568946a6ef30bf1
+          PREVIOUS_ARCHIVE_SHA256: c158db14a21cf4a2c5dbb0388ddd43b62413d8ad72fac529fd887559bf2daf42
         shell: bash
         run: |
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"

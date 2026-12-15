@@ -1,6 +1,6 @@
 # NexCal roadmap
 
-## 2.28.0 — self-hosted clinics
+## 2.28.1 — self-hosted clinics
 
 One installation serves one independent practice. The patient chooses a practitioner and time. Staff follow the appointment and collect its balance. The owner reviews individual receipts and gross receipts for the practice.
 
@@ -13,7 +13,7 @@ One installation serves one independent practice. The patient chooses a practiti
 | Refunds | If another tab has already recorded a refund, staff can review the updated booking balance before recording a separate return. |
 | Cash closing | Record how refunds were paid, save the daily drawer count and reopen it from monthly history. Owners can inspect later transactions and their cash impact, then record a dated review note. Another transaction flags the day for a fresh review. |
 | Integrations | Link a practitioner's Google Calendar, generate Google Meet for virtual services, offer opt-in WhatsApp reminders through MultiWA and send signed booking webhooks. Staff can find reminders that need attention for today's and tomorrow's visits. Owners and receptionists can review unresolved WhatsApp deliveries and check earlier decisions in Notifikasi. |
-| Operations | Install the tagged container or build from source, create the first owner and recover an existing owner's access from the host. Verify the clinic's HTTPS address and callback URLs, check database readiness, and run the backup, freshness check and restore-drill commands. |
+| Operations | Install the tagged container or build from source, create the first owner and recover an existing owner's access from the host. Verify the clinic's HTTPS address and callback URLs, check database readiness, and run the backup, freshness check and restore-drill commands. Check the startup status of both services and allow up to 90 seconds for PostgreSQL to shut down. |
 | Recovery and training | Schedule SSH copies and weekly PostgreSQL restore drills on a recovery host. Receive alerts when a copy or drill fails or becomes overdue. Compare receipts, refunds and closing records. Check waiting list assignments, deadlines and the latest action during a restore drill. Compare the number and SHA-256 digest of restored series changes with the original backup snapshot. Backups made with the current script let NexCal hold old WhatsApp deliveries for review on restore. |
 | Return visits | Receptionists can open the calendar for the same practitioner and service from an earlier visit. The practice clinic lets staff rehearse choosing an alternative time when the requested slot is full. |
 | Waiting list | Visible tabs check upcoming openings and assignments every 20 seconds. Owners and receptionists can record a reply and hand off an unanswered call after 15 minutes. A regular booking can still take the opening until a patient agrees and the operator saves the visit. |

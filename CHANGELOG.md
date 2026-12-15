@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.28.1
+
+- Docker Compose memberi PostgreSQL waktu hingga 90 detik untuk berhenti dan masa awal 90 detik saat dinyalakan. Aplikasi tetap menunggu koneksi basis data siap.
+- Jalankan `sh scripts/check-startup.sh -f docker-compose.prod.yml -f docker-compose.image.yml` untuk memeriksa status layanan dari folder instalasi.
+- Upgrade dari v2.28.0 tidak memerlukan migrasi basis data. Perbarui juga berkas Compose agar pengaturan baru berlaku. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.28.1/docs/upgrades.md#upgrade-from-2280-to-2281)
+
 ## 2.28.0
 
 - Pemilik dan resepsionis dapat meninjau pesan reservasi dan pengingat WhatsApp lewat **Notifikasi**. Pilih **Riwayat** untuk melihat keputusan, nama petugas, waktu pemeriksaan, dan jadwal yang ditinjau.
