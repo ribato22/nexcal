@@ -9,6 +9,22 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.23.1 to 2.24.0
+
+Keep the same Compose project, environment file, time zone and database volume when you [start the target release](#start-the-target-release). There are no new migrations. Reload the waiting list on each workstation after the upgrade.
+
+In a practice clinic, open **Daftar tunggu** with two receptionist accounts. Free a requested slot and keep both tabs visible. Without pressing **Perbarui**, check that both show the opening. Select **Saya hubungi** on one device. The other should show the handler and deadline on its next check. The page checks every 20 seconds while visible and again on focus or reconnection. Updates do not call patients or hold slots.
+
+Test an unfinished **Tambah pasien** form across an update. The typed details should remain. In a separate test, have a public booking take the opening during confirmation. The old consent must clear and saving must stay blocked even if the opening returns. Review the new details with the patient before confirming again.
+
+Run these rehearsals from the v2.24.0 checkout with Node.js 22, Chrome, Docker Compose, both NexCal images and `postgres:16-alpine` available locally.
+
+```sh
+npm ci --ignore-scripts
+node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.23.1 ghcr.io/ribato22/nexcal:2.24.0
+NEXCAL_SMOKE_IMAGE=ghcr.io/ribato22/nexcal:2.24.0 node --test tests/clinic-recovery.docker.test.mjs
+```
+
 ## Upgrade from 2.23.0 to 2.23.1
 
 If you already run [weekly restore drills](backup-and-restore.md#jadwalkan-uji-pulih-mingguan), you can update only `scripts/restore-drill.sh` on the recovery host. Install the v2.23.1 script beside `weekly-restore.py`, then run the weekly job and check its status. The clinic can stay online.
@@ -313,13 +329,13 @@ The script creates a temporary clinic on loopback. On 2.8.0 it records an unpaid
 
 ## Start the target release
 
-These Bash commands install v2.23.1 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.24.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.23.1 checkout defaults to `ghcr.io/ribato22/nexcal:2.23.1`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.24.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.24.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.23.1
-git switch --detach v2.23.1
+git fetch origin tag v2.24.0
+git switch --detach v2.24.0
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait
@@ -336,6 +352,8 @@ Open the saved booking in **Laporan penerimaan** and repeat the CSV download for
 After staff verify the records, reopen the proxy and inspect any Midtrans notifications received during maintenance.
 
 ## Roll back
+
+For v2.24.0, take a fresh backup during maintenance and restart the saved v2.23.1 image with the same volume. Reload all desk tabs and use **Perbarui** to check other staff members’ changes manually.
 
 For v2.23.1, take a fresh backup during maintenance and restart the saved v2.23.0 image with the same volume. The v2.23.1 restore script can stay on the recovery host and continue checking v2.23.0 backups.
 
