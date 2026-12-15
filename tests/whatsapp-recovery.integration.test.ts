@@ -6,6 +6,34 @@ import { join } from "node:path";
 import test from "node:test";
 import { freshDatabase, migrate } from "./fixtures/backup-postgres";
 
+test("upgrading a live 2.27.0 database preserves queued deliveries and lists existing WhatsApp issues once", t => {
+  const db = freshDatabase(t, "upgrade");
+  const sql = (input: string) => execFileSync("docker", ["exec", "-i", db.name, "psql", "-XqAt",
+    "-v", "ON_ERROR_STOP=1", "-U", db.role, "-d", db.role], { input, encoding: "utf8" }).trim();
+  const migration = (name: string) => readFileSync(join("prisma/migrations", name, "migration.sql"), "utf8");
+  const guard = "20261215170000_whatsapp_restore_guard";
+  sql(readdirSync("prisma/migrations").sort().filter(dir => dir < guard).map(migration).join("\n"));
+  sql(`
+    INSERT INTO users (id, email, hashed_password, name, updated_at)
+    VALUES ('doctor','doctor@example.invalid','unused','Simulasi',now());
+    INSERT INTO service_types (id,name,duration,user_id) VALUES ('visit','Konsultasi',30,'doctor');
+    INSERT INTO bookings (id,status,date,start_time,end_time,patient_name,patient_phone,management_token,updated_at,user_id,service_type_id)
+    SELECT 'b'||n,'CONFIRMED',current_date+n,current_date+n+time '09:00',current_date+n+time '09:30',
+      'Simulasi','080000000000',gen_random_uuid()::text,now(),'doctor','visit' FROM generate_series(2,3) n;
+    INSERT INTO booking_reminders (booking_id,status,scheduled_for,next_attempt_at)
+    VALUES ('b2','SCHEDULED',now(),now()), ('b3','FAILED',now(),now());
+    INSERT INTO booking_lifecycle_jobs (booking_id,channel,kind,state) VALUES
+      ('b2','whatsapp','confirmed','pending'), ('b3','whatsapp','confirmed','attention'), ('b3','calendar','confirmed','failed');
+  `);
+  sql(migration(guard));
+  sql(migration("20261215173000_whatsapp_follow_ups"));
+  assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
+  assert.equal(sql("SELECT status FROM booking_reminders WHERE booking_id='b2'"), "SCHEDULED");
+  assert.equal(sql("SELECT state FROM booking_lifecycle_jobs WHERE booking_id='b2' AND channel='whatsapp'"), "pending");
+  assert.deepEqual(sql("SELECT booking_id,kind FROM whatsapp_follow_ups ORDER BY kind").split(/\r?\n/),
+    ["b3|confirmed", "b3|reminder"]);
+});
+
 test("restoring a pre-send snapshot holds both WhatsApp queues even after a restart", async t => {
   const source = freshDatabase(t, "clinic");
   migrate(source.url, "deploy");
@@ -40,6 +68,13 @@ test("restoring a pre-send snapshot holds both WhatsApp queues even after a rest
     await schedule("paid", 2);
     await schedule("withdrawn", 3);
     await schedule("inflight", 4);
+    await schedule("reviewed", 8);
+    await prisma.bookingReminder.update({ where: { bookingId: "reviewed" },
+      data: { status: "FAILED", failureReason: "provider_rejected" } });
+    const resolved = await prisma.whatsAppFollowUp.findFirstOrThrow({ where: { bookingId: "reviewed" } });
+    await prisma.whatsAppFollowUp.update({ where: { id: resolved.id },
+      data: { reviewedAt: new Date(), actorId: user.id, actorName: user.name, outcome: "manual",
+        reviewedVisitAt: new Date(+due + 8 * 86400000), reviewedPractitioner: user.name } });
     const pending = new Date(+due + 6 * 86400000);
     await prisma.booking.create({ data: { id: "expired", userId: user.id, serviceTypeId: user.serviceTypes[0].id,
       date: pending, startTime: pending, endTime: new Date(+pending + 1800000), status: "PENDING",
@@ -82,6 +117,9 @@ test("restoring a pre-send snapshot holds both WhatsApp queues even after a rest
     assert.equal(confirmed.whatsappReminderOptIn, false);
     assert.equal(confirmed.whatsappReminder, null);
     assert.equal(confirmed.lifecycleJobs.find(job => job.channel === "whatsapp")?.reason, "restore_review");
+    assert.equal(await prisma.whatsAppFollowUp.count({ where: { bookingId: "reviewed" } }), 1);
+    assert.equal((await prisma.whatsAppFollowUp.findUniqueOrThrow({ where: { id: resolved.id } })).outcome, "manual");
+    assert.equal(await prisma.whatsAppFollowUp.count({ where: { reason: "restore_review", reviewedAt: null } }), 6);
     await schedule("new", 5);
     assert.equal(await prepareWhatsAppDelivery(), false, "Normal restart must preserve new consent");
     await Promise.all([send("new"), send("new")]);

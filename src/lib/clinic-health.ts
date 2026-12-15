@@ -21,15 +21,14 @@ export async function readClinicHealth(actorId: string) {
   const endpoint = organization?.outboundWebhook;
   const attention = { booking, state: { in: ["failed", "attention"] } };
   const now = new Date();
-  const [backup, merchant, review, overdue, linked, total, calendarJobs, messages, reminders, failed] = await Promise.all([
+  const [backup, merchant, review, overdue, linked, total, calendarJobs, messages, failed] = await Promise.all([
     readBackupHealth(), getMidtransConfig(organizationId),
     prisma.booking.count({ where: { ...booking, paymentStatus: "REVIEW" } }),
     prisma.booking.count({ where: { ...booking, midtransNextCheckAt: { lt: subMinutes(now, 10) } } }),
     prisma.user.count({ where: { ...practitioners, googleRefreshToken: { not: null }, googleCalendarGrantId: { not: null } } }),
     prisma.user.count({ where: practitioners }),
     prisma.bookingLifecycleJob.count({ where: { ...attention, channel: "calendar" } }),
-    prisma.bookingLifecycleJob.count({ where: { ...attention, channel: "whatsapp" } }),
-    prisma.bookingReminder.count({ where: { booking, status: "FAILED" } }),
+    prisma.whatsAppFollowUp.count({ where: { booking, reviewedAt: null } }),
     endpoint ? prisma.webhookDelivery.count({ where: { endpointId: endpoint.id, state: "failed" } }) : 0,
   ]);
   const paused = process.env.NEXCAL_LIFECYCLE_DELIVERY_DISABLED === "true";
@@ -44,7 +43,7 @@ export async function readClinicHealth(actorId: string) {
     midtrans: { mode, paused: paused || process.env.NEXCAL_MIDTRANS_RECONCILIATION_DISABLED === "true", overdue, review },
     calendar: { linked, total, failed: calendarJobs, paused },
     whatsapp: { mode: reminderMode, paused: paused || process.env.NEXCAL_REMINDER_DELIVERY_DISABLED === "true",
-      failed: messages + reminders },
+      failed: messages },
     webhook: { configured: !!endpoint, paused: process.env.NEXCAL_WEBHOOK_DELIVERY_DISABLED === "true", failed },
   } as const;
 }

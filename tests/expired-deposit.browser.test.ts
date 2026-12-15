@@ -8,6 +8,7 @@ import test from "node:test";
 import { hash } from "bcryptjs";
 import { chromium, type Locator, type Page } from "playwright-core";
 import { toDatabaseDate } from "../src/lib/booking-date";
+import { ignoreDevReloads } from "./fixtures/dev-reloads";
 
 async function amount(section: Locator, label: string, expected: number) {
   const value = section.getByText(label, { exact: true }).locator("..").locator("dd");
@@ -134,16 +135,7 @@ for (const charged of [175000, 350000]) {
     const options = { timezoneId: "Asia/Jakarta", locale: "id-ID", reducedMotion: "reduce" } as const;
     const page = await browser.newPage({ ...options, viewport: { width: 1440, height: 960 } });
     const patient = await browser.newPage({ ...options, viewport: { width: 390, height: 844 } });
-    // Next's dev server can refresh both tabs mid-login. Keep the hydration
-    // handshake and diagnostics, but ignore dev-only reloads and code updates.
-    for (const tab of [page, patient]) {
-      await tab.routeWebSocket(socket => socket.pathname === "/_next/hmr", socket => {
-        socket.connectToServer().onMessage(message => {
-          if (typeof message === "string" && ["reloadPage", "turbopack-message"].includes(JSON.parse(message).type)) return;
-          socket.send(message);
-        });
-      });
-    }
+    await Promise.all([page, patient].map(ignoreDevReloads));
     let patientLoads = 0;
     patient.on("load", () => { patientLoads++; });
     await patient.goto(url + "/booking/manage/" + original.managementToken);

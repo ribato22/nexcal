@@ -12,6 +12,17 @@ Only newly selected, available visits at least 24 hours away qualify. A visit cl
 
 The optional checkbox controls only the 24-hour reminder. The clinic's usual confirmation and schedule-change notifications keep their existing settings.
 
+## Meninjau notifikasi WhatsApp
+
+Pemilik dan resepsionis dapat membuka **Notifikasi → Perlu ditinjau**. Pilih **Reservasi** untuk pesan konfirmasi, perubahan, dan pembatalan, atau **Pengingat** untuk pengingat kunjungan. Satu janji bisa memiliki dua masalah terpisah. Daftar ini mencakup kasus yang memerlukan keputusan petugas. Pesan sukses biasa tetap dapat dilihat pada detail reservasi.
+
+1. Cocokkan nama pasien, praktisi, dan jam kunjungan dengan reservasi. Untuk pesan yang ditahan setelah [pemulihan](backup-and-restore.md#restore-into-a-fresh-volume), periksa perubahan sesudah waktu pencadangan, termasuk pencabutan persetujuan.
+2. Pilih **Tinjau**. Jika status pengiriman belum pasti, periksa riwayat MultiWA terlebih dahulu. Biarkan kasus terbuka jika bukti belum cukup.
+3. Pilih **Sudah diterima MultiWA** bila ada bukti penerimaan oleh penyedia, **Ditangani di luar NexCal** bila petugas sudah menanganinya, atau **Tidak perlu dikirim** bila pesan tidak lagi sesuai. Penerimaan oleh penyedia tidak memastikan pasien sudah membaca pesan.
+4. **Simpan hasil** mencatat keputusan, petugas, waktu pemeriksaan, dan jadwal saat ditinjau. Tindakan ini tidak mengirim WhatsApp, mengaktifkan kembali persetujuan, atau mengubah catatan teknis pengiriman. Periksa **Riwayat** saat pergantian petugas.
+
+Jika rekan sudah menyimpan keputusan atau jadwal berubah, tinjau data terbaru. Kegagalan pengiriman baru muncul sebagai kasus terpisah. Saat memulihkan arsip lama, riwayat hanya mencakup keputusan yang sudah ada sebelum cadangan dibuat.
+
 ## Check delivery
 
 At the start of a shift, open **Reservasi**, choose **Hari ini dan besok**, select **Pengingat perlu diperiksa**, and press **Filter**. The list shows failed reminders for visits on those two dates in the clinic's time zone. Each result shows the reason and the next step. When it says **Pengiriman belum terverifikasi**, check the gateway's history before contacting the patient. Opening the list or a booking only reads the reminder status.
@@ -26,11 +37,15 @@ Install the project dependencies and generate the Prisma client. Set `NEXCAL_TES
 node --import tsx --test tests/booking-reminder-browser.test.ts
 node --import tsx --test tests/booking-series.integration.test.ts
 node --import tsx --test tests/booking-series.browser.test.ts
+node --import tsx --test tests/notification-center.integration.test.ts
+node --import tsx --test tests/notification-center.browser.test.ts
 ```
 
 Use `NEXCAL_BROWSER_SCREENSHOT_DIR` to save the reservation detail at 390 × 844 and 1440 × 960. The test starts its own Next.js development server. Run it separately from other browser tests that use the same checkout.
 
 ## What is checked
+
+With Docker Compose, PostgreSQL 16 and a POSIX shell, run `node --import tsx --test tests/whatsapp-recovery.integration.test.ts` to simulate a delivery and a withdrawal after a backup. The test restores the snapshot, starts two workers, checks decisions made before the backup and processes a fresh reminder against a simulated gateway.
 
 - The series tests cover a separate unchecked reminder choice, deadline changes during review, clinic and phone eligibility, scope changes and delivery at most once through a simulated gateway.
 - Patients see the reminder choice only after the owner has enabled it in WhatsApp settings. At booking, the reminder starts unchecked. A confirmed booking with consent schedules one reminder 24 hours before the visit. A patient who leaves the box unchecked has no reminder.

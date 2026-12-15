@@ -265,6 +265,7 @@ model Booking {
   googleEventGrantId String? @map("google_event_grant_id") @db.Uuid
   lifecycleJobs BookingLifecycleJob[]
   restoredPending WhatsAppRestoredPending?
+  whatsappFollowUps WhatsAppFollowUp[]
   meetingUrl      String?       @map("meeting_url")
   rescheduleCount Int           @default(0) @map("reschedule_count")
   deskRescheduleCount Int       @default(0) @map("desk_reschedule_count")
@@ -353,6 +354,25 @@ enum ReminderStatus {
   FAILED
   CANCELLED
   SKIPPED
+}
+
+model WhatsAppFollowUp {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId String @map("booking_id")
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  kind String
+  reason String?
+  openedAt DateTime @default(now()) @map("opened_at") @db.Timestamptz(3)
+  reviewedAt DateTime? @map("reviewed_at") @db.Timestamptz(3)
+  reviewedVisitAt DateTime? @map("reviewed_visit_at")
+  reviewedPractitioner String? @map("reviewed_practitioner")
+  actorId String? @map("actor_id")
+  actorName String? @map("actor_name")
+  outcome String?
+
+  @@index([bookingId])
+  @@index([reviewedAt, openedAt])
+  @@map("whatsapp_follow_ups")
 }
 
 // backup.sh exports the table definition without the local activation row.

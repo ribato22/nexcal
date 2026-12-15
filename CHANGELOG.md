@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.28.0
+
+- Pemilik dan resepsionis dapat meninjau pesan reservasi dan pengingat WhatsApp lewat **Notifikasi**. Pilih **Riwayat** untuk melihat keputusan, nama petugas, waktu pemeriksaan, dan jadwal yang ditinjau.
+- Menyimpan hasil tidak mengirim pesan. Tab lama tidak dapat menimpa keputusan atau mencoba ulang kegagalan baru. **Kesehatan sistem** menghitung kasus yang masih terbuka.
+- Upgrade dari v2.27.1 menambah satu migrasi PostgreSQL untuk menyimpan hasil tinjauan dan menampilkan masalah yang sudah ada. [Panduan petugas](https://github.com/ribato22/nexcal/blob/v2.28.0/docs/reminder-pilot.md#meninjau-notifikasi-whatsapp) [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.28.0/docs/upgrades.md#upgrade-from-2271-to-2280)
+
 ## 2.27.1
 
 - Setelah pemulihan, NexCal menahan pesan WhatsApp yang belum terverifikasi dan menonaktifkan persetujuan pengingat lama pada reservasi aktif. Periksa riwayat MultiWA dan persetujuan pasien sebelum menghubungi mereka.
