@@ -847,6 +847,7 @@ try {
     "2.25.0": { next: "2.25.1", migrations: [] },
     "2.25.1": { next: "2.26.0", migrations: [] },
     "2.26.0": { next: "2.27.0", migrations: [] },
+    "2.27.0": { next: "2.27.1", migrations: ["20261215170000_whatsapp_restore_guard"] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -861,7 +862,7 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkSeriesManagement = ["2.24.0", "2.25.0", "2.25.1", "2.26.0"].includes(before.version);
+  const checkSeriesManagement = ["2.24.0", "2.25.0", "2.25.1", "2.26.0", "2.27.0"].includes(before.version);
   const hasWaitingList = checkSeriesManagement || ["2.22.0", "2.22.1", "2.23.0", "2.23.1"].includes(before.version);
   const checkClinicOperations = before.version === "2.21.0" || hasWaitingList;
   const closedBeforeUpgrade = before.version === "2.20.1" || checkClinicOperations;
@@ -1050,6 +1051,10 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
+  if (after.version === "2.27.1") {
+    assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
+    assert.equal(sql("SELECT count(*) FROM whatsapp_restored_pending"), "0", "A live upgrade must keep pending messages active");
+  }
   if (after.version === "2.23.0") {
     assert.equal(sql("SELECT count(*) FROM waitlist_events"), "0");
     assert.equal(sql("SELECT count(*) FROM waitlist_entries WHERE last_event_id IS NOT NULL"), "0");

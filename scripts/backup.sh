@@ -42,7 +42,7 @@ SELECT pg_export_snapshot() AS snapshot
 $history_sql
 \setenv NEXCAL_SNAPSHOT :snapshot
 \setenv NEXCAL_HISTORY :history
-\! pg_dump -Fc -w -U "\$POSTGRES_USER" -d "\$POSTGRES_DB" --snapshot="\$NEXCAL_SNAPSHOT" && echo "NEXCAL_HISTORY=\$NEXCAL_HISTORY" >&2
+\! pg_dump -Fc -w -U "\$POSTGRES_USER" -d "\$POSTGRES_DB" --snapshot="\$NEXCAL_SNAPSHOT" --exclude-table-data=public.whatsapp_delivery_guard && echo "NEXCAL_HISTORY=\$NEXCAL_HISTORY" >&2
 COMMIT;
 SQL
 then

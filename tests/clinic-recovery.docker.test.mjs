@@ -222,6 +222,31 @@ async function verifyExpiredVisit(browser, origin) {
   } finally { await patient.close(); }
 }
 
+function reminderState({ sql }) {
+  return sql(`SELECT b.status, b.whatsapp_reminder_opt_in, r.status, r.failure_reason, r.attempts
+    FROM bookings b JOIN booking_reminders r ON r.booking_id = b.id WHERE b.id = '${bookingId}'`);
+}
+
+function lifecycleJobs({ sql }) {
+  return JSON.parse(sql("SELECT json_agg(j ORDER BY j.booking_id, j.channel) FROM booking_lifecycle_jobs j"));
+}
+
+function prepareMessages(source) {
+  // Delivery stays disabled. Exercise the actual consent and scheduling triggers, with no live gateway.
+  source.sql(`UPDATE organizations SET whatsapp_reminders_enabled = true, multiwa_url = 'http://127.0.0.1:1',
+      multiwa_session_id = 'recovery', multiwa_api_key = 'recovery';
+    UPDATE bookings SET whatsapp_reminder_opt_in = true WHERE id = '${bookingId}';
+    UPDATE booking_lifecycle_jobs SET state = 'done' WHERE booking_id = '${seriesId}' AND channel = 'whatsapp'`);
+  assert.equal(reminderState(source), "CONFIRMED|t|SCHEDULED||0");
+  const jobs = lifecycleJobs(source);
+  assert.ok(jobs.some(j => j.channel === "calendar"));
+  assert.ok(jobs.some(j => j.channel === "whatsapp" && j.state === "done"));
+  assert.ok(jobs.some(j => j.channel === "whatsapp" && j.state === "pending"));
+  // A restore must leave completed deliveries and all calendar work untouched.
+  return jobs.map(j => j.channel === "whatsapp" && j.kind !== "skip" && j.state === "pending"
+    ? { ...j, state: "attention", reason: "restore_review" } : j);
+}
+
 async function backup(source, directory) {
   const root = join(directory, "copies");
   const args = ["scripts/backup.sh", root, ...source.args.slice(1)].map(s => s.replaceAll("\\", "/"));
@@ -299,7 +324,12 @@ test("payment reviews, waitlist ownership and series change history survive clin
       await verifyPrivateVisit(browser, origin, visit);
       await verifyExpiredVisit(browser, origin);
       await page.close();
+      const recoveredJobs = prepareMessages(source);
       const archive = await backup(source, directory);
+      // The snapshot predates the patient's withdrawal and the final message acknowledgements.
+      source.sql(`UPDATE bookings SET whatsapp_reminder_opt_in = false WHERE id = '${bookingId}';
+        UPDATE booking_lifecycle_jobs SET state = 'done' WHERE channel = 'whatsapp' AND state = 'pending'`);
+      assert.equal(reminderState(source), "CONFIRMED|f|CANCELLED||0");
       setUpstream(null);
       source.down();
       assert.equal(source.compose(["ps", "-a", "-q"]), "");
@@ -316,7 +346,19 @@ test("payment reviews, waitlist ownership and series change history survive clin
       assert.deepEqual(expiredLedger(target), expired);
       assert.deepEqual(weeklyLedger(target), weekly);
       t.diagnostic("Dua pemindahan dan dua pembatalan seri dipulihkan dengan identitas, persetujuan dan alasan yang sama.");
+      assert.equal(reminderState(target), "CONFIRMED|t|SCHEDULED||0");
       startApp(target, setUpstream);
+      assert.equal(reminderState(target), "CONFIRMED|f|FAILED|restore_review|0");
+      assert.deepEqual(lifecycleJobs(target), recoveredJobs);
+      // A normal restart must not quarantine work created AFTER recovery.
+      target.sql(`SELECT queue_booking_change('${bookingId}', 'whatsapp', 'confirmed')`);
+      const restartedJobs = lifecycleJobs(target);
+      assert.ok(restartedJobs.some(j => j.booking_id === bookingId && j.channel === "whatsapp" && j.state === "pending"));
+      target.compose(["stop", "app"]);
+      startApp(target, setUpstream);
+      assert.deepEqual(lifecycleJobs(target), restartedJobs);
+      assert.equal(reminderState(target), "CONFIRMED|f|FAILED|restore_review|0");
+      t.diagnostic("Pengingat dan pesan WhatsApp lama ditahan. Pesan baru tetap terjadwal setelah aplikasi dimulai ulang.");
       assert.deepEqual(target.identifyDb(), fresh);
       t.diagnostic("PostgreSQL 16 baru dipulihkan dari arsip terverifikasi. Lima kuitansi, dua pengembalian dan kedua riwayat penutupan sesuai.");
       const restored = await login(browser, origin, owner);
@@ -340,6 +382,8 @@ test("payment reviews, waitlist ownership and series change history survive clin
       assert.deepEqual(final, baseline);
       assert.deepEqual(finalExpired, expired);
       assert.deepEqual(weeklyLedger(target), weekly);
+      assert.equal(reminderState(target), "CONFIRMED|f|FAILED|restore_review|0");
+      assert.deepEqual(lifecycleJobs(target), restartedJobs);
       t.diagnostic("Riwayat seri terbaca oleh resepsionis. Setelah webhook ulang, dua kuitansi awal tetap sama dan lunas Rp350.000.");
       await restored.goto(origin + "/admin/waitlist");
       const originalDesk = restored.getByRole("region", { name: "Antrean pasien" })
