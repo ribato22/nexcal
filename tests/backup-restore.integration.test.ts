@@ -177,7 +177,11 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     const startTime = readFileSync(metadata, "utf8");
     assert.match(startTime, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n$/);
     // sha256sum prefixes binary filenames with "*" on Git for Windows.
-    assert.equal(readFileSync(manifest, "utf8").replaceAll(" *", "  "), archiveEntry + digest(startTime) + "  backup-started-at.utc\n");
+    const proof = join(dir, "series-history.v1");
+    const emptyHistory = "0 " + digest("") + "\n";
+    assert.equal(readFileSync(proof, "utf8"), emptyHistory);
+    assert.equal(readFileSync(manifest, "utf8").replaceAll(" *", "  "),
+      archiveEntry + digest(startTime) + "  backup-started-at.utc\n" + digest(emptyHistory) + "  series-history.v1\n");
     const run = (...args: string[]) => runDrill(dir, ...args);
     try {
       const restored = run("1", "350000", "--paid-bookings", "1", "--receipts", "2", "--refunds", "1",
@@ -195,6 +199,7 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
       }
 
       rmSync(metadata);
+      rmSync(proof);
       writeFileSync(manifest, archiveEntry);
       // Gross still matches. The operator needs each difference, including the shortage's sign.
       const mismatched = run("1", "350000", "--receipts", "1", "--closing-variance", "5000", "--reviews", "2");
@@ -234,6 +239,7 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     const available = runDrill(beforePayments, "0");
     assert.equal(available.status, 0, available.stderr);
     assert.match(available.stdout, /Jumlah reservasi: 0\b/);
+    assert.match(available.stdout, /Riwayat perubahan seri: tidak tersedia/);
     const missing = runDrill(beforePayments, "--paid-bookings", "0", "--receipts", "0", "--refunds", "0",
       "--refund-total", "0", "--closings", "0", "--closing-variance", "0", "--reviews", "0",
       "--overpayment-reviews", "0", "--closed-overpayments", "0", "--net", "0",
@@ -333,6 +339,96 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     await prisma.$disconnect();
   }
 });
+
+test("series history survives backups and weekly monitoring detects omissions and equal-count edits",
+  { skip: !hasShell }, async t => {
+    const root = mkdtempSync(join(tmpdir(), "nexcal-history-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const source = freshDatabase(t, "original");
+    migrate(source.url, "deploy");
+    const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: source.url }) });
+    t.after(() => db.$disconnect());
+    const org = await db.organization.create({ data: { name: "Clinic", slug: "clinic" } });
+    const actor = await db.user.create({ data: {
+      name: "Petugas Uji", email: "desk@example.invalid", hashedPassword: "unused", role: "OWNER", organizationId: org.id,
+    } });
+    const service = await db.serviceType.create({ data: { userId: actor.id, name: "Follow-up", duration: 30 } });
+    const booking = { patientName: "Pasien Uji", patientPhone: "000", userId: actor.id, serviceTypeId: service.id,
+      totalPrice: 350000, status: "CONFIRMED" as const };
+    const at = (day: number, hour: number) => new Date(Date.UTC(2026, 11, day, hour));
+    const original = await db.booking.create({ data: {
+      ...booking, date: at(1, 0), startTime: at(1, 8), endTime: at(1, 9),
+      paymentStatus: "PAID", dpAmount: 175000, paymentGateway: "MIDTRANS",
+      receipts: { create: [{ source: "MIDTRANS", amount: 175000, receivedAt: at(1, 7) },
+        { source: "MANUAL", cashierMethod: "CASH", amount: 175000, receivedAt: at(1, 8) }] },
+    } });
+    const batchId = randomUUID();
+    for (const day of [8, 15]) {
+      const audit = { actorName: actor.name, actorId: actor.id, agreedAt: at(2, 9) };
+      await db.booking.create({ data: {
+        ...booking, date: at(day, 0), startTime: at(day, 10), endTime: at(day, 11), status: "CANCELLED",
+        deskCreatedById: actor.id, deskAgreedAt: at(1, 9), seriesSourceId: original.id,
+        seriesScheduledFor: at(day, 0), rescheduleCount: 1, deskRescheduleCount: 1,
+        seriesChanges: { create: [
+          { ...audit, batchId, action: "MOVE", fromStart: at(day, 8), fromEnd: at(day, 9), toStart: at(day, 10), toEnd: at(day, 11) },
+          { ...audit, id: "cancel" + day, batchId: randomUUID(), action: "CANCEL", agreedAt: at(3, 9),
+            fromStart: at(day, 10), fromEnd: at(day, 11), reason: "Alasan privat" },
+        ] },
+      } });
+    }
+
+    const published = execFileSync("sh", ["scripts/backup.sh", root.replaceAll("\\", "/"), ...source.options],
+      { encoding: "utf8", env: source.env }).trim();
+    const good = join(root, basename(published));
+    const history = "series-history.v1";
+    assert.match(readFileSync(join(good, history), "utf8"), /^4 [a-f0-9]{64}\n$/);
+    const snapshot = snapshots(root, source);
+    const malformed = (name: string) => {
+      // Simulate an internally valid dump that no longer matches the clinic's independent evidence.
+      const dir = snapshot(name);
+      cpSync(join(good, history), join(dir, history));
+      const entry = readFileSync(join(good, "SHA256SUMS"), "utf8").split("\n").find(line => line.endsWith(history));
+      writeFileSync(join(dir, "SHA256SUMS"), readFileSync(join(dir, "SHA256SUMS"), "utf8") + entry + "\n");
+      return dir;
+    };
+    await db.seriesChange.update({ where: { id: "cancel8" }, data: { actorName: "Different" } });
+    const renamed = malformed("renamed");
+    await db.seriesChange.update({ where: { id: "cancel8" }, data: { actorName: actor.name, reason: "Changed" } });
+    const changed = malformed("changed");
+    await db.seriesChange.delete({ where: { id: "cancel8" } });
+    const removed = malformed("missing");
+    const old = snapshot("old-format");
+    await db.$disconnect();
+    execFileSync("docker", ["stop", "--timeout", "5", source.name]);
+    const expected = ["3", "350000", "--receipts", "2", "--paid-bookings", "1", "--net", "350000", "--series-visits", "2"];
+    const strict = [...expected, "--require-series-history"];
+    const copies = join(root, "copies");
+    const state = join(root, "state");
+    let index = 0;
+    for (const dir of [renamed, changed, removed, good]) {
+      let result;
+      if (process.platform === "linux") {
+        cpSync(dir, join(copies, "nexcal-20261201T01000" + index++ + "Z-snapshot"), { recursive: true });
+        result = weekly("run", copies, state, ...strict);
+        assert.equal(weekly("check", state).status, dir === good ? 0 : 1);
+      } else {
+        result = runDrill(dir, ...strict);
+      }
+      assert.equal(result.status, dir === good ? 0 : 1, result.stdout + result.stderr);
+      assert.doesNotMatch(result.stdout + result.stderr, /Alasan privat|Petugas Uji|Pasien Uji|cancel8/);
+      if (dir === good) {
+        assert.match(result.stdout, /Riwayat perubahan seri: 4\b/);
+        assert.match(result.stdout, /Jumlah kuitansi: 2\b/);
+        assert.match(result.stdout, /Penerimaan neto \(IDR\): 350000\b/);
+      } else {
+        assert.match(result.stderr, /riwayat perubahan seri/i);
+      }
+    }
+    assert.equal(runDrill(old, ...strict).status, 1);
+    const compatible = runDrill(old, ...expected);
+    assert.equal(compatible.status, 0, compatible.stderr);
+    assert.match(compatible.stdout, /tanpa pembanding/);
+  });
 
 test("the restore drill checks waiting patients, consent and weekly visits across schedule changes", { skip: !hasShell }, async t => {
   const root = mkdtempSync(join(tmpdir(), "nexcal-series-drill-"));

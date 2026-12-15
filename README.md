@@ -495,7 +495,7 @@ Owners can open **Kesehatan sistem** to review local backup freshness, database 
 
 The recovery host can pull completed backups over SSH on a schedule. Operators can receive an email if its latest backup is over 26 hours old or fails its checksum, and another when a valid copy arrives. [Schedule backup transfers](docs/backup-and-restore.md#ambil-cadangan-otomatis-lewat-ssh) · [Set up backup alerts](docs/backup-and-restore.md#peringatan-email-untuk-pengelola)
 
-The weekly PostgreSQL restore drill checks each overpayment closure against the booking’s receipts and refunds. Operators can receive an email if the drill fails or becomes overdue. If you already run weekly drills, update `restore-drill.sh` on the recovery host. [Schedule and monitor a weekly restore](docs/backup-and-restore.md#jadwalkan-uji-pulih-mingguan)
+The weekly PostgreSQL restore drill checks overpayment closures against receipts and refunds. With the new backup scripts, it also compares the number and content of series changes with the original database snapshot. Operators can receive an email if the drill fails or becomes overdue. [Update the recovery host first](docs/backup-and-restore.md#back-up-the-running-clinic), including `series-history.sql` beside each backup and restore script. [Schedule and monitor a weekly restore](docs/backup-and-restore.md#jadwalkan-uji-pulih-mingguan)
 
 The recovery host can email the operator when free space runs low on the backup disk or on a separate disk used for PostgreSQL restore drills. [Set up disk space alerts](docs/backup-and-restore.md#pantau-ruang-disk-server-pemulihan)
 

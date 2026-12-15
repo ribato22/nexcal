@@ -167,7 +167,7 @@ async function verifyUpgradedSeriesBackup(baseline, boot) {
   // Whole-clinic totals include the additional overpayment and missed deposit fixtures.
   // Compare the original booking independently, down to both receipt IDs and times.
   const recovered = restoreFixtureBackup(["5", "1050000", "--receipts", "5", "--refunds", "1",
-    "--net", "875000", "--series-visits", "2", "--waitlist-entries", "2"]);
+    "--net", "875000", "--series-visits", "2", "--waitlist-entries", "2", "--require-series-history"]);
   env.POSTGRES_DB = recovered;
   boot();
   await waitForPublicWebhook();

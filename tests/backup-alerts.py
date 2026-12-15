@@ -53,7 +53,7 @@ async def check_healthy(command):
     assert any(line.split() == ["status", "OK"] for line in status.splitlines()), status
 
 
-def publish(root, hours_ago, dump, corrupt=False):
+def publish(root, hours_ago, dump, corrupt=False, with_history=False):
     stamp = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
     name = f"nexcal-{stamp:%Y%m%dT%H%M%SZ}-fixture0"
     partial = root / (".partial-" + name)
@@ -65,8 +65,13 @@ def publish(root, hours_ago, dump, corrupt=False):
         f"{hashlib.sha256(dump).hexdigest()}  clinic.dump\n"
         f"{hashlib.sha256(timestamp).hexdigest()}  backup-started-at.utc\n"
     )
+    if with_history:
+        summary = b"4 " + hashlib.sha256(b"history").hexdigest().encode() + b"\n"
+        (partial / "series-history.v1").write_bytes(summary)
+        with (partial / "SHA256SUMS").open("a") as manifest:
+            manifest.write(f"{hashlib.sha256(summary).hexdigest()}  series-history.v1\n")
     if corrupt:
-        with (partial / "clinic.dump").open("ab") as archive:
+        with (partial / ("series-history.v1" if with_history else "clinic.dump")).open("ab") as archive:
             archive.write(b"altered in transit")
     partial.rename(root / name)
     return root / name
@@ -126,6 +131,11 @@ async def exercise(work, dump):
         publish(backups, 1, dump)
         await inbox.expect("Status succeeded", "Cadangan terverifikasi")
         await check_healthy(command)
+        publish(backups, 0.5, dump, corrupt=True, with_history=True)
+        await inbox.expect("Status failed", "Checksum")
+        publish(backups, 0.25, dump, with_history=True)
+        await inbox.expect("Status succeeded", "Cadangan terverifikasi")
+        await check_healthy(command)
 
 
 async def weekly(work):
@@ -143,10 +153,14 @@ async def weekly(work):
     rule = rule.replace("/usr/local/lib/nexcal/weekly-restore.py", str(runner))
     rule = rule.replace("/var/lib/nexcal/weekly-restore", str(state))
     assert subprocess.run(run).returncode != 0
+    (archive / "restore-succeeds").touch()
+    history = archive / "series-history.v1"
+    history.symlink_to("clinic.dump")
+    assert subprocess.run(run).returncode != 0
+    history.unlink()
     async with monitor(work, rule) as (inbox, _):
         await inbox.expect("Status failed", "Uji pulih gagal")
         await inbox.expect_no_repeat()
-        (archive / "restore-succeeds").touch()
         subprocess.run(run, check=True)
         await inbox.expect("Status succeeded", "Uji pulih berhasil")
         status_file = state / "status.json"

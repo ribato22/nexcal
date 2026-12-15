@@ -20,23 +20,35 @@ for candidate in nexcal-????????T??????Z-*; do
   latest=$candidate
 done
 [ -n "$latest" ] || fail 'Belum ada cadangan selesai dari backup.sh.'
+[ ! -L "$latest" ] || fail "Direktori $latest berupa tautan."
 cd "$latest"
-[ -s clinic.dump ] && [ -s backup-started-at.utc ] && [ -s SHA256SUMS ] ||
-  fail "Cadangan $latest belum lengkap."
+history=0
+if [ -e series-history.v1 ] || [ -L series-history.v1 ]; then history=1; fi
+for file in clinic.dump backup-started-at.utc SHA256SUMS series-history.v1; do
+  if [ "$file" = series-history.v1 ] && [ "$history" = 0 ]; then continue; fi
+  [ -f "$file" ] && [ ! -L "$file" ] && [ -s "$file" ] ||
+    fail "Cadangan $latest belum lengkap atau bukan berkas biasa."
+done
 
-# Check only the two backup files, and require a unique digest for each one.
-entries=$(awk '
-  NF == 2 {
+# Legacy backups have no series summary. For new backups neither the file
+# nor its checksum can be dropped independently.
+entries=$(awk -v history="$history" '
+  {
+    if (length($1) != 64 || $1 ~ /[^a-fA-F0-9]/ || substr($0,65) !~ /^ [ *](clinic\.dump|backup-started-at\.utc|series-history\.v1)$/) exit 1
     name = $2; sub(/^\*/, "", name)
-    if (name == "clinic.dump" || name == "backup-started-at.utc") {
-      if (length($1) != 64 || $1 ~ /[^a-fA-F0-9]/) exit 1
-      seen[name]++; print tolower($1) " *" name
-    }
+    seen[name]++; print tolower($1) " *" name
   }
-  END { if (seen["clinic.dump"] != 1 || seen["backup-started-at.utc"] != 1) exit 1 }
+  END { if (seen["clinic.dump"] != 1 || seen["backup-started-at.utc"] != 1 || seen["series-history.v1"] + 0 != history) exit 1 }
 ' SHA256SUMS) || fail "Entri manifest $latest tidak valid atau tidak lengkap."
 printf '%s\n' "$entries" | sha256sum -c - >/dev/null ||
   fail "Checksum cadangan $latest gagal."
+
+if [ "$history" = 1 ]; then
+  bytes=$(wc -c < series-history.v1)
+  [ "$bytes" -le 85 ] && awk -v bytes="$bytes" '
+    NR != 1 || length($0) + 1 != bytes || $0 !~ /^(0|[1-9][0-9]*) [0-9a-f]+$/ || length($2) != 64 { exit 1 }
+  ' series-history.v1 || fail "Format ringkasan riwayat seri $latest tidak valid."
+fi
 
 started=$(cat backup-started-at.utc)
 timestamp=$(date -u -d "$started" +%s 2>/dev/null) &&

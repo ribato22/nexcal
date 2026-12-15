@@ -18,7 +18,9 @@ SNAPSHOT = re.compile(r"nexcal-[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9]{8}")
 STAGING = ".partial-pull-"
 DUMP = "clinic.dump"
 TIME = "backup-started-at.utc"
+HISTORY = "series-history.v1"
 MANIFEST = "SHA256SUMS"
+FILES = (DUMP, TIME, HISTORY, MANIFEST)
 
 
 def sftp(host, remote, commands, cwd=None):
@@ -38,7 +40,9 @@ def entries(host, remote):
     for line in sftp(host, remote, ["@ls -ln"]).splitlines():
         fields = line.split(None, 8)
         if len(fields) == 9:
-            files[fields[8]] = fields[0][0]
+            kind = fields[0][0]
+            name = fields[8].split(" -> ", 1)[0] if kind == "l" else fields[8]
+            files[name] = kind
     return files
 
 
@@ -49,7 +53,7 @@ def read_manifest(directory):
         raise ValueError("berkas manifest tidak valid")
     digests = {}
     for line in manifest.read_bytes().splitlines():
-        match = re.fullmatch(rb"([a-fA-F0-9]{64}) [ *](clinic\.dump|backup-started-at\.utc)", line)
+        match = re.fullmatch(rb"([a-fA-F0-9]{64}) [ *](clinic\.dump|backup-started-at\.utc|series-history\.v1)", line)
         if not match:
             raise ValueError("format manifest tidak valid")
         filename = match[2].decode("ascii")
@@ -58,6 +62,19 @@ def read_manifest(directory):
         digests[filename] = match[1].decode("ascii").lower()
     if DUMP not in digests:
         raise ValueError("checksum arsip tidak ditemukan")
+    # Also check this small file on retries without re-reading the entire archive.
+    history = directory / HISTORY
+    if os.path.lexists(history) != (HISTORY in digests):
+        raise ValueError("ringkasan riwayat seri dan manifest tidak lengkap")
+    if HISTORY in digests:
+        info = history.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 85:
+            raise ValueError("berkas ringkasan riwayat seri tidak valid")
+        summary = history.read_bytes()
+        if not re.fullmatch(rb"(0|[1-9][0-9]{0,18}) [0-9a-f]{64}\n", summary):
+            raise ValueError("format ringkasan riwayat seri tidak valid")
+        if hashlib.sha256(summary).hexdigest() != digests[HISTORY]:
+            raise ValueError(f"checksum {HISTORY} tidak cocok")
     return digests
 
 
@@ -75,6 +92,8 @@ def verify(stage, names):
         if started.replace(tzinfo=timezone.utc) > datetime.now(timezone.utc):
             raise ValueError("waktu cadangan berada di masa depan")
     for filename, expected in digests.items():
+        if filename == HISTORY:
+            continue  # Already validated by read_manifest.
         digest = hashlib.sha256()
         with (stage / filename).open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -86,9 +105,7 @@ def verify(stage, names):
 def copy_snapshot(host, remote, root, name):
     snapshot_dir = remote.rstrip("/") + "/" + name
     source = entries(host, snapshot_dir)
-    names = {DUMP, MANIFEST}
-    if TIME in source:
-        names.add(TIME)
+    names = {DUMP, MANIFEST} | ({TIME, HISTORY} & source.keys())
     if any(source.get(filename) != "-" for filename in names):
         raise ValueError("berkas cadangan tidak lengkap atau bukan berkas biasa")
     with tempfile.TemporaryDirectory(prefix=STAGING, dir=root) as stage_name:
@@ -112,10 +129,10 @@ def pull(host, remote, root):
         # A killed client can leave its private staging directory behind.
         for stale in root.glob(STAGING + "????????"):
             if stale.is_symlink() or not stale.is_dir() or any(
-                child.name not in (DUMP, TIME, MANIFEST) for child in stale.iterdir()
+                child.name not in FILES for child in stale.iterdir()
             ):
                 continue
-            for filename in (DUMP, TIME, MANIFEST):
+            for filename in FILES:
                 (stale / filename).unlink(missing_ok=True)
             stale.rmdir()
 

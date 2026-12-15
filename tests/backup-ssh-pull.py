@@ -14,19 +14,22 @@ from pathlib import Path
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+HISTORY = "series-history.v1"
+SUMMARY = b"4 " + hashlib.sha256(b"synthetic changes").hexdigest().encode() + b"\n"
 
 
-def snapshot(source, hours_ago, dump):
+def snapshot(source, hours_ago, dump, history=None):
     started = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
     directory = source / f"nexcal-{started:%Y%m%dT%H%M%SZ}-abcdefgh"
     directory.mkdir()
     stamp = f"{started:%Y-%m-%dT%H:%M:%SZ}\n".encode()
     (directory / "clinic.dump").write_bytes(dump)
     (directory / "backup-started-at.utc").write_bytes(stamp)
-    (directory / "SHA256SUMS").write_text(
-        f"{hashlib.sha256(dump).hexdigest()}  clinic.dump\n"
-        f"{hashlib.sha256(stamp).hexdigest()}  backup-started-at.utc\n"
-    )
+    if history is not None:
+        (directory / HISTORY).write_bytes(history)
+    manifest = "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
+                       for path in sorted(directory.iterdir()))
+    (directory / "SHA256SUMS").write_text(manifest)
     return directory
 
 
@@ -118,7 +121,7 @@ def check_transfers(work, source, env):
     old = snapshot(source, 4, b"previous verified copy")
     subprocess.run(pull, env=env, check=True, timeout=30)
     old_stat = (local / old.name / "clinic.dump").stat()
-    newest = snapshot(source, 2, b"transfer fixture\n" * 131_072)
+    newest = snapshot(source, 2, b"transfer fixture\n" * 131_072, SUMMARY)
     interrupted = subprocess.Popen(pull, env={**env, "TEST_SLOW": "1"})
     try:
         deadline = time.monotonic() + 25
@@ -143,8 +146,12 @@ def check_transfers(work, source, env):
     assert (local / old.name / "clinic.dump").read_bytes() == b"previous verified copy"
     health = subprocess.check_output(["sh", str(SCRIPTS / "check-backup.sh"), str(local)], text=True)
     assert old.name in health
+    stale = local / ".partial-pull-abcd1234"
+    stale.mkdir()
+    (stale / HISTORY).write_bytes(b"partial")
     subprocess.run(pull, env=env, check=True, timeout=30)
-    for filename in ("clinic.dump", "backup-started-at.utc", "SHA256SUMS"):
+    assert not stale.exists()
+    for filename in ("clinic.dump", "backup-started-at.utc", "SHA256SUMS", HISTORY):
         assert (local / newest.name / filename).read_bytes() == (newest / filename).read_bytes()
     new_stat = (local / newest.name / "clinic.dump").stat()
     subprocess.run(pull, env=env, check=True, timeout=30)
@@ -154,6 +161,9 @@ def check_transfers(work, source, env):
         assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
     assert newest.name in subprocess.check_output(
         ["sh", str(SCRIPTS / "check-backup.sh"), str(local)], text=True)
+    (local / newest.name / HISTORY).write_bytes(SUMMARY.replace(b"4 ", b"3 "))
+    assert subprocess.run(pull, env=env, timeout=30).returncode != 0
+    (local / newest.name / HISTORY).write_bytes(SUMMARY)
     # Only the pinned key changes between these two pulls.
     known_hosts = work / "known_hosts"
     trusted_pin = known_hosts.read_text()
@@ -168,11 +178,23 @@ def check_transfers(work, source, env):
     (broken / "clinic.dump").write_bytes(b"truncated")
     changed_time = snapshot(source, 0.5, b"original archive with changed timestamp")
     (changed_time / "backup-started-at.utc").write_text("2000-01-01T00:00:00Z\n")
-    valid = snapshot(source, 0, b"following valid archive")
+    stripped = snapshot(source, 0.45, b"missing entry")
+    (stripped / HISTORY).write_bytes(SUMMARY)
+    missing = snapshot(source, 0.4, b"missing sidecar", SUMMARY)
+    (missing / HISTORY).unlink()
+    malformed = snapshot(source, 0.35, b"bad format", b"4 " + b"f" * 64)
+    duplicate = snapshot(source, 0.3, b"duplicate entry", SUMMARY)
+    with (duplicate / "SHA256SUMS").open("a") as manifest:
+        manifest.write(f"{hashlib.sha256(SUMMARY).hexdigest()}  {HISTORY}\n")
+    linked = snapshot(source, 0.25, SUMMARY, SUMMARY)
+    (linked / HISTORY).unlink()
+    (linked / HISTORY).symlink_to("clinic.dump")
+    valid = snapshot(source, 0, b"following valid archive", SUMMARY)
     assert subprocess.run(pull, env=env, timeout=30).returncode != 0
-    assert not (local / broken.name).exists()
-    assert not (local / changed_time.name).exists()
+    for directory in (broken, changed_time, stripped, missing, malformed, duplicate, linked):
+        assert not (local / directory.name).exists(), directory.name
     assert (local / valid.name / "clinic.dump").read_bytes() == b"following valid archive"
+    assert (local / valid.name / HISTORY).read_bytes() == SUMMARY
     print(f"Interrupted after {partial_bytes} bytes; valid copies survived retry and corruption.")
 
 

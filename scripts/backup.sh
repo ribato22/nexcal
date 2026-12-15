@@ -22,19 +22,51 @@ if [ -z "$compose_file" ]; then set -- -f docker-compose.prod.yml "$@"; fi
 stage=$(mktemp -d "$root/.partial-nexcal-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
 cleanup() {
   if [ -d "$stage" ]; then
-    rm -f "$stage/clinic.dump" "$stage/backup-started-at.utc" "$stage/SHA256SUMS"
+    rm -f "$stage/clinic.dump" "$stage/backup-started-at.utc" "$stage/SHA256SUMS" "$stage/series-history.v1" "$stage/messages"
     rmdir "$stage"
   fi
 }
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
 
+history_sql=$(cat "$(dirname "$0")/series-history.sql")
 date -u +%Y-%m-%dT%H:%M:%SZ > "$stage/backup-started-at.utc"
-docker compose "$@" exec -T db sh -ec '
-  exec pg_dump --format=custom --no-password --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"
-' > "$stage/clinic.dump"
+# Keep the read-only transaction open while pg_dump imports its snapshot. Only
+# pg_dump writes to stdout. A successful dump emits one proof on stderr.
+if ! docker compose "$@" exec -T db sh -ec '
+  exec psql -XqAt -v ON_ERROR_STOP=1 --no-password -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+' > "$stage/clinic.dump" 2> "$stage/messages" <<SQL
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT pg_export_snapshot() AS snapshot
+\gset
+$history_sql
+\setenv NEXCAL_SNAPSHOT :snapshot
+\setenv NEXCAL_HISTORY :history
+\! pg_dump -Fc -w -U "\$POSTGRES_USER" -d "\$POSTGRES_DB" --snapshot="\$NEXCAL_SNAPSHOT" && echo "NEXCAL_HISTORY=\$NEXCAL_HISTORY" >&2
+COMMIT;
+SQL
+then
+  cat "$stage/messages" >&2
+  fail 'Pencadangan database gagal.'
+fi
+sed '/^NEXCAL_HISTORY=/d' "$stage/messages" >&2
+history=$(sed -n 's/^NEXCAL_HISTORY=//p' "$stage/messages")
+rm -f "$stage/messages"
+case "$history" in
+  -) ;;
+  missing) fail 'Tabel riwayat perubahan seri tidak ditemukan setelah migrasi.' ;;
+  *) printf '%s\n' "$history" > "$stage/series-history.v1"
+     [ "$(wc -l < "$stage/series-history.v1")" -eq 1 ] &&
+       grep -Exq '(0|[1-9][0-9]{0,18}) [0-9a-f]{64}' "$stage/series-history.v1" ||
+       fail 'Pencadangan atau pemeriksaan riwayat perubahan seri gagal.' ;;
+esac
 docker compose "$@" exec -T db pg_restore --list < "$stage/clinic.dump" > /dev/null
-(cd "$stage" && sha256sum clinic.dump backup-started-at.utc > SHA256SUMS)
+(
+  cd "$stage"
+  set -- clinic.dump backup-started-at.utc
+  if [ -f series-history.v1 ]; then set -- "$@" series-history.v1; fi
+  sha256sum "$@" > SHA256SUMS
+)
 
 name=${stage##*/}
 dest="$root/${name#.partial-}"
