@@ -29,6 +29,7 @@ export function BookingSeriesDialog({ booking, timeZone, onClose, onSaved, rende
   const [preview, setPreview] = useState<Preview | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [agreed, setAgreed] = useState(false);
+  const [reminderAgreed, setReminderAgreed] = useState(false);
   const [error, setError] = useState("");
   const [checking, startCheck] = useTransition();
   const [saving, startSave] = useTransition();
@@ -38,6 +39,9 @@ export function BookingSeriesDialog({ booking, timeZone, onClose, onSaved, rende
   const plan = { bookingId: booking.id, serviceTypeId: booking.returnVisitServiceId,
     scheduleRevision: booking.scheduleRevision, sourceVersion: booking.series?.sourceVersion, firstDate, count };
   const available = preview?.days.some(day => day.status === "available");
+  const offer = preview?.reminders === "invalid-phone" ? null : preview?.reminders;
+  const reminderDates = offer?.dates.filter(date => selected.includes(date)) ?? [];
+  const tooLate = offer ? selected.filter(date => !offer.dates.includes(date)) : [];
 
   function openVisit(id: string) {
     setError("");
@@ -54,6 +58,7 @@ export function BookingSeriesDialog({ booking, timeZone, onClose, onSaved, rende
 
   function reset(message = "") {
     setAgreed(false);
+    setReminderAgreed(false);
     setSelected([]);
     setPreview(null);
     setError(message);
@@ -77,7 +82,12 @@ export function BookingSeriesDialog({ booking, timeZone, onClose, onSaved, rende
     if (!preview || !agreed || !selected.length || pending) return;
     startSave(async () => {
       try {
-        const result = await createBookingSeries({ ...plan, selectedDates: selected, quote: preview.quote, patientAgreed: agreed });
+        const result = await createBookingSeries({
+          ...plan, selectedDates: selected, quote: preview.quote, patientAgreed: agreed,
+          reminderConsent: offer && reminderAgreed
+            ? { patientAgreed: true, organizationId: offer.organizationId, dates: reminderDates }
+            : undefined,
+        });
         if (!result.success) return reset(result.error);
         onSaved(result.dates.length);
       } catch {
@@ -149,6 +159,7 @@ export function BookingSeriesDialog({ booking, timeZone, onClose, onSaved, rende
               return <label key={date} className={`ops-transfer-consent flex min-h-11 items-center gap-2.5 border-b border-[var(--nc-line)] py-2 ${status === "available" ? "cursor-pointer" : "text-[var(--nc-muted)]"}`}>
                 <input type="checkbox" checked={selected.includes(date)} disabled={status !== "available"} onChange={e => {
                   setAgreed(false);
+                  setReminderAgreed(false);
                   setSelected(e.target.checked ? [...selected, date] : selected.filter(value => value !== date));
                 }} />
                 <time dateTime={date} className="tabular-nums">{label}</time>
@@ -166,6 +177,20 @@ export function BookingSeriesDialog({ booking, timeZone, onClose, onSaved, rende
               <input type="checkbox" required checked={agreed} disabled={pending || !selected.length} onChange={e => setAgreed(e.target.checked)} />
               Pasien menyetujui tanggal dan biaya setiap kunjungan.
             </label>
+            {preview.reminders === "invalid-phone" && selected.length > 0 && <p role="status">
+              Nomor pasien tidak valid untuk pengingat WhatsApp. Kunjungan tetap bisa disimpan.
+            </p>}
+            {tooLate.length > 0 && <p role="status">
+              Tanpa pengingat WhatsApp pada {tooLate.map(date => format(parseISO(date), "d MMM yyyy", { locale: id })).join(", ")} karena kurang dari 24 jam lagi.
+            </p>}
+            {reminderDates.length > 0 && <label className="ops-transfer-consent">
+              <input type="checkbox" checked={reminderAgreed} disabled={pending} onChange={e => setReminderAgreed(e.target.checked)} />
+              <span>Pasien setuju menerima pengingat WhatsApp untuk {reminderDates.length} kunjungan.
+                <small className="mt-1 block text-[var(--nc-muted)]">
+                  Opsional. Dikirim ke nomor berakhiran {booking.patientPhone.replace(/\D/g, "").slice(-4)}, 24 jam sebelum setiap kunjungan.
+                </small>
+              </span>
+            </label>}
             <button type="submit" className="ops-primary" disabled={pending || !agreed || !selected.length}>
               {saving ? "Menyimpan…" : selected.length ? `Simpan ${selected.length} kunjungan` : "Pilih tanggal dahulu"}
             </button>

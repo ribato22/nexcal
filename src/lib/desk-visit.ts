@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { addMinutes, format, parse, startOfDay } from "date-fns";
 import { toDatabaseDate } from "./booking-date";
+import { reminderScheduledFor } from "./booking-reminder-time";
 import { getCalendarBusyPeriods } from "./calendar-feed";
 import { prisma } from "./prisma";
 import { lockProviderSchedule, readProviderSlots } from "./provider-slots";
@@ -80,7 +81,7 @@ export async function createDeskVisit(
   tx: Prisma.TransactionClient, service: DeskService,
   day: Awaited<ReturnType<typeof prepareDeskSlots>>[number], clock: string,
   patient: { patientName: string; patientPhone: string },
-  series?: { seriesSourceId: string },
+  series?: { seriesSourceId: string; reminderOptIn: boolean },
 ) {
   const startTime = parse(clock, "HH:mm", day.date);
   const slots = await readProviderSlots(day.date, service, day.busy, tx);
@@ -89,16 +90,22 @@ export async function createDeskVisit(
     throw new DeskVisitError("Jam ini sudah terisi atau tidak tersedia. Periksa jadwal terbaru.");
   }
   const date = toDatabaseDate(day.date);
-  const { id } = await tx.booking.create({
+  const { id, whatsappReminderOptIn } = await tx.booking.create({
     data: {
       userId: service.userId, serviceTypeId: service.id, date, startTime, endTime: addMinutes(startTime, service.duration),
       patientName: patient.patientName, patientPhone: patient.patientPhone,
       status: "PENDING", totalPrice: service.price, paymentStatus: service.price ? "UNPAID" : "PAID",
       deskCreatedById: service.actorId, deskAgreedAt: new Date(),
-      ...(series && { seriesSourceId: series.seriesSourceId, seriesScheduledFor: date }),
+      ...(series && { seriesSourceId: series.seriesSourceId, seriesScheduledFor: date,
+        whatsappReminderOptIn: series.reminderOptIn,
+        whatsappReminderOrganizationId: series.reminderOptIn ? service.organizationId : null }),
     },
-    select: { id: true },
+    select: { id: true, whatsappReminderOptIn: true },
   });
+  // The consent trigger rejects a disabled or incomplete clinic configuration.
+  if (series?.reminderOptIn && (!whatsappReminderOptIn || reminderScheduledFor(startTime) < new Date())) {
+    throw new DeskVisitError("Pengingat WhatsApp tidak lagi tersedia. Periksa jadwal dan persetujuan pasien lagi.");
+  }
   // The transition queues the same lifecycle jobs as a standard confirmation.
   return tx.booking.update({ where: { id }, data: { status: "CONFIRMED" }, select: { id: true } });
 }
