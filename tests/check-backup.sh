@@ -9,11 +9,12 @@ mkdir "$root" "$root/.partial-nexcal-test"
 cleanup() {
   for dir in "$root"/nexcal-*; do
     [ -d "$dir" ] || continue
-    rm -f "$dir/clinic.dump" "$dir/backup-started-at.utc" "$dir/SHA256SUMS"
+    rm -f "$dir/clinic.dump" "$dir/backup-started-at.utc" "$dir/SHA256SUMS" "$dir/series-history.v1"
     rmdir "$dir"
   done
   rmdir "$root/.partial-nexcal-test" "$root"
   rm -f output
+  if [ -d status ]; then rm -f status/backup.json; rmdir status; fi
   cd /
   rmdir "$work"
 }
@@ -71,4 +72,43 @@ reject 'masa depan' "$root"
 
 newest=$(snapshot 'now')
 check "$root" | grep -Fq "${newest##*/}"
-printf '%s\n' 'Usia cadangan, checksum, salinan parsial, dan pemulihan status lulus.'
+
+# Both the sidecar and its unique checksum are required once either is present.
+history="$newest/series-history.v1"
+hash=$(printf 'simulated history' | sha256sum | cut -c1-64)
+seal_history() { (cd "$newest" && sha256sum clinic.dump backup-started-at.utc series-history.v1 > SHA256SUMS); }
+report() { sh "$(dirname "$script")/report-backup-health.sh" "$root" status; }
+printf '4 %s\n' "$hash" > "$history"
+reject 'manifest' "$root"
+seal_history
+check "$root"
+report
+grep -q '"state":"ok"' status/backup.json
+printf '3 %s\n' "$hash" > "$history"
+reject 'Checksum' "$root"
+if report; then exit 1; fi
+grep -q '"state":"failed"' status/backup.json
+if grep -qF "$hash" status/backup.json; then exit 1; fi
+seal_history
+(cd "$newest" && sha256sum series-history.v1 >> SHA256SUMS)
+reject 'manifest' "$root"
+for invalid in "-1 $hash\n" "0 $hash" "4  $hash\n" "4 $hash\n\n" "4 $hash.\n"; do
+  printf '%b' "$invalid" > "$history"
+  seal_history
+  reject 'riwayat' "$root"
+done
+printf '0 %s\n' "$hash" > "$history"
+seal_history
+rm -f "$history"
+reject 'manifest' "$root"
+if [ "$(uname -s)" = Linux ]; then
+  ln -s clinic.dump "$history"
+  seal_history
+  reject 'biasa' "$root"
+  rm -f "$history"
+fi
+printf '0 %s\n' "$hash" > "$history"
+seal_history
+report
+grep -q '"state":"ok"' status/backup.json
+printf '%s\n' 'Usia, checksum, riwayat seri, salinan parsial, dan pemulihan status lulus.'

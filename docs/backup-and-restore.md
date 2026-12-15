@@ -20,7 +20,9 @@ Untuk instalasi dengan nama proyek, file lingkungan, atau file Compose khusus, t
 sh scripts/backup.sh "$HOME/nexcal-backups" -p nexcal-demo --env-file .env -f docker-compose.prod.yml -f docker-compose.image.yml
 ```
 
-Saat berhasil, skrip mencetak satu path direktori privat berisi `clinic.dump`, `backup-started-at.utc`, dan `SHA256SUMS`. Setiap eksekusi membuat direktori baru. Jika database tidak dapat dibaca atau arsip gagal diperiksa, perintah berakhir dengan kode galat. Untuk membuktikan arsip bisa dipulihkan, gunakan perintah uji pulih di bawah.
+Saat berhasil, skrip mencetak satu path direktori privat berisi `clinic.dump`, `backup-started-at.utc`, dan `SHA256SUMS`. Jika tabel riwayat seri tersedia, direktori juga memuat `series-history.v1`. Salin seluruh direktori. Setiap eksekusi membuat direktori baru. Jika database tidak dapat dibaca atau arsip gagal diperiksa, perintah berakhir dengan kode galat. Untuk membuktikan arsip bisa dipulihkan, gunakan perintah uji pulih di bawah.
+
+**Urutan pembaruan untuk instalasi lama.** Perbarui dahulu `pull-backups.py`, `check-backup.sh`, `weekly-restore.py` dan `restore-drill.sh` di server pemulihan. Pasang `series-history.sql` di samping `restore-drill.sh`. Penarik SSH lama akan menolak entri tambahan di manifest. Setelah itu, perbarui `check-backup.sh` dan `backup.sh` di server klinik, lalu letakkan `series-history.sql` di samping `backup.sh`. Kedua skrip memakai kueri yang sama. Tidak perlu memperbarui image aplikasi untuk memasang pemeriksaan ini.
 
 Untuk menjadwalkan backup harian pukul 02.00 menurut waktu server, sesuaikan path berikut lalu masukkan ke crontab akun operator. Sertakan opsi Compose instalasi Anda bila diperlukan.
 
@@ -34,12 +36,13 @@ Keep the archive, UTC timestamp and checksums together in encrypted storage with
 
 Server klinik membuat cadangan dengan `backup.sh`. Server pemulihan mengambil direktori cadangan yang sudah selesai lewat SFTP dan menyimpannya di penyimpanan milik server pemulihan. Contoh ini menggunakan Linux, Python 3.8 atau lebih baru, klien OpenSSH, dan cron. Siapkan satu direktori tujuan privat per klinik.
 
-**Di server klinik**, sediakan akun SFTP khusus dengan akses baca ke direktori cadangan yang diekspor. `backup.sh` membuat direktori dan berkas privat. Pastikan akun pembaca dapat menelusuri direktori induk serta membaca ketiga berkas setiap cadangan baru. Jika akun pembuat dan pembaca berbeda, berikan izin baca khusus akun pembaca saat menerbitkan setiap cadangan. Contoh berikut memakai ACL Linux, akun pembaca `nexcal-backup-read`, dan direktori induk yang sudah ada. Berikan izin menelusuri direktori leluhur bila diperlukan.
+**Di server klinik**, sediakan akun SFTP khusus dengan akses baca ke direktori cadangan yang diekspor. `backup.sh` membuat direktori dan berkas privat. Pastikan akun pembaca dapat menelusuri direktori induk serta membaca seluruh berkas setiap cadangan baru. Jika akun pembuat dan pembaca berbeda, berikan izin baca khusus akun pembaca saat menerbitkan setiap cadangan. Contoh berikut memakai ACL Linux, akun pembaca `nexcal-backup-read`, dan direktori induk yang sudah ada. Berikan izin menelusuri direktori leluhur bila diperlukan.
 
 ```sh
 setfacl -m u:nexcal-backup-read:rx /srv/nexcal-backups
 snapshot=$(sh scripts/backup.sh /srv/nexcal-backups) &&
   setfacl -m u:nexcal-backup-read:r-- "$snapshot/clinic.dump" "$snapshot/backup-started-at.utc" "$snapshot/SHA256SUMS" &&
+  { [ ! -f "$snapshot/series-history.v1" ] || setfacl -m u:nexcal-backup-read:r-- "$snapshot/series-history.v1"; } &&
   setfacl -m u:nexcal-backup-read:rx "$snapshot"
 ```
 
@@ -243,7 +246,11 @@ Tanpa pembanding pun, uji gagal jika riwayat penutupan hilang dari pembayaran ke
 
 Sejak v2.25.0, perubahan melalui **Kelola seri** tersimpan di tabel `series_changes`. Setelah memulihkan cadangan, buka **Reservasi → Detail reservasi → Riwayat perubahan seri** pada kunjungan yang diubah. Cocokkan waktu asal, waktu baru atau alasan pembatalan, petugas, dan waktu persetujuan. Pada reservasi awal, bandingkan ID kuitansi, sumber, nominal, dan sisa pembayaran dengan catatan sebelum pemulihan. Cadangan v2.24.0 belum memuat tabel riwayat.
 
-[Uji rilis Docker](upgrades.md#upgrade-from-2240-to-2250) membandingkan riwayat perubahan dengan data sebelum pencadangan. Opsi mingguan `--series-visits` menghitung kunjungan, sehingga jumlah itu saja tidak membuktikan kelengkapan riwayat perubahan.
+`backup.sh` menghitung jumlah dan sidik jari SHA-256 seluruh perubahan seri dari snapshot PostgreSQL yang juga dibaca oleh `pg_dump`. Berkas `series-history.v1` hanya memuat jumlah dan sidik jari. Uji pulih menghitung ulang keduanya setelah pemulihan. Perubahan nama petugas, alasan pembatalan, persetujuan, identitas atau waktu dapat terdeteksi sekalipun jumlah kunjungan dan checksum arsip cocok. `--series-visits` tetap menghitung kunjungan secara terpisah.
+
+Jika uji gagal, pertahankan cadangan terakhir yang lulus, periksa sumber dan ulangi pencadangan serta penyalinan. Jalankan kembali `run` dan `check` setelah salinan valid berikutnya tiba. Jangan membuat ulang pembanding dari arsip yang gagal. Pemeriksaan membandingkan hasil pemulihan dengan sumber pada waktu pencadangan. Data yang sudah hilang sebelumnya atau perubahan serentak pada arsip, pembanding dan manifest memerlukan bukti lain.
+
+Cadangan sebelum v2.25.0 melaporkan **tidak tersedia**. Arsip dengan tabel riwayat tetapi dibuat oleh skrip lama melaporkan **tanpa pembanding**. Setelah memastikan seluruh cadangan baru memiliki pembanding, tambahkan `--require-series-history` di akhir perintah `restore-drill.sh` atau `weekly-restore.py run` untuk menolak arsip yang kehilangan berkas beserta entri manifestnya. Opsi ini juga menolak arsip lama.
 
 Pada cadangan v2.22.0 atau lebih baru, skrip memeriksa apakah layanan setiap entri daftar tunggu masih terkait dengan klinik yang benar dan data kontak terisi. Untuk reservasi dari daftar tunggu dan kunjungan berulang, skrip juga memeriksa petugas serta waktu persetujuan. Setiap kunjungan dalam seri harus merujuk ke reservasi asal pasien di klinik yang sama dan memiliki tanggal awal. Kunjungan yang belum pernah dipindahkan harus tetap pada tanggal itu. Alih praktisi, perubahan tanggal yang tercatat, dan pembatalan tetap sah.
 
@@ -271,12 +278,13 @@ Pilih akun lokal yang dapat membaca salinan dan sudah bisa menjalankan Docker un
 ```sh
 sudo install -D -m 0755 scripts/weekly-restore.py /usr/local/lib/nexcal/weekly-restore.py
 sudo install -m 0755 scripts/restore-drill.sh /usr/local/lib/nexcal/restore-drill.sh
+sudo install -m 0644 scripts/series-history.sql /usr/local/lib/nexcal/series-history.sql
 sudo install -d -m 0700 -o nexcal-recovery /var/lib/nexcal/weekly-restore
 sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py run /srv/cadangan/klinik /var/lib/nexcal/weekly-restore
 sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py check /var/lib/nexcal/weekly-restore
 ```
 
-Jika uji mingguan sudah terpasang, cukup jalankan kembali perintah `install` untuk `restore-drill.sh` lalu uji dengan `run` dan `check`. Perintah `run` meneruskan opsi pembanding setelah direktori status ke `restore-drill.sh`. Gunakan angka pembanding hanya untuk cadangan yang isinya sudah diketahui. Biarkan jadwal cron berjalan tanpa angka tetap karena transaksi klinik terus berubah.
+Jika uji mingguan sudah terpasang, ikuti urutan pembaruan di awal panduan lalu uji dengan `run` dan `check`. Perintah `run` meneruskan opsi pembanding setelah direktori status ke `restore-drill.sh`. Gunakan angka pembanding hanya untuk cadangan yang isinya sudah diketahui. Biarkan jadwal cron berjalan tanpa angka tetap karena transaksi klinik terus berubah.
 
 Periksa hasil percobaan pertama, nama cadangan, waktu UTC dan durasinya. Jika latihan gagal, lihat keluaran perintah `run` untuk pesan dari Docker atau PostgreSQL. Pilih jadwal, akun dan jalur yang sesuai pada [contoh cron](../deploy/cron/nexcal-weekly-restore). Untuk mengaktifkan email, sesuaikan alamat pengelola dan direktori status pada [aturan Monit](../deploy/monit/nexcal-weekly-restore). Gunakan relay SMTP yang sama dengan [peringatan cadangan](#peringatan-email-untuk-pengelola).
 

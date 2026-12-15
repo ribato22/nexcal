@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.25.1
+
+- Cadangan baru menyertakan jumlah dan sidik jari SHA-256 riwayat perubahan seri dari snapshot PostgreSQL yang sama dengan data klinik. Uji pulih memeriksa keduanya untuk mendeteksi riwayat yang hilang atau berubah.
+- Perbarui skrip di server pemulihan terlebih dahulu, lalu di klinik. Sertakan `series-history.sql` di kedua tempat. Arsip lama tetap dapat diuji. Aktifkan `--require-series-history` setelah cadangan baru berhasil dipulihkan.
+- Upgrade dari v2.25.0 tidak memerlukan migrasi basis data. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.25.1/docs/upgrades.md#upgrade-from-2250-to-2251)
+
 ## 2.25.0
 
 - Pemilik dan resepsionis dapat membuka **Kelola seri** dari detail kunjungan lanjutan. Pilih satu kunjungan, ubah jadwal mulai tanggal pilihan, atau batalkan sisa kunjungan dengan alasan dan persetujuan pasien. [Panduan pengelolaan seri](https://github.com/ribato22/nexcal/blob/v2.25.0/docs/series-management-design.md)

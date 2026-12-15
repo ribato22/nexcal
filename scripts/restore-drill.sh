@@ -7,7 +7,7 @@ usage() {
   [--paid-bookings N] [--receipts N] [--refunds N] [--refund-total IDR]
   [--net IDR] [--overpayment-reviews N] [--closed-overpayments N]
   [--expired-payment-reviews N] [--closed-expired-payments N]
-  [--waitlist-entries N] [--waitlist-events N] [--series-visits N]
+  [--waitlist-entries N] [--waitlist-events N] [--series-visits N] [--require-series-history]
   [--closings N] [--reviews N] [--closing-variance IDR]'
 }
 nonnegative() {
@@ -34,9 +34,16 @@ while [ "$#" -gt 0 ]; do
   fi
   shift
 done
+require_history=0
 seen=' '
 while [ "$#" -gt 0 ]; do
   option=$1
+  if [ "$option" = --require-series-history ]; then
+    [ "$require_history" = 0 ] || usage
+    require_history=1
+    shift
+    continue
+  fi
   [ "$#" -ge 2 ] || usage
   value=$2
   case "$seen" in *" $option "*) fail "Pembanding $option diberikan lebih dari sekali." ;; esac
@@ -74,6 +81,7 @@ while [ "$#" -gt 0 ]; do
   shift 2
 done
 case "$backup" in -*) backup=./$backup ;; esac
+history_sql=$(cat "$(dirname "$0")/series-history.sql")
 CDPATH= cd -P "$backup" || exit 1
 [ -f clinic.dump ] && [ -f SHA256SUMS ] || fail 'Cadangan memerlukan clinic.dump dan SHA256SUMS.'
 
@@ -85,6 +93,22 @@ checksum() {
   ' SHA256SUMS
 }
 digest=$(checksum clinic.dump) || fail 'Checksum untuk clinic.dump tidak valid atau tidak ditemukan.'
+proof=''
+if [ -e series-history.v1 ] || [ -L series-history.v1 ] || grep -q 'series-history\.v1' SHA256SUMS; then
+  [ -f series-history.v1 ] && [ ! -L series-history.v1 ] || fail 'Berkas pembanding riwayat perubahan seri tidak tersedia.'
+  history_digest=$(checksum series-history.v1) || fail 'Checksum riwayat perubahan seri tidak valid.'
+  bytes=$(wc -c < series-history.v1)
+  proof=$(head -c 86 series-history.v1)
+  [ "$bytes" -eq "$((${#proof} + 1))" ] && [ "$bytes" -le 85 ] &&
+    printf '%s\n' "$proof" | LC_ALL=C awk '
+      NR != 1 || $0 !~ /^(0|[1-9][0-9]*) [0-9a-f]+$/ || length($2) != 64 { exit 1 }
+    ' || fail 'Format pembanding riwayat perubahan seri tidak valid.'
+  # Hash the value that will actually be compared, without reopening the file.
+  actual_digest=$(printf '%s\n' "$proof" | sha256sum)
+  [ "${actual_digest%% *}" = "$history_digest" ] || fail 'Checksum riwayat perubahan seri tidak cocok.'
+elif [ "$require_history" = 1 ]; then
+  fail 'Cadangan tidak memiliki pembanding riwayat perubahan seri.'
+fi
 if [ -e backup-started-at.utc ] || grep -q 'backup-started-at\.utc$' SHA256SUMS; then
   metadata_digest=$(checksum backup-started-at.utc) || fail 'Checksum waktu cadangan tidak ditemukan.'
   printf '%s  backup-started-at.utc\n' "$metadata_digest" | sha256sum -c - >/dev/null ||
@@ -115,6 +139,22 @@ printf '%s  /tmp/clinic.dump\n' "$digest" | docker exec -i "$container" sha256su
   fail 'Checksum clinic.dump tidak cocok. Pemulihan dihentikan.'
 docker exec "$container" pg_restore --exit-on-error --single-transaction --no-owner --no-privileges \
   -U postgres -d postgres /tmp/clinic.dump
+
+history=$(docker exec -i "$container" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres <<SQL
+$history_sql
+\echo :history
+SQL
+)
+[ "$history" != missing ] || fail 'Tabel riwayat perubahan seri hilang setelah migrasi.'
+[ -n "$history" ] || fail 'Riwayat perubahan seri tidak dapat diperiksa.'
+if [ -n "$proof" ]; then
+  [ "$history" = "$proof" ] || fail 'Riwayat perubahan seri berbeda dari cadangan asal. Periksa jumlah dan isi catatan.'
+  printf 'Riwayat perubahan seri: %s (isi terverifikasi)\n' "${history%% *}"
+elif [ "$history" = - ]; then
+  printf 'Riwayat perubahan seri: tidak tersedia\n'
+else
+  printf 'Riwayat perubahan seri: %s (tanpa pembanding)\n' "${history%% *}"
+fi
 
 # Older archives predate several ledger tables. An absent figure is distinct from
 # a measured zero. Only aggregate results leave the isolated database.

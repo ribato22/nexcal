@@ -103,10 +103,10 @@ def run(root, directory, lock, options):
         backup = latest_backup(root)
         attempt["snapshot"] = backup.name
         write_state(directory, lock, state)
-        for filename in ("clinic.dump", "SHA256SUMS", "backup-started-at.utc"):
+        for filename in ("clinic.dump", "SHA256SUMS", "backup-started-at.utc", "series-history.v1"):
             path = backup / filename
-            if filename == "backup-started-at.utc" and not os.path.lexists(path):
-                continue  # Legacy snapshots predate the timestamp file.
+            if filename in ("backup-started-at.utc", "series-history.v1") and not os.path.lexists(path):
+                continue  # Legacy snapshots may predate either file. The drill checks the manifest.
             if not stat.S_ISREG(path.lstat().st_mode):
                 raise ValueError(f"{filename} bukan berkas biasa")
         print(f"Menguji pemulihan {backup.name}.", flush=True)
