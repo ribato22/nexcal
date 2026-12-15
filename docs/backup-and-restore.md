@@ -243,6 +243,10 @@ Tanpa pembanding pun, uji gagal jika riwayat penutupan hilang dari pembayaran ke
 
 Pada cadangan v2.22.0 atau lebih baru, skrip memeriksa apakah layanan setiap entri daftar tunggu masih terkait dengan klinik yang benar dan data kontak terisi. Untuk reservasi dari daftar tunggu dan kunjungan berulang, skrip juga memeriksa petugas serta waktu persetujuan. Setiap kunjungan dalam seri harus merujuk ke reservasi asal pasien di klinik yang sama dan memiliki tanggal awal. Kunjungan yang belum pernah dipindahkan harus tetap pada tanggal itu. Alih praktisi, perubahan tanggal yang tercatat, dan pembatalan tetap sah.
 
+Untuk cadangan mulai v2.23.0, skrip v2.23.1 mencocokkan riwayat penanganan dengan entri, klinik, jam, petugas, dan peristiwa terakhir. Tenggat harus berjarak 15 menit dari awal penanganan atau dari saat petugas memilih **Menunggu jawaban**. Tenggat yang sudah lewat tetap sah. Pemulihan tidak memperpanjangnya. Riwayat pasien yang sudah keluar dari antrean tetap dihitung.
+
+Salin skrip terbaru ke server pemulihan untuk mengaktifkan pemeriksaan ini. Tidak ada perubahan skema. Pemeriksaan konsistensi berjalan tanpa angka pembanding. Tambahkan `--waitlist-events N` bila jumlah aktivitas saat cadangan dibuat diketahui secara terpisah. Tanpa pembanding, hilangnya seluruh riwayat beserta tautannya bisa terlihat seperti antrean yang belum pernah ditangani. Pada cadangan sebelum v2.23.0, jumlah aktivitas ditandai **tidak tersedia**.
+
 Contoh simulasi ini memiliki dua pasien dalam antrean. Satu reservasi lunas Rp350.000 memiliki tiga kunjungan lanjutan, termasuk satu yang sudah dipindah dan satu yang dibatalkan.
 
 ```sh

@@ -325,7 +325,6 @@ test("payment reviews, waitlist contact ownership and weekly appointments surviv
       await restored.reload();
       await verifyDashboard(restored, [...baseline.receipts, ...expired.receipts, ...weekly.receipts]);
       await verifyRecoveredDesk(receptionist, origin, visit.date, { page: restored, name: owner.name });
-      await receptionist.close();
       await verifyClosedOverpayment({ ...fixture, page: restored });
       await verifyExpiredVisit(browser, origin);
       await restored.goto(origin + "/admin/bookings?payment=REVIEW");
@@ -335,6 +334,23 @@ test("payment reviews, waitlist contact ownership and weekly appointments surviv
       assert.deepEqual(final, baseline);
       assert.deepEqual(finalExpired, expired);
       assert.deepEqual(weeklyLedger(target), weekly);
+      // Advance only the synthetic contact's timeline. Recovery must not renew the lease.
+      target.sql(`UPDATE waitlist_events SET created_at = created_at - interval '16 minutes',
+        expires_at = expires_at - interval '16 minutes' WHERE entry_id = 'recovery-contact'`);
+      await receptionist.goto(origin + "/admin/waitlist");
+      const contact = receptionist.getByRole("region", { name: "Antrean pasien" })
+        .getByRole("listitem").filter({ hasText: contactPatient });
+      await contact.getByRole("button", { name: "Ambil alih", exact: true }).click();
+      await contact.getByRole("button", { name: "Telepon pasien", exact: true }).waitFor();
+      assert.equal(target.sql(`SELECT count(*) FROM waitlist_entries w
+        JOIN waitlist_events e ON e.id = w.last_event_id AND e.entry_id = w.id
+        JOIN users u ON e.actor_id = u.id WHERE w.id = 'recovery-contact' AND e.kind = 'TAKEN_OVER'
+        AND u.role = 'RECEPTIONIST' AND e.expires_at = e.created_at + interval '15 minutes'`), "1");
+      assert.equal(target.sql("SELECT count(*) FROM waitlist_events WHERE entry_id = 'recovery-contact'"), "3");
+      assert.equal(target.sql("SELECT count(*) FROM waitlist_entries"), "3");
+      assert.equal(target.sql("SELECT count(*) FROM payment_receipts"), "5");
+      await receptionist.close();
+      t.diagnostic("Setelah tenggat simulasi lewat, resepsionis mengambil alih sekali. Antrean dan kuitansi tetap utuh.");
       t.diagnostic("Login pemilik dan resepsionis, kedua tautan pasien, dan dua webhook ulang per pesanan berhasil.");
       t.diagnostic(JSON.stringify({ waitlist: weekly.queue.length, weeklyVisits: weekly.visits.length,
         openSlotContact: weekly.events.map(event => event.kind), otherDeskBlocked: true,
