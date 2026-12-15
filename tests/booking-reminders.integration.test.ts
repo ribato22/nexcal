@@ -5,7 +5,11 @@ import type { BookingStatus } from "@prisma/client";
 
 test("clinic reminder queue follows consent, appointment changes and the outcome returned by MultiWA", async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a disposable, migrated PostgreSQL database");
-  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  // Exercise the same 24-hour deadline when a self-hosted server starts
+  // sessions in the clinic's time zone instead of the Docker default (UTC).
+  const db = new URL(process.env.NEXCAL_TEST_DATABASE_URL);
+  db.searchParams.set("options", "-c timezone=Asia/Jakarta -c application_name=reminder-test");
+  process.env.DATABASE_URL = db.toString();
   const { prisma } = await import("../src/lib/prisma");
   const { dispatchNextBookingReminder: dispatch } = await import("../src/lib/booking-reminders");
   const { isWhatsAppReminderEnabled } = await import("../src/lib/whatsapp");
@@ -59,6 +63,8 @@ test("clinic reminder queue follows consent, appointment changes and the outcome
     await prisma.booking.update({ where: { id: pending.id }, data: { status: "CONFIRMED" } });
     const job = await row(pending.id);
     assert.equal(+job.scheduledFor, +pending.startTime - day);
+    const [session] = await prisma.$queryRaw<{ app: string }[]>`SELECT current_setting('application_name') AS app`;
+    assert.equal(session.app, "reminder-test");
     assert.equal(job.status, "SCHEDULED");
     assert.equal(await dispatch(pending.id), false);
     assert.equal(gateway.mock.callCount(), 0);
