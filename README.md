@@ -85,6 +85,8 @@ Open **Dashboard → Tinjau pembayaran** to find bookings with a payment that ne
 
 **Front desk.** An owner can open **Tim Staf → Tambah Staf** and choose **Resepsionis**. Under **Reservasi**, the receptionist can choose **Hari ini** or **Besok** in the clinic's time zone and search appointments across practitioners. Results show up to 25 visits per page. Open a visit to save a new date and time. If another receptionist moves that visit first, review the latest appointment and choose a time again, even if the visit is back at its original hour. The patient keeps their own rescheduling allowance. If the patient already has the visit open, the portal shows the updated appointment and asks them to choose again before cancelling or rescheduling. Cash collection, financial reports and integration settings require a separate authorized account.
 
+**Hari ini.** Owners and receptionists can open the [daily agenda](docs/daily-operations-design.md) to see the current or next appointment, outstanding WhatsApp cases, pending deposits and openings with people waiting. The practitioner filter changes the agenda. Follow-ups always cover the clinic. Select **Serah terima** to review open tasks together before changing shifts.
+
 For a return visit, the receptionist opens the previous appointment under **Reservasi** and selects **Pesan kunjungan berikutnya**. The calendar opens with the same practitioner and service selected and shows their current availability. Choose an available time, enter the patient's details and check the current price before confirming the new booking. The previous visit keeps its appointment time and payment history.
 
 **Waiting lists and weekly in-person visits**

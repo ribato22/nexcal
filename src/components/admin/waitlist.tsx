@@ -172,7 +172,7 @@ function WaitlistRow({ entry, refreshing, expiredThrough, onCall, onContact, onC
   const stale = contact && contact.expiresAt <= expiredThrough;
   const mine = contact?.mine && !contact.otherEntry && !stale;
   const available = state === "available";
-  return <li className="waitlist-row">
+  return <li id={"entry-" + entry.id} className="waitlist-row">
     <div className="waitlist-when"><strong>{entry.time}</strong><span>{entry.date}</span></div>
     <div><strong>{entry.patientName}</strong>
       <span>{entry.patientPhone}</span>

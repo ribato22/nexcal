@@ -12,10 +12,9 @@ import { createDeskVisit, DeskVisitError, loadDeskService, lockDeskService, prep
 import { prisma } from "@/lib/prisma";
 import { enrollWaitlist, waitlistDay, WaitlistError } from "@/lib/waitlist";
 import { readProviderSlots } from "@/lib/provider-slots";
-import { activeHandler, changed, conflictingContact, contactFields, contactHistory, priority, readHandlers, saveEvent } from "@/lib/waitlist-contact";
+import { activeHandler, changed, conflictingContact, contactFields, contactHistory, priority, readHandlers, saveEvent, waitlistPageSize as pageSize } from "@/lib/waitlist-contact";
 
 const unavailable = "Data antrean sudah berubah atau tidak tersedia. Perbarui daftar tunggu.";
-const pageSize = 20;
 type EntryState = "expired" | "inactive" | "unknown" | "available" | "waiting" | "queued" | "overlap";
 
 async function operator() {

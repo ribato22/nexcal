@@ -49,11 +49,13 @@ jobs:
       - run: npm run test:lifecycle
       - run: npm run test:clinic
       - run: node --import tsx --test tests/notification-center.integration.test.ts
+      - run: node --import tsx --test --test-concurrency=1 tests/desk-today.integration.test.ts tests/desk-openings.integration.test.ts
       - run: node --import tsx --test tests/booking-transfer.integration.test.ts
       - run: node --import tsx --test tests/first-booking-browser.test.ts
       - run: npm run test:booking-browser
       - run: npm run test:clinic-browser
       - run: node --import tsx --test tests/notification-center.browser.test.ts
+      - run: node --import tsx --test tests/desk-today.browser.test.ts
       - run: node --import tsx --test tests/receptionist-browser.test.ts
       - run: node --import tsx --test tests/patient-schedule-review.browser.test.ts
       - run: node --import tsx --test tests/staff-status-review.browser.test.ts

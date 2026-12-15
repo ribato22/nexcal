@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import Module, { createRequire } from "node:module";
+import test from "node:test";
+import { addMinutes } from "date-fns";
+import { toDatabaseDate } from "../src/lib/booking-date";
+
+test("Hari ini shows only the current clinic's local day and never changes a reservation", async t => {
+  assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Use a disposable migrated database");
+  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  process.env.TZ = "Asia/Jakarta";
+  const now = new Date("2031-01-12T12:00:00+07:00");
+  t.mock.timers.enable({ apis: ["Date"], now: +now });
+  let actor: { id: string; role: string; organizationId: string | null } | null = null;
+  const loader = createRequire(__filename);
+  const path = loader.resolve("../src/lib/auth");
+  const previous = loader.cache[path];
+  const mock = new Module(path);
+  mock.exports = { auth: async () => actor && { user: actor } };
+  loader.cache[path] = mock;
+  t.after(() => { if (previous) loader.cache[path] = previous; else delete loader.cache[path]; });
+  const { readDeskToday } = await import("../src/lib/desk-today");
+  const { readNotifications } = await import("../src/actions/notifications");
+  const { prisma } = await import("../src/lib/prisma");
+  assert.equal(await readDeskToday(), null);
+
+  const clinic = await prisma.organization.create({ data: { name: "Klinik Hari Ini", slug: randomUUID() } });
+  const soloId = randomUUID();
+  t.after(async () => {
+    const user = { OR: [{ organizationId: clinic.id }, { id: soloId }] };
+    try {
+      await prisma.paymentReceipt.deleteMany({ where: { booking: { user } } });
+      await prisma.booking.deleteMany({ where: { user } });
+      await prisma.user.deleteMany({ where: user });
+      await prisma.organization.delete({ where: { id: clinic.id } });
+    } finally { await prisma.$disconnect(); }
+  });
+  const member = (role: "OWNER" | "RECEPTIONIST" | "STAFF", name: string, solo = false) =>
+    prisma.user.create({ data: { role, name, email: randomUUID() + "@example.invalid", hashedPassword: "unused",
+      ...(solo ? { id: soloId } : { organizationId: clinic.id }) } });
+  const owner = await member("OWNER", "Rina");
+  const desk = await member("RECEPTIONIST", "Ayu");
+  const doctor = await member("STAFF", "Intan");
+  const solo = await member("OWNER", "Budi", true);
+  const service = await prisma.serviceType.create({ data: { userId: doctor.id, name: "Terapi", duration: 30 } });
+  const outside = await prisma.serviceType.create({ data: { userId: solo.id, name: "Praktik lain", duration: 30 } });
+
+  function visit(patientName: string, minutes: number) {
+    const startTime = addMinutes(now, minutes);
+    return { id: randomUUID(), patientName, patientPhone: "080000000000", patientNotes: "Catatan privat",
+      startTime, date: toDatabaseDate(startTime), endTime: addMinutes(startTime, 30),
+      userId: doctor.id, serviceTypeId: service.id, totalPrice: 350000 };
+  }
+  const earlier = Array.from({ length: 24 }, (_, i) => visit("Kemarin", -1440 + i * 30));
+  const morning = visit("Lunas", -720); // Midnight in Jakarta is still yesterday in UTC.
+  const pending = visit("Menunggu DP", 60);
+  const expired = visit("Lewat batas", 90);
+  const cancelled = visit("Batal", 120);
+  const received = visit("Ada kuitansi", 240);
+  const other = visit("Klinik lain", -600);
+  const deposit = { paymentGateway: "MIDTRANS", dpAmount: 175000, paymentDueAt: addMinutes(now, 15) };
+  await prisma.booking.createMany({ data: [
+    ...earlier, { ...pending, ...deposit, paymentRefId: "token-checkout" },
+    { ...expired, ...deposit, paymentDueAt: now },
+    { ...morning, ...deposit, status: "CONFIRMED", paymentStatus: "PAID" },
+    { ...cancelled, status: "CANCELLED" }, { ...visit("Selesai", 150), status: "COMPLETED" },
+    { ...visit("Pembayaran penuh", 180), ...deposit, dpAmount: 350000 },
+    { ...visit("Manual", 210), dpAmount: 175000 }, { ...received, ...deposit }, visit("Besok", 720),
+    { ...other, userId: solo.id, serviceTypeId: outside.id },
+  ] });
+  await prisma.paymentReceipt.createMany({ data: [
+    { bookingId: morning.id, source: "MIDTRANS", amount: 175000, receivedAt: now },
+    { bookingId: morning.id, source: "MANUAL", cashierMethod: "CASH", amount: 175000, receivedAt: now },
+    // A receipt must suppress the DP prompt even if a legacy status still says UNPAID.
+    { bookingId: received.id, source: "MIDTRANS", amount: 175000, receivedAt: now },
+  ] });
+  await prisma.whatsAppFollowUp.createMany({ data: [...earlier, other, cancelled].map(b =>
+    ({ bookingId: b.id, kind: "cancelled" })) });
+  const first = await prisma.whatsAppFollowUp.create({ data: {
+    bookingId: morning.id, kind: "confirmed", openedAt: addMinutes(now, -10),
+  } });
+  const second = await prisma.whatsAppFollowUp.create({ data: {
+    bookingId: morning.id, kind: "reminder", openedAt: addMinutes(now, -5),
+  } });
+  await prisma.whatsAppFollowUp.create({ data: {
+    bookingId: pending.id, kind: "received", reviewedAt: now, actorId: desk.id, actorName: desk.name,
+    reviewedVisitAt: pending.startTime, reviewedPractitioner: doctor.name, outcome: "manual",
+  } });
+  await prisma.whatsAppHandlingEvent.createMany({ data: [
+    { followUpId: first.id, bookingId: morning.id, kind: first.kind, actorId: desk.id,
+      actorName: desk.name, action: "claim", expiresAt: addMinutes(now, 5) },
+    { followUpId: second.id, bookingId: morning.id, kind: second.kind, actorId: owner.id,
+      actorName: owner.name, action: "claim", expiresAt: now },
+  ] });
+
+  actor = doctor;
+  assert.equal(await readDeskToday(), null);
+  actor = desk;
+  const today = await readDeskToday();
+  assert.ok(today);
+  assert.equal(today.owner, false);
+  assert.equal(today.now, +now);
+  assert.equal(today.timeZone, "Asia/Jakarta");
+  assert.deepEqual(today.visits.map(v => [v.patient, v.pendingDeposit]), [
+    ["Lunas", false], ["Menunggu DP", true], ["Pembayaran penuh", false], ["Manual", false], ["Ada kuitansi", false],
+  ]);
+  assert.deepEqual(today.messages.map(m => [m.patient, m.reminder, m.handler, m.mine, m.expired, m.page]), [
+    ["Lunas", false, desk.name, true, false, 1], ["Lunas", true, null, false, true, 2],
+    ["Batal", false, null, false, false, 2],
+  ]);
+  for (const { id, page } of today.messages) {
+    assert.ok((await readNotifications({ page }))?.rows.some(row => row.id === id));
+  }
+  assert.doesNotMatch(JSON.stringify(today), /080000000000|Catatan privat|token-checkout|managementToken|paymentRefId|Klinik lain/);
+  actor = owner;
+  const overview = await readDeskToday();
+  assert.ok(overview?.owner);
+  assert.notEqual(overview.viewer, today.viewer);
+  assert.equal(overview.messages[0].mine, false);
+  assert.equal(overview.messages[1].mine, false);
+  await prisma.user.update({ where: { id: desk.id }, data: { deactivatedAt: now } });
+  assert.equal((await readDeskToday())?.messages[0].handler, null);
+  actor = desk;
+  assert.equal(await readDeskToday(), null);
+  actor = solo;
+  const personal = await readDeskToday();
+  assert.deepEqual(personal?.visits.map(v => v.patient), ["Klinik lain"]);
+  assert.deepEqual(personal?.messages.map(m => m.patient), ["Klinik lain"]);
+  assert.deepEqual(personal?.openings, []);
+  assert.equal(personal?.availabilityUnknown, false);
+  assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: expired.id } })).status, "PENDING");
+  assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: morning.id } }), 2);
+  assert.equal(await prisma.whatsAppHandlingEvent.count({ where: { bookingId: morning.id } }), 2);
+});

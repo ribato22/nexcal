@@ -10,6 +10,7 @@ import "./workspace-navigation.css";
 const product = process.env.NEXT_PUBLIC_APP_NAME || "NexCal";
 
 const outlines = {
+  today: "M4 5h16v16H4z M8 3v4 M16 3v4 M4 10h16 M9 15l2 2 4-4",
   dashboard: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   bookings: "M4 6.5h16V21H4z M8 3v6 M16 3v6 M4 11h16 M8 15h3 M13 15h3",
   waitlist: "M3 5h16M3 10h7M3 15h5 M21 15a5 5 0 1 1-10 0 5 5 0 0 1 10 0M16 12.5V15l1.5 1",
@@ -32,7 +33,7 @@ function Icon({ name, size = 19 }: { name: IconName; size?: number }) {
 }
 
 const groups = [
-  { title: "Ruang kerja", items: [["dashboard","Dashboard"], ["bookings","Reservasi"], ["waitlist","Daftar tunggu"], ["notifications","Notifikasi"], ["schedule","Jadwal"], ["services","Layanan"]] },
+  { title: "Ruang kerja", items: [["dashboard","Dashboard"], ["today","Hari ini"], ["bookings","Reservasi"], ["waitlist","Daftar tunggu"], ["notifications","Notifikasi"], ["schedule","Jadwal"], ["services","Layanan"]] },
   { title: "Keuangan", items: [["reports","Laporan penerimaan"]] },
   { title: "Pengelolaan", items: [["staff","Tim staf"], ["health","Kesehatan sistem"], ["settings","Pengaturan"]] },
 ] as const;
@@ -42,7 +43,7 @@ export function AdminSidebar({ user }: { user: SidebarUser }) {
   const pathname = usePathname();
   const desk = user.role === "RECEPTIONIST";
   function visible(slug: string) {
-    if (slug === "notifications") return user.role === "OWNER" || (desk && !!user.organizationId);
+    if (slug === "today" || slug === "notifications") return user.role === "OWNER" || (desk && !!user.organizationId);
     if (slug === "waitlist") return !!user.organizationId && (desk || user.role === "OWNER");
     if (desk) return slug === "bookings";
     return user.role === "OWNER" || (slug !== "staff" && slug !== "health");

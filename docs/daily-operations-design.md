@@ -1,16 +1,29 @@
-# Hari ini · Prototipe untuk resepsionis
+# Hari ini · Panduan resepsionis
+
+Di **Ruang kerja → Hari ini**, pemilik dan resepsionis melihat jadwal sesuai waktu klinik. Nama pasien membuka detail reservasi yang dipilih. Filter praktisi menyaring jadwal dan kunjungan terdekat. **Tindak lanjut** tetap mencakup semua praktisi.
+
+## Saat berganti sif
+
+1. Buka **Serah terima** bersama petugas pengganti. Periksa jam, nama pasien dan praktisi. Ringkasan ini menampilkan pekerjaan terbuka untuk kunjungan hari ini. Klinik tidak perlu memasukkan jadwal sif.
+2. Buka **Tinjau** untuk memeriksa kasus WhatsApp. [Simpan hasil atau lepas penanganan](reminder-pilot.md#pergantian-petugas) sebelum berpindah tugas. Gunakan **Riwayat notifikasi** untuk menelusuri keputusan yang sudah tersimpan. Periksa juga **Notifikasi** untuk tanggal lain.
+3. Bila DP belum tercatat, buka detail dan minta pemilik memeriksa pembayaran. Membuka agenda tidak menghubungi Midtrans, mencatat uang atau mengirim permintaan kepada pemilik.
+4. Untuk jam kosong, pilih **Lihat antrean** dan periksa kembali ketersediaan di **Daftar tunggu**. Pilih **Saya hubungi** sebelum menelepon pasien. Pastikan pasien menyetujui jadwal dan biaya sebelum membuat reservasi. Slot masih dapat diambil selama pasien mempertimbangkannya.
+
+Halaman yang terlihat diperbarui setiap 20 detik, saat tab aktif kembali dan setelah koneksi pulih. Jika ada peringatan koneksi, tekan **Coba lagi** sebelum menindaklanjuti. Jika petugas lain sudah menyelesaikan tugas, periksa kondisi terbaru di halaman tujuan.
+
+## Prototipe latihan tanpa server
 
 Buka [prototipe Hari ini](daily-operations-prototype.html) lewat peramban dari salinan lokal repositori. Waktu simulasi tetap pada Selasa, 15 Desember 2026 pukul 08.45 WIB. **Ulangi simulasi** mengembalikan seluruh contoh ke keadaan awal. Menutup halaman atau memuat ulang juga menghapus perubahan.
 
 Semua data rekaan. Prototipe berjalan tanpa server dan tidak menyimpan data, mengirim pesan, memeriksa Midtrans, atau memproses pembayaran. Masing-masing tab memiliki simulasi terpisah. Penandaan untuk pemilik dan daftar serah terima hanya contoh rancangan.
 
-## Awal sif
+### Awal sif dalam simulasi
 
 Pada desktop, baca kunjungan terdekat dan jadwal berikutnya di kiri, lalu tugas yang perlu ditangani di kanan. Pada HP, tiga tugas mengikuti kunjungan terdekat. Jadwal lain bisa dijangkau dari **Reservasi** di menu navigasi. Filter praktisi hanya menyaring jadwal setelah pukul 09.00. Tugas tetap mencakup seluruh klinik.
 
 **Serah terima** merangkum tugas terbuka dan tindakan yang sudah dicatat pada sif ini. Petugas dapat membuka tiap tugas dari ringkasan itu. Bila masih menangani pengingat atau menghubungi pasien, lepaskan penanganannya agar rekan tahu siapa yang perlu menindaklanjuti.
 
-## Latihan
+### Latihan di prototipe
 
 | Tujuan | Coba di prototipe | Hasil yang perlu diperhatikan |
 | --- | --- | --- |
