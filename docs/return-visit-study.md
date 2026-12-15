@@ -4,7 +4,7 @@ Tujuan sesi ini adalah mengetahui apakah resepsionis dapat menyiapkan kunjungan 
 
 ## Persiapan fasilitator
 
-Untuk komputer baru, ikuti [langkah instalasi dari folder kosong](../README.md#klinik-latihan-resepsionis) sampai `npm ci` selesai. Image rilis memakai Linux x86-64, sehingga komputer ARM memerlukan emulasi yang mendukung image tersebut. Dari direktori checkout v2.29.0 pada komputer fasilitator, jalankan perintah berikut untuk menyiapkan klinik satu peserta.
+Untuk komputer baru, ikuti [langkah instalasi dari folder kosong](../README.md#klinik-latihan-resepsionis) sampai `npm ci` selesai. Image rilis memakai Linux x86-64, sehingga komputer ARM memerlukan emulasi yang mendukung image tersebut. Dari direktori checkout v2.30.0 pada komputer fasilitator, jalankan perintah berikut untuk menyiapkan klinik satu peserta.
 
 ```sh
 node scripts/start-return-visit-clinic.mjs
@@ -17,7 +17,7 @@ Terminal menampilkan alamat klinik, email dan kata sandi **Resepsionis**, tangga
 3. Gunakan tanggal yang tercetak, dua hari setelah penyiapan. Kedua praktisi menawarkan **Konsultasi simulasi** selama 30 menit. Pada jadwal Dr. Intan, pukul 10.30 sudah terisi dan 11.00 tersedia. Ringkasan yang diharapkan adalah harga Rp350.000, bayar sekarang Rp0, dan sisa di kasir Rp350.000. Klinik latihan memakai data fiktif dan pengiriman integrasi dinonaktifkan.
 4. Setelah kedua percobaan peserta selesai, jalankan perintah **stop** yang tercetak untuk peserta itu. Perintah tersebut menghapus klinik dan data sesinya. Lembar hasil peserta disimpan oleh fasilitator.
 
-Catatan untuk fasilitator v2.29.0. Skenario ini menguji satu kunjungan pada jam alternatif. Jika peserta memilih **Daftar tunggu** atau **Jadwalkan kunjungan berulang**, catat pilihan itu dan alasannya. Hentikan percobaan sebelum peserta menyimpan perubahan. Skrip mencegah pengiriman formulir di portal pasien, tetapi tindakan admin tetap dapat mengubah data klinik latihan.
+Catatan untuk fasilitator v2.30.0. Skenario ini menguji satu kunjungan pada jam alternatif. Jika peserta memilih **Daftar tunggu** atau **Jadwalkan kunjungan berulang**, catat pilihan itu dan alasannya. Hentikan percobaan sebelum peserta menyimpan perubahan. Skrip mencegah pengiriman formulir di portal pasien, tetapi tindakan admin tetap dapat mengubah data klinik latihan.
 
 ## Tugas untuk peserta
 

@@ -159,6 +159,46 @@ function restoreFixtureBackup(expected) {
   } finally { rmSync(backups, { recursive: true, force: true }); }
 }
 
+async function checkDailyDeposit(page, practitioner, id, pending) {
+  const api = origin + "/api/admin/today";
+  assert.equal((await practitioner.request.get(api)).status(), 403);
+  const response = await page.request.get(api);
+  assert.equal(response.status(), 200);
+  assert.match(response.headers()["cache-control"], /no-store/);
+  const data = await response.json();
+  assert.equal(data.timeZone, "Asia/Jakarta");
+  const clinicDate = new Intl.DateTimeFormat("sv-SE", { timeZone: data.timeZone });
+  const bookedDay = sql(`SELECT date FROM bookings WHERE id = '${id}'`);
+  const visit = data.visits.find(row => row.id === id);
+  // An upgrade that crosses local midnight must drop yesterday's visit from the agenda.
+  if (bookedDay !== clinicDate.format(data.now)) {
+    assert.equal(bookedDay, clinicDate.format(data.now - 86400000));
+    assert.equal(visit, undefined);
+    return;
+  }
+  assert.equal(visit.status, pending ? "PENDING" : "CONFIRMED");
+  assert.equal(visit.pendingDeposit, pending);
+  await page.goto(origin + "/admin/today");
+  await page.getByRole("heading", { name: "Hari ini", exact: true }).waitFor();
+  const task = page.getByRole("link", { name: /Periksa status DP/ });
+  // The date can roll over during the page request itself.
+  if (bookedDay !== clinicDate.format(Date.now())) return;
+  if (pending) {
+    await page.getByRole("button", { name: "Serah terima", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Serah terima" });
+    await dialog.getByRole("link", { name: /Periksa status DP/ }).waitFor();
+    await dialog.getByRole("button", { name: "Tutup", exact: true }).click();
+    assert.equal(await task.getAttribute("href"), "/admin/bookings?visit=" + id);
+    await task.click();
+    await page.getByRole("dialog", { name: "Detail reservasi" })
+      .getByRole("heading", { name: "Simulasi otomatis" }).waitFor();
+  } else {
+    assert.equal(await task.count(), 0);
+    await page.getByRole("link", { name: /Simulasi otomatis/ }).waitFor();
+  }
+  console.log(JSON.stringify({ phase: "daily-deposit", pending, status: visit.status, practitionerDenied: true }));
+}
+
 async function prepareWhatsAppHandoff(page, ownerId) {
   // The failed reminder enters the ordinary follow-up queue without sending a message.
   sql(`INSERT INTO booking_reminders (booking_id, status, scheduled_for, next_attempt_at, failure_reason)
@@ -892,6 +932,7 @@ try {
     "2.27.1": { next: "2.28.0", migrations: ["20261215173000_whatsapp_follow_ups"] },
     "2.28.0": { next: "2.28.1", migrations: [] },
     "2.28.1": { next: "2.29.0", migrations: ["20261215210000_whatsapp_handling"] },
+    "2.29.0": { next: "2.30.0", migrations: [] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -906,7 +947,8 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkSeriesManagement = ["2.24.0", "2.25.0", "2.25.1", "2.26.0", "2.27.0", "2.27.1", "2.28.0", "2.28.1"].includes(before.version);
+  const checkToday = before.version === "2.29.0";
+  const checkSeriesManagement = checkToday || ["2.24.0", "2.25.0", "2.25.1", "2.26.0", "2.27.0", "2.27.1", "2.28.0", "2.28.1"].includes(before.version);
   const hasWaitingList = checkSeriesManagement || ["2.22.0", "2.22.1", "2.23.0", "2.23.1"].includes(before.version);
   const checkClinicOperations = before.version === "2.21.0" || hasWaitingList;
   const closedBeforeUpgrade = before.version === "2.20.1" || checkClinicOperations;
@@ -1055,8 +1097,13 @@ try {
       (async () => {
         const first = await db.booking.findUniqueOrThrow({ where: { id: ${JSON.stringify(bookingId)} } });
         const startTime = new Date(+first.startTime + 7200000);
+        if (${checkToday}) {
+          const today = new Date();
+          startTime.setFullYear(today.getFullYear(), today.getMonth(), today.getDate());
+        }
+        const date = new Date(Date.UTC(startTime.getFullYear(), startTime.getMonth(), startTime.getDate()));
         await db.booking.create({ data: { id: ${JSON.stringify(missedId)}, userId: first.userId,
-          serviceTypeId: first.serviceTypeId, date: first.date, startTime, endTime: new Date(+startTime + 1800000),
+          serviceTypeId: first.serviceTypeId, date, startTime, endTime: new Date(+startTime + 1800000),
           patientName: "Simulasi otomatis", patientPhone: "0000000002", paymentGateway: "MIDTRANS",
           paymentRefId: "fixture-issued", paymentDueAt: new Date(Date.now() + 1800000),
           ${checkClinicOperations ? "midtransNextCheckAt: new Date(Date.now() + 120000)," : ""}
@@ -1095,14 +1142,15 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
-  if (["2.27.1", "2.28.0", "2.28.1", "2.29.0"].includes(after.version)) {
+  const checkHandling = ["2.29.0", "2.30.0"].includes(after.version);
+  if (checkHandling || ["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
     assert.equal(sql("SELECT count(*) FROM whatsapp_restored_pending"), "0", "A live upgrade must keep pending messages active");
   }
-  if (after.version === "2.29.0") {
+  if (checkHandling) {
     assert.equal(sql("SELECT count(*) FROM whatsapp_handling_events"), "0", "Upgrades must not assign a case to a staff member");
   }
-  if (["2.28.0", "2.28.1", "2.29.0"].includes(after.version)) {
+  if (checkHandling || ["2.28.0", "2.28.1"].includes(after.version)) {
     const issues = sql("SELECT count(*) FROM whatsapp_follow_ups WHERE reviewed_at IS NULL");
     assert.equal(issues, sql(`SELECT (SELECT count(*) FROM booking_reminders WHERE status = 'FAILED') +
       (SELECT count(*) FROM booking_lifecycle_jobs WHERE channel = 'whatsapp' AND kind <> 'skip'
@@ -1241,6 +1289,7 @@ try {
   }
   console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(bookingCount), reports: grossExport, addedMigrations: added, ...migrated }));
   if (closedBeforeUpgrade) {
+    if (checkToday) await checkDailyDeposit(reportPage, practitionerContext, missedId, true);
     // Speed up the persisted retry, then enable the production worker on restart.
     // No callback or owner status check is allowed before the receipt appears.
     assert.equal(sql(`SELECT payment_status, midtrans_next_check_at IS NOT NULL,
@@ -1259,6 +1308,7 @@ try {
     await waitForPublicWebhook();
     await Promise.all([callback(missedId), callback(missedId)]);
     assert.equal(result(), recovered);
+    if (checkToday) await checkDailyDeposit(reportPage, practitionerContext, missedId, false);
     assert.deepEqual(snapshot(bookingCount), baseline);
     assert.deepEqual(lateDepositLedger(refundSource), latePaid);
     assert.deepEqual(readOwnerReview(originalOwner), closedReview);
@@ -1321,7 +1371,7 @@ try {
       legacyRefund: entries[0].amount, method: entries[0].method, cashRefund: entries[1].amount, net: baseline.gross - 75000 }));
   }
   if (checkSeriesManagement) {
-    const checkHandoff = after.version === "2.29.0" && await prepareWhatsAppHandoff(reportPage, originalOwner.id);
+    const checkHandoff = checkHandling && await prepareWhatsAppHandoff(reportPage, originalOwner.id);
     await verifyUpgradedSeriesBackup(baseline, boot);
     if (checkHandoff) await checkHandoff();
   }

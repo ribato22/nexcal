@@ -9,6 +9,16 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.29.0 to 2.30.0
+
+There are no schema changes. After you [start the target release](#start-the-target-release), sign in as an owner or receptionist and open **Hari ini**. Verify the clinic date, practitioner, a visit detail and the follow-ups under **Serah terima**. The filter only changes the schedule. Open **Notifikasi** for cases on other dates. [Daily desk guide](daily-operations-design.md)
+
+Rehearse with both images and compare the original receipts, series changes and WhatsApp handling history after restore. Check that a reconciled deposit leaves the pending task list.
+
+```bash
+node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.29.0 ghcr.io/ribato22/nexcal:2.30.0
+```
+
 ## Upgrade from 2.28.1 to 2.29.0
 
 One PostgreSQL migration adds `whatsapp_handling_events`. Open cases start without an assigned operator. After you [start the target release](#start-the-target-release), reload all reception tabs. In **Notifikasi**, check the operator and **Riwayat penanganan** before contacting a patient. Use **Serahkan ke antrean** to hand the case back before the ten-minute limit. [Shift handoff guide](reminder-pilot.md#pergantian-petugas)
@@ -429,13 +439,13 @@ If you use `-p` or `--env-file`, pass those options as well. The check returns z
 
 ## Start the target release
 
-These Bash commands install v2.29.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.30.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.29.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.29.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.30.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.30.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.29.0
-git switch --detach v2.29.0
+git fetch origin tag v2.30.0
+git switch --detach v2.30.0
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait
@@ -452,6 +462,8 @@ Open the saved booking in **Laporan penerimaan** and repeat the CSV download for
 After staff verify the records, reopen the proxy and inspect any Midtrans notifications received during maintenance.
 
 ## Roll back
+
+For v2.30.0, stop writes and take a new backup. Test v2.29.0 with the same configuration on an isolated copy before switching. No migration needs to be reversed. Open **Reservasi**, **Notifikasi** and **Daftar tunggu** separately to continue reception work.
 
 For v2.29.0, pause notification reviews, retries and manual patient contact, stop writes and take a new backup. Record active assignments. Keep `whatsapp_handling_events`, its enum and migration history. Test v2.28.1 on an isolated copy before switching. It cannot show or enforce assignments. Coordinate outstanding contacts with the team before resuming.
 
