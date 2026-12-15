@@ -9,6 +9,18 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.27.0 to 2.27.1
+
+One PostgreSQL migration adds a local delivery marker and tracks pending bookings on a recovered database. An in-place upgrade keeps active queues. NexCal uses UTC for its PostgreSQL connections. Preserve the existing clinic time zone for display. If the database used a local time zone, check existing reminder times against appointment times before resuming delivery. This upgrade does not rewrite historical timestamps.
+
+Update `scripts/backup.sh` wherever backups run and keep `series-history.sql` beside it. Take a new backup after the upgrade. For older archives, manual dumps and volume copies, [follow the additional steps on the isolated recovery database](backup-and-restore.md#restore-into-a-fresh-volume) before starting the app. Never clear the marker on the running clinic. After recovery, compare held messages against MultiWA and confirm current patient consent.
+
+Keep the same PostgreSQL volume and environment when you [start the target release](#start-the-target-release). Rehearse with both images, PostgreSQL 16, Docker Compose, Node.js 22, Chrome and a POSIX shell. Verify the migration, both original receipts and three series changes after restart and payment retries.
+
+```bash
+node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.27.0 ghcr.io/ribato22/nexcal:2.27.1
+```
+
 ## Upgrade from 2.26.0 to 2.27.0
 
 Reload reception tabs and open the patient schedule from a weekly series. Check the print preview with simulated data before handing a schedule to a patient. Confirm the recipient in the device share dialog. No database migration is required. Keep the same PostgreSQL volume and environment when you [start the target release](#start-the-target-release).
@@ -375,13 +387,13 @@ The script creates a temporary clinic on loopback. On 2.8.0 it records an unpaid
 
 ## Start the target release
 
-These Bash commands install v2.27.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.27.1 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.27.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.27.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.27.1 checkout defaults to `ghcr.io/ribato22/nexcal:2.27.1`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.27.0
-git switch --detach v2.27.0
+git fetch origin tag v2.27.1
+git switch --detach v2.27.1
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait
@@ -398,6 +410,8 @@ Open the saved booking in **Laporan penerimaan** and repeat the CSV download for
 After staff verify the records, reopen the proxy and inspect any Midtrans notifications received during maintenance.
 
 ## Roll back
+
+For v2.27.1, stop writes and take a fresh backup before returning to v2.27.0. Keep both new tables and the migration history. The older app cannot detect a restored copy or hold old messages. Keep outbound delivery paused and test the prior image against an isolated copy before switching back. Reconcile MultiWA history, reminder times and patient consent before resuming.
 
 For v2.27.0, stop writes, take a fresh backup and restart the v2.26.0 image against the same volume. Reload reception tabs. Previously saved or printed schedules remain with their recipients. Verify any subsequent changes from the booking detail.
 

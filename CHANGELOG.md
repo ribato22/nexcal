@@ -1,5 +1,12 @@
 # NexCal changelog
 
+## 2.27.1
+
+- Setelah pemulihan, NexCal menahan pesan WhatsApp yang belum terverifikasi dan menonaktifkan persetujuan pengingat lama pada reservasi aktif. Periksa riwayat MultiWA dan persetujuan pasien sebelum menghubungi mereka.
+- Perbarui juga `scripts/backup.sh` pada host pembuat cadangan. Untuk arsip lama atau salinan manual, ikuti [langkah khusus sebelum menyalakan aplikasi hasil pemulihan](https://github.com/ribato22/nexcal/blob/v2.27.1/docs/backup-and-restore.md#restore-into-a-fresh-volume).
+- Waktu pengingat tetap konsisten ketika PostgreSQL memakai zona waktu lokal. Tampilan jam klinik tetap mengikuti `NEXCAL_TIMEZONE`.
+- Upgrade dari v2.27.0 menambah satu migrasi PostgreSQL dan mempertahankan antrean aktif. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.27.1/docs/upgrades.md#upgrade-from-2270-to-2271)
+
 ## 2.27.0
 
 - Pemilik dan resepsionis dapat meninjau jadwal seri, mencetaknya, menyalin teks, atau membagikannya melalui perangkat. Ringkasan tidak menyertakan kontak pasien, tautan pribadi, atau catatan internal.
