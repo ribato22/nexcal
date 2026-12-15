@@ -339,7 +339,7 @@ After staff verify the records, reopen the proxy and inspect any Midtrans notifi
 
 For v2.23.1, take a fresh backup during maintenance and restart the saved v2.23.0 image with the same volume. The v2.23.1 restore script can stay on the recovery host and continue checking v2.23.0 backups.
 
-For v2.23.0, stop desk activity and take a fresh backup. If you switch to the previous image, preserve the extra table, column and migration history. Older versions do not enforce contact ownership. Assign a single operator to waiting list calls until you return to v2.23.0 and review the queue.
+For v2.23.0, stop desk activity and take a fresh backup. If you switch to v2.22.1, preserve the extra table, column and migration history. Pause waiting list calls and changes throughout the rollback. The older image can remove an entry without recording how its contact ended, which causes the v2.23.1 recovery drill to reject the backup. Return to v2.23.0 or later and review the queue and active assignments before resuming.
 
 For v2.22.1, take a fresh backup during maintenance and use the saved v2.22.0 image with the same volume. Verify changed weekly visits in their individual booking details because the older series preview shows only the original dates.
 
