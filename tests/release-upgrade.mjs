@@ -381,7 +381,7 @@ async function exerciseUpgradedSeries(page, original, owner, verifyLedger) {
   };
 }
 
-async function verifyClinicOperations(page, baseline, count, owner, boot, version, existingQueue, previousSeries) {
+async function verifyClinicOperations(page, baseline, count, owner, boot, version, existingQueue, previousSeries, carriedFrom) {
   await page.goto(origin + "/admin/health");
   await page.getByText("Belum dipantau", { exact: true }).waitFor();
   await page.getByText("NexCal v" + version, { exact: true }).waitFor();
@@ -442,7 +442,7 @@ async function verifyClinicOperations(page, baseline, count, owner, boot, versio
   await callback();
   verifyChanges();
   verifyLedger();
-  if (previousSeries) console.log(JSON.stringify({ phase: "upgraded-series", version, carriedFrom: "2.24.0",
+  if (previousSeries) console.log(JSON.stringify({ phase: "upgraded-series", version, carriedFrom,
     moved: 2, cancelled: 1, stillConfirmed: 1, auditRows: 3, batches: 2, preservedPatientLinks: 2,
     unchangedReceipts: baseline.receipts.length, paid: baseline.gross, balanceDue: baseline.balanceDue,
     verifiedAfterRestartAndReplay: true }));
@@ -844,6 +844,7 @@ try {
     "2.23.0": { next: "2.23.1", migrations: [] },
     "2.23.1": { next: "2.24.0", migrations: [] },
     "2.24.0": { next: "2.25.0", migrations: ["20261215090000_series_changes"] },
+    "2.25.0": { next: "2.25.1", migrations: [] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -858,7 +859,7 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkSeriesManagement = before.version === "2.24.0";
+  const checkSeriesManagement = ["2.24.0", "2.25.0"].includes(before.version);
   const hasWaitingList = checkSeriesManagement || ["2.22.0", "2.22.1", "2.23.0", "2.23.1"].includes(before.version);
   const checkClinicOperations = before.version === "2.21.0" || hasWaitingList;
   const closedBeforeUpgrade = before.version === "2.20.1" || checkClinicOperations;
@@ -967,7 +968,7 @@ try {
     console.log(JSON.stringify({ phase: "late-deposit-before", version: before.version, ...lateBefore }));
   }
   const dashboardLedger = lateBefore ? { receipts: [...baseline.receipts, ...lateBefore.receipts] } : baseline;
-  // Exercise a real v2.24.0 series. Existing desk consent predates the history table.
+  // Create the series on the previous release and preserve the original desk consent.
   if (checkSeriesManagement) await createWeeklyVisits(page);
   const previousSeries = checkSeriesManagement ? weeklyVisits() : null;
   if (checkSeriesManagement) {
@@ -1204,7 +1205,7 @@ try {
     console.log(JSON.stringify({ phase: "automatic-midtrans-reconciliation", amount: 175000, receipts: 1, retries: 2 }));
   }
   if (checkClinicOperations) {
-    await verifyClinicOperations(reportPage, baseline, bookingCount, originalOwner, boot, after.version, existingQueue, previousSeries);
+    await verifyClinicOperations(reportPage, baseline, bookingCount, originalOwner, boot, after.version, existingQueue, previousSeries, before.version);
     assert.deepEqual(lateDepositLedger(refundSource), latePaid);
     assert.deepEqual(readOwnerReview(originalOwner), closedReview);
   }
