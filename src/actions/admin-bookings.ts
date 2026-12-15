@@ -27,6 +27,7 @@ import { applyMidtransStatus, PaymentActionError, recordCashBalance, recordMidtr
 export type VisitDayFilter = "all" | "today" | "tomorrow" | "next-two-days";
 
 export interface BookingFilters {
+  visitId?: string;
   status?: string;
   search?: string;
   reviewOnly?: boolean;
@@ -109,6 +110,11 @@ export async function getBookings(filters?: BookingFilters) {
   if (!bookingFilter) throw new Error("Unauthorized");
 
   const where: Prisma.BookingWhereInput = { ...bookingFilter };
+  if (filters?.visitId !== undefined) {
+    const visit = z.string().min(1).max(128).safeParse(filters.visitId);
+    if (!visit.success) return { rows: [], total: 0, page: 1, pageCount: 1, hasInactiveUpcoming: false };
+    where.id = visit.data;
+  }
   const conditions: Prisma.BookingWhereInput[] = [];
   if (filters?.missingCheckout === true) {
     if (scope?.role !== "OWNER") return { rows: [], total: 0, page: 1, pageCount: 1, hasInactiveUpcoming: false };

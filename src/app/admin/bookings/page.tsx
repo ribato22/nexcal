@@ -21,8 +21,10 @@ export default async function BookingsPage({ searchParams }: PageProps) {
   const day = params.day === "today" || params.day === "tomorrow" || params.day === "next-two-days" ? params.day : "all";
   const reception = session?.user?.role === "RECEPTIONIST";
   const owner = session.user.role === "OWNER";
+  const visitId = params.visit === undefined ? undefined : typeof params.visit === "string" ? params.visit : "";
 
   const { rows, total, page, pageCount, hasInactiveUpcoming } = await getBookings({
+    visitId,
     status: status !== "ALL" ? status : undefined,
     search: search || undefined,
     reviewOnly, missingCheckout, reminderAttention, inactiveUpcoming, day, page: typeof params.page === "string" ? Number(params.page) : 1,
@@ -54,10 +56,13 @@ export default async function BookingsPage({ searchParams }: PageProps) {
           <span className="ops-count">{total} reservasi</span></div>
         {owner && missingCheckout && total > 0 && <p className="ops-notice">Pilih nama pasien untuk memulihkan tautan pembayaran pada reservasinya.</p>}
         {inactiveUpcoming && <p className="ops-notice">Hubungi pasien untuk menyepakati praktisi dan jadwal pengganti. <Link className="ops-detail-trigger" href="/admin/bookings">Semua reservasi</Link></p>}
-        <BookingFilters key={JSON.stringify([status, search, reviewOnly, missingCheckout, reminderAttention, day, inactiveUpcoming])}
+        {visitId !== undefined ? <p className="ops-notice">
+          {(owner || reception) && <Link className="ops-detail-trigger" href="/admin/today">Kembali ke Hari ini</Link>}{" "}
+          <Link className="ops-detail-trigger" href="/admin/bookings">Semua reservasi</Link>
+        </p> : <BookingFilters key={JSON.stringify([status, search, reviewOnly, missingCheckout, reminderAttention, day, inactiveUpcoming])}
           currentStatus={status} currentSearch={search} reviewOnly={reviewOnly} missingCheckout={owner ? missingCheckout : undefined}
-          reminderAttention={reminderAttention} currentDay={day} inactiveUpcoming={inactiveUpcoming} />
-        <BookingTable bookings={rows} role={session.user.role} timeZone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+          reminderAttention={reminderAttention} currentDay={day} inactiveUpcoming={inactiveUpcoming} />}
+        <BookingTable key={visitId} initialVisitId={visitId} bookings={rows} role={session.user.role} timeZone={Intl.DateTimeFormat().resolvedOptions().timeZone}
           reminderAttention={reminderAttention} missingCheckout={owner && missingCheckout} />
         {pageCount > 1 && <nav className="ops-booking-pages" aria-label="Halaman reservasi">
           <span>Halaman {page} dari {pageCount}</span>

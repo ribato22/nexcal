@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Hari ini · Simulasi NexCal</title>
+<style>
+@font-face{font-family:Inter;src:url(../public/fonts/inter-latin-variable.woff2) format("woff2");font-weight:100 900;font-display:swap}
+:root{
+  color-scheme:light;--paper:#fffefa;--canvas:#f6f6f0;--ink:#192f28;--muted:#51635a;
+  --line:#d8ded2;--outline:#829084;--pine:#164e40;--on-pine:#fffef7;--soft:#e7eee3;
+  --hover:#dbe7db;--amber:#8a4e13;--focus:#49855f;--rail:#153c33;
+  font:1rem/1.5 Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;accent-color:var(--pine);
+}
+@media(prefers-color-scheme:dark){
+  :root{
+    color-scheme:dark;--paper:#1d2d27;--canvas:#15221e;--ink:#f0f1e8;--muted:#bdc9bd;
+    --line:#3b4b41;--outline:#869c89;--pine:#a4d1aa;--on-pine:#103528;
+    --soft:#283e32;--hover:#385244;--amber:#efbb79;--focus:#b9dbac;
+  }
+}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,ul,ol,dl,dd,fieldset,button,dialog{margin:0}
+body{background:var(--canvas);color:var(--ink);display:grid;grid-template-columns:232px minmax(0,1fr)}
+::selection{background:#c4dcc2;color:#122c23}
+:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+:focus:not(:focus-visible){outline:0}
+button,select{font:inherit;cursor:pointer;color:var(--pine);background:transparent;border:0;padding:0}
+button{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:44px;font-size:.9rem;font-weight:600}
+button:disabled{cursor:not-allowed;background:var(--soft);color:var(--muted)}
+button:active:not(:disabled){filter:brightness(.92)}
+button:focus-visible{border-radius:8px}
+svg{flex:none;vertical-align:middle}
+svg:not(.logo){fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+h1,h2,h3{text-wrap:balance;font-weight:625;letter-spacing:-.03em;line-height:1.23}
+h1{font-size:2.65rem;letter-spacing:-.04em}
+h2{font-size:1.25rem}
+h3{font-size:1rem;letter-spacing:-.015em}
+b,strong{font-weight:620}
+small{font-size:.825rem}
+ul,ol,fieldset{padding:0;list-style:none;border:0}
+.solid,.outline{border-radius:9px;padding:9px 15px}
+.outline{border:1px solid var(--outline)}
+.outline:hover,.icon:hover{background:var(--soft)}
+.solid{background:var(--pine);color:var(--on-pine)}
+.solid:hover:not(:disabled){filter:brightness(.94)}
+.link{gap:6px;font-size:.875rem}
+.link:hover{text-decoration:underline;text-underline-offset:4px}
+.icon{width:44px;border-radius:9px}
+.bar,.heading,.line,.foot,.section-head,.identity{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bar{min-height:62px;padding-inline:clamp(30px,3.2vw,54px);background:var(--paper);border-bottom:1px solid var(--line);font-size:.84rem}
+.bar .link{font-size:.84rem}
+.bar .icon,.bar .mobile{display:none}
+.trail{color:var(--muted);margin-right:12px}
+.trail:after{content:'/';margin-left:12px}
+#rail,.drawer{background:var(--rail);color:#f4f5e9;--focus:#c5e0ae}
+#rail nav{position:sticky;top:0;height:100dvh}
+nav{display:flex;flex-direction:column;height:100%;padding:26px 13px 0;overflow-y:auto}
+.brand{display:flex;align-items:center;gap:10px;font-weight:650;font-size:1.5rem;letter-spacing:-.04em;margin-inline:9px}
+.clinic{font-size:.825rem;color:#d4dfca;margin:14px 9px 22px;padding-bottom:20px;border-bottom:1px solid #39594d}
+nav strong{color:#b3c9b7;display:flex;align-items:center;gap:12px;font-size:.75rem;margin:0 10px 7px}
+nav strong:after{content:'';height:1px;background:#3d5b50;flex:1}
+nav button{justify-content:flex-start;width:100%;font-weight:510;font-size:.875rem;padding:8px 11px;gap:12px;color:#e0e8dd;margin:1px 0;border-radius:7px}
+nav button:hover{background:#20483c;color:#fff}
+nav button[aria-current]{background:#e3ecd9;color:#193d30;font-weight:640}
+nav button[aria-current]:after{content:'';margin-left:auto;background:#46705a;width:8px;height:12px;clip-path:polygon(0 0,100% 0,100% 100%,50% 73%,0 100%)}
+.identity{margin:auto -13px 0;padding:16px;border-top:1px solid #39594d;justify-content:start;font-size:.875rem}
+.identity small{color:#d4dfca}
+.avatar{display:grid;place-items:center;font-weight:650;background:#c3d9ae;color:#153c33;width:36px;height:36px;border-radius:50%}
+main{max-width:1450px;padding:36px clamp(30px,3.2vw,54px) 44px;margin:auto}
+.heading{align-items:end;margin-bottom:24px}
+.heading p{font-size:.925rem;color:var(--muted);margin-top:5px}
+.book{display:grid;align-items:start;gap:18px 22px;grid-template-columns:minmax(0,1.35fr) minmax(365px,1fr);grid-template-rows:auto 1fr;grid-template-areas:"visit tasks" "schedule tasks"}
+.sheet{border-radius:15px;border:1px solid var(--line);background:var(--paper);min-width:0}
+.visit{grid-area:visit;background:var(--rail);color:#fffef7;padding:24px 26px;border-radius:15px;--focus:#c5e0ae}
+.visit header{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.visit h2{font-size:1.125rem;letter-spacing:-.02em}
+.visit header span{font-size:.86rem;color:#d4e6bb}
+.visit .line{border-top:1px solid #44665b;margin-top:18px;padding-top:18px}
+.visit time{font-size:2rem;letter-spacing:-.04em;font-weight:560;line-height:1}
+.visit .patient{margin-right:auto;margin-left:6px}
+.visit b{display:block;font-size:1.125rem;letter-spacing:-.022em}
+.visit small{display:block;color:#d6e0d4;margin-top:2px}
+.visit button{padding:7px 12px;color:#173c32;background:#e3ecd9;white-space:nowrap;border-radius:8px}
+.visit button:hover{background:#fffefa}
+.schedule{grid-area:schedule}
+.section-head{padding:19px 24px 16px;flex-wrap:wrap}
+.section-head span{font-size:.85rem;color:var(--muted)}
+.schedule select{font-size:.85rem;font-weight:555;padding:8px;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--paper);max-width:100%}
+.schedule select:hover{border-color:var(--outline)}
+.rows li{border-top:1px solid var(--line)}
+.rows button{display:grid;grid-template-columns:52px minmax(0,1fr) auto 16px;align-items:center;gap:12px;width:100%;text-align:left;padding:13px 24px;color:var(--ink);font-size:.93rem;line-height:1.45}
+.rows button:focus-visible{outline-offset:-4px}
+.rows li:last-child button{border-radius:0 0 14px 14px}
+.rows button:hover{background:var(--soft)}
+.rows small{display:block;color:var(--muted);font-weight:425;margin-top:3px}
+.rows svg{color:var(--muted)}
+.rows .status{color:var(--pine);font-size:.8rem;font-weight:575;text-align:right}
+.rows .warn{color:var(--amber)}
+.rows .open{background:var(--soft);color:var(--pine)}
+.rows .open:hover{background:var(--hover)}
+.tasks{grid-area:tasks}
+.tasks .section-head{padding-top:24px}
+.tabs{display:flex;gap:20px;border-bottom:1px solid var(--line);padding:0 24px}
+.tabs button{border-bottom:2px solid transparent;color:var(--muted);font-size:.875rem;min-height:46px}
+.tabs button[aria-pressed=true]{border-color:var(--pine);color:var(--pine)}
+.tabs button:hover{border-color:var(--outline)}
+.tasks li,.empty{padding:21px 24px}
+.tasks li+li{border-top:1px solid var(--line)}
+.tasks li p{font-size:.88rem;color:var(--muted);margin-block:8px 10px}
+.tasks li .line{justify-content:start;gap:9px;align-items:baseline}
+.tasks li .line time{font-size:.98rem;font-weight:620;color:var(--pine)}
+.tasks .foot{gap:8px;flex-wrap:wrap}
+.task-meta{display:inline-flex;align-items:center;gap:5px;font-size:.81rem;color:var(--amber)}
+.foot{font-size:.85rem;color:var(--muted)}
+.empty{font-size:.925rem;color:var(--muted)}
+.note{font-size:.8rem;margin-top:18px;color:var(--muted);line-height:1.55}
+dialog{inset:0;border:0;margin:auto;background:var(--paper);color:var(--ink);padding:0;width:min(504px,94vw);max-height:90dvh;overflow:auto;overscroll-behavior:contain;border-radius:15px}
+dialog::backdrop{background:rgb(14 31 24 / 50%)}
+body:has(dialog[open]){overflow:hidden}
+dialog.drawer{margin:0;max-width:88vw;width:305px;height:100dvh;max-height:100dvh;border-radius:0}
+.drawer .icon{margin-left:auto;color:inherit}
+.drawer .icon:hover{background:#20483c}
+#detail{padding:20px 26px 26px}
+#detail header{margin-right:-7px;margin-bottom:10px}
+#detail p,#detail label,#detail li{font-size:.94rem}
+#detail p{color:var(--muted);margin-bottom:16px}
+#detail dt{color:var(--muted)}
+#detail dd{text-align:right;font-weight:600}
+#detail dl{font-size:.9rem;margin-block:16px}
+#detail dl div,#detail li{display:flex;gap:14px;justify-content:space-between;border-top:1px solid var(--line);padding-block:12px}
+#detail li:last-child{margin-bottom:10px}
+#detail small{color:var(--muted);display:block}
+#detail [role=alert]{color:var(--amber);font-weight:550}
+#detail footer{margin-top:14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;justify-content:end}
+#detail label{display:flex;align-items:center;gap:10px;cursor:pointer;min-height:44px;padding:6px 0}
+#detail legend{font-weight:610;padding:0;margin-bottom:6px}
+input{width:21px;height:21px;flex:none}
+#detail details{border-top:1px solid var(--line);margin-top:14px;padding-top:10px}
+#detail summary{font-size:.86rem;color:var(--muted);padding-block:6px;cursor:pointer}
+#notice{background:var(--soft);border-radius:9px;padding:12px 16px;margin-bottom:18px;font-size:.9rem;scroll-margin-top:72px}
+#notice:empty{display:none}
+@media (prefers-reduced-motion:no-preference) {
+  #detail[open]{animation:arrive 230ms cubic-bezier(.16,1,.3,1)}
+  @keyframes arrive{from{transform:translateY(8px);opacity:.75}}
+  button{transition:background-color 140ms ease-out}
+}
+@media(max-width:1180px){
+  .book{grid-template-columns:minmax(0,1.15fr) minmax(330px,1fr);gap:14px}
+  .rows button{grid-template-columns:48px minmax(0,1fr) 16px;gap:0 10px}
+  .rows .status{grid-column:2;text-align:left;margin-top:3px}
+  .rows svg{grid-area:1/3/3/4}
+  .visit time{font-size:1.65rem}
+  .visit .patient{margin:0 auto 0 0}
+  .visit .line{flex-wrap:wrap;gap:12px}
+  .tasks li,.section-head,.tabs,.visit{padding-inline:18px}
+}
+@media(max-width:1030px){
+  .book{display:flex;flex-direction:column;align-items:stretch}
+  .schedule{order:1}
+  .tasks{order:0}
+  .visit{order:-1}
+}
+@media(max-width:849px){
+  body{display:block}
+  #rail{display:none}
+  .bar{padding:0 18px;min-height:58px;position:sticky;top:0;z-index:1}
+  .bar .trail,.bar .desktop{display:none}
+  .bar .icon,.bar .mobile{display:inline-flex}
+  .bar .mobile{margin-right:auto;font-size:.9rem}
+  .bar .icon{margin-left:-9px}
+  main{padding:24px 18px 36px}
+  h1{font-size:2rem}
+  .heading{margin-bottom:18px;align-items:center}
+  .heading p{font-size:.875rem}
+  .sheet,h1{scroll-margin-top:76px}
+  #detail{padding:16px 20px 22px}
+}
+@media(max-width:560px){
+  .heading{display:grid;grid-template-columns:1fr auto;gap:4px}
+  .heading div{display:contents}
+  .heading p{grid-column:1/-1;grid-row:2;margin:0}
+  .heading .outline{padding:7px 11px;font-size:.84rem}
+  .section-head{padding-block:16px 10px}
+  .section-head h2{font-size:1.14rem}
+  .visit{padding:18px}
+  .visit h2{font-size:1rem}
+  .visit header span{font-size:.81rem}
+  .visit .line{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;margin-top:12px;padding-top:14px}
+  .visit .patient{display:contents}
+  .visit .line small{grid-column:1/-1;grid-row:2}
+  .visit .line b{font-size:1.03rem}
+  .visit .line time{font-size:1.45rem}
+  .visit .line button{grid-column:1/-1;margin-top:8px}
+  .tasks li{padding-block:16px 10px}
+  .tasks li .line time{font-size:.92rem}
+  .tasks li p{margin-block:6px}
+  .rows button{padding:14px 16px}
+  .tabs{padding-inline:18px}
+  .tabs button{font-size:.835rem}
+  dialog:not(.drawer){margin:auto 0 0;width:100vw;max-width:none;border-radius:16px 16px 0 0;max-height:94dvh}
+  #detail{padding-bottom:max(24px,env(safe-area-inset-bottom))}
+}
+@media(min-width:370px) and (max-width:560px){
+  .visit .line{grid-template-columns:auto 1fr auto;gap:4px 10px}
+  .visit .line small{grid-column:1/3}
+  .visit .line button{grid-area:1/3/3/4;margin:0;padding:6px 9px;font-size:.83rem}
+}
+@media(max-width:360px){
+  main{padding-inline:12px}
+  .heading .outline svg,.task-meta svg{display:none}
+  .tasks .foot{gap:1px 8px}
+  .visit header{flex-wrap:wrap;gap:3px}
+  .bar{gap:5px;padding-inline:12px}
+  .bar .mobile{font-size:.85rem}
+}
+</style>
+</head>
+<body>
+<aside id="rail">
+  <nav aria-label="Ruang kerja">
+    <div class="brand"><svg class="logo" width="36" height="36" viewBox="0 0 40 40" aria-hidden="true">
+      <rect width="40" height="40" rx="10" fill="#dce9c4"/>
+      <path fill="#153c33" d="M8 12.5c3.8-.4 7.2.3 10.5 2.8v15.1c-3.3-2.5-6.7-3.2-10.5-2.8zM20.8 13.2C24.4 9.7 28 8 32 7.3v16c-4 .7-7.6 2.4-11.2 5.9z"/>
+    </svg>NexCal</div>
+    <p class="clinic">Klinik Simulasi Melati</p>
+    <strong>Ruang kerja</strong>
+    <button data-go="home" aria-current="page" data-icon="home">Hari ini</button>
+    <button data-go="agenda" data-icon="agenda">Reservasi</button>
+    <button data-go="queue" data-icon="queue">Daftar tunggu</button>
+    <button data-go="wa" data-icon="wa">Notifikasi</button>
+    <div class="identity"><span class="avatar">RP</span><div><b>Rani Pratama</b><br><small>Resepsionis</small></div></div>
+  </nav>
+</aside>
+<div>
+  <header class="bar">
+    <button class="icon" data-go="menu" data-icon="menu" aria-label="Buka navigasi" aria-haspopup="dialog"></button>
+    <span class="mobile"><b>NexCal</b></span>
+    <div class="desktop"><span class="trail">Ruang kerja</span><b>Hari ini</b></div>
+    <button data-go="reset" class="link" data-icon="reset">Ulangi simulasi</button>
+  </header>
+  <main>
+    <div class="heading">
+      <div><h1 tabindex="-1">Hari ini</h1><p>Selasa, 15 Desember 2026 · 08.45 WIB</p></div>
+      <button class="outline" data-go="shift" data-icon="shift">Serah terima</button>
+    </div>
+    <div id="notice" role="status" tabindex="-1"></div>
+    <div class="book">
+      <section class="visit" aria-labelledby="next">
+        <header><h2 id="next">Kunjungan berikutnya</h2><span>15 menit lagi</span></header>
+        <div class="line">
+          <time datetime="09:00">09.00</time>
+          <div class="patient"><b>Ayu Lestari</b><small>dr. Intan · Konsultasi awal</small></div>
+          <button data-go="visit-0">Buka detail</button>
+        </div>
+      </section>
+      <section class="sheet tasks" aria-labelledby="actions">
+        <div class="section-head"><h2 id="actions" tabindex="-1">Tindak lanjut</h2><span id="count"></span></div>
+        <div role="group" aria-label="Saring tugas" class="tabs">
+          <button aria-pressed="true" data-go="all">Semua</button>
+          <button aria-pressed="false" data-go="prior">Sif sebelumnya</button>
+        </div>
+        <div id="tasks"></div>
+      </section>
+      <section class="sheet schedule" aria-labelledby="agenda">
+        <div class="section-head"><h2 id="agenda" tabindex="-1">Setelah 09.00</h2>
+          <select aria-label="Saring jadwal menurut praktisi" id="provider">
+            <option value="">Semua praktisi</option><option>dr. Intan</option><option>dr. Bayu</option>
+          </select>
+        </div>
+        <ol class="rows" id="rows"></ol>
+      </section>
+    </div>
+    <p class="note">Simulasi resepsionis. Semua data rekaan. Tidak ada pesan yang dikirim atau pembayaran yang diproses.</p>
+  </main>
+</div>
+<dialog class="drawer" aria-label="Navigasi"></dialog>
+<dialog id="detail" aria-labelledby="title"></dialog>
+<script>
+const $ = selector => document.querySelector(selector)
+const detail = $('#detail'), drawer = $('.drawer'), rail = $('#rail'), nav = $('nav')
+const symbols = {
+  home: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  agenda: 'M4 6.5h16V21H4z M8 3v6 M16 3v6 M4 11h16 M8 15h3 M13 15h3',
+  queue: 'M3 5h16M3 10h7M3 15h5 M21 15a5 5 0 1 1-10 0 5 5 0 0 1 10 0M16 12.5V15l1.5 1',
+  wa: 'M18 10a6 6 0 0 0-12 0c0 4-2 5-2 7h16c0-2-2-3-2-7M10 20q2 3 4 0M12 2v2',
+  shift: 'M3 7h17l-4-4M21 17H4l4 4',
+  reset: 'M3 5v6h6 M3.5 10a9 9 0 1 1 .5 6',
+  menu: 'M3 6h18M3 12h18M3 18h18',
+  close: 'M6 6l12 12M6 18L18 6',
+  next: 'm9 6 6 6-6 6',
+  go: 'M3 12h17m-6-6 6 6-6 6'
+}
+const icon = (name, size=18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${symbols[name]}"/></svg>`
+for (const item of document.querySelectorAll('[data-icon]')) item.insertAdjacentHTML('afterbegin',icon(item.dataset.icon))
+const closeButton = `<button class="icon" data-go="close" aria-label="Tutup">${icon('close',21)}</button>`
+const button = (id,label,style='solid') => `<button class="${style}" data-go="${id}">${label}</button>`
+const action = (id,label) => button(id,label+' '+icon('go',16),'link')
+const facts = rows => '<dl>'+rows.map(([key,value])=>`<div><dt>${key}</dt><dd>${value}</dd></div>`).join('')+'</dl>'
+
+// Only fictional local fixtures. A new page or reset starts the exercise over.
+const visits = [
+  ['09.00','Ayu Lestari','dr. Intan','Konsultasi awal','Dikonfirmasi'],
+  ['09.30','Reza Hakim','dr. Bayu','Kontrol rutin','Periksa DP'],
+  ['10.00','','dr. Intan','Konsultasi awal',''],
+  ['10.30','Nina Santoso','dr. Intan','Kontrol rutin','Dikonfirmasi'],
+  ['11.00','Fajar Wijaya','dr. Bayu','Konsultasi awal','Dikonfirmasi'],
+  ['11.30','Citra Utami','dr. Intan','Kontrol rutin','Dikonfirmasi'],
+  ['13.00','Dedi Yusuf','dr. Bayu','Kontrol rutin','Dikonfirmasi']
+]
+function initial() {
+  return {assigned:false, reviewed:'', referred:false, prior:false,
+    waiting:['Ratna Sari','Indra Putra'], calling:false, booked:'', events:[]}
+}
+let state=initial(), opener
+const available = () => !state.booked && state.waiting.length>0
+function tasks() {
+  const rows=[]
+  if (!state.reviewed) rows.push({id:'wa',time:'09.00',title:'Periksa pengingat WhatsApp',
+    text:'Ayu Lestari · Pesan ditahan setelah pemulihan.', prior:true,
+    status:state.assigned?'Anda tangani':'Dari sif sebelumnya',cta:state.assigned?'Lanjutkan':'Tinjau'})
+  rows.push({id:'pay',time:'09.30',title:'Periksa status DP',
+    text:'Reza Hakim · DP belum tercatat.',
+    status:state.referred?'Menunggu pemilik':'Perlu bantuan pemilik',cta:state.referred?'Lihat catatan':'Buka detail'})
+  if (available()) rows.push({id:'queue',time:'10.00',title:'Tawarkan jam kosong',
+    text:'dr. Intan · Konsultasi awal, 30 menit.',
+    status:state.calling?'Anda tangani':state.waiting.length+' pasien menunggu',cta:'Lihat antrean'})
+  return rows
+}
+function schedule() {
+  const filter=$('#provider').value
+  $('#rows').innerHTML=visits.map(([time,name,provider,service,status],index)=>{
+    if (index===0 || filter && filter!==provider) return ''
+    const opening=index===2 && !state.booked
+    if (index===2) {
+      name=state.booked || 'Jam kosong'
+      status=state.booked?'Dikonfirmasi':state.waiting.length?state.waiting.length+' menunggu':'Tanpa antrean'
+    }
+    if (index===1 && state.referred) status='Menunggu pemilik'
+    return `<li><button class="${opening?'open':''}" data-go="${opening?'queue':'visit-'+index}">
+      <time datetime="${time.replace('.',':')}">${time}</time>
+      <span>${name}<small>${provider} · ${service}</small></span>
+      <span class="status ${index===1?'warn':''}">${status}</span>${icon('next',16)}
+    </button></li>`
+  }).join('')
+}
+function refresh() {
+  schedule()
+  const list=tasks().filter(row=>!state.prior || row.prior)
+  $('#count').textContent=list.length+' terbuka'
+  $('[data-go="all"]').setAttribute('aria-pressed',String(!state.prior))
+  $('[data-go="prior"]').setAttribute('aria-pressed',String(state.prior))
+  $('#tasks').innerHTML=list.length ? '<ol>'+list.map(row=>`<li>
+    <div class="line"><time datetime="${row.time.replace('.',':')}">${row.time}</time><h3>${row.title}</h3></div>
+    <p>${row.text}</p>
+    <div class="foot"><span class="task-meta">${row.prior?icon('shift',16):''}${row.status}</span>${action(row.id,row.cta)}</div>
+  </li>`).join('')+'</ol>' : '<p class="empty">Semua tugas dari sif sebelumnya sudah ditinjau.</p>'
+}
+function open(title,body,footer='') {
+  detail.innerHTML=`<header class="line"><h2 id="title" tabindex="-1">${title}</h2>${closeButton}</header>
+    ${body}${footer?'<footer>'+footer+'</footer>':''}`
+  if (!detail.open) detail.showModal()
+  detail.scrollTop=0
+  $('#title').focus({preventScroll:true})
+}
+function save(text) {
+  state.events.unshift(text)
+  refresh()
+  detail.close()
+  $('#notice').textContent=text
+}
+function visit(index) {
+  const [time,name,provider,service,status]=visits[index]
+  open(name || state.booked, '<p>Selasa, 15 Desember 2026 · '+time+' WIB</p>'+
+    facts([['Praktisi',provider],['Layanan',service],['Durasi','30 menit'],['Status',index===1?'Menunggu pemeriksaan DP':status||'Dikonfirmasi']])+
+    (index===0 ? facts([['Biaya layanan','Rp350.000'],['DP Midtrans','Rp175.000'],['Pelunasan kasir','Rp175.000'],['Sisa tagihan','Rp0']]) : ''),
+    index===0?button('wa','Lihat pengingat'):index===1?button('pay','Lihat pembayaran'):button('close','Kembali ke jadwal'))
+}
+function payment() {
+  open('Pemeriksaan DP','<p>Reza Hakim · 09.30 WIB · dr. Bayu</p>'+
+    facts([['Biaya layanan','Rp350.000'],['DP yang diminta','Rp175.000'],['DP tercatat','Belum ada']])+
+    '<p>Pasien melaporkan sudah membayar. Minta pemilik memeriksa status Midtrans sebelum menerima pembayaran lagi.</p>'+
+    (state.referred?'<b>Menunggu pemeriksaan pemilik.</b>':'<small>Penandaan hanya muncul dalam simulasi ini. Status pembayaran tetap.</small>'),
+    state.referred?button('close','Kembali'):button('refer','Tandai untuk pemilik'))
+}
+function notification() {
+  const info='<p>Ayu Lestari · 09.00 WIB · dr. Intan</p>'
+  if (state.reviewed) return open('Riwayat pengingat',info+facts([['Hasil',state.reviewed],['Petugas','Rani Pratama'],['Waktu','08.45 WIB']]))
+  if (!state.assigned) return open('Pengingat WhatsApp',info+'<p>Dari sif sebelumnya. Pesan ditahan setelah pemulihan. Periksa riwayat MultiWA dan persetujuan pasien sebelum menghubungi Ayu.</p>',button('claim','Saya tangani'))
+  open('Tinjau pengingat',info+
+    '<p>Anda menangani hingga 08.55 WIB. Dalam simulasi, riwayat MultiWA menunjukkan pesan sudah diterima.</p>'+
+    '<fieldset><legend>Hasil pemeriksaan</legend>'+
+    ['Sudah diterima MultiWA','Ditangani di luar NexCal','Tidak perlu dikirim'].map(result=>
+      `<label><input type="radio" name="result" value="${result}">${result}</label>`).join('')+
+    '</fieldset><small>Menyimpan hasil tidak mengirim pesan.</small>',
+    button('release','Lepas penanganan','link')+'<button class="solid" data-go="save" disabled>Simpan hasil</button>')
+}
+function queue() {
+  const name=state.waiting[0]
+  const info='<p>10.00 WIB · dr. Intan · Konsultasi awal, 30 menit</p>'
+  if (!available()) return open('Daftar tunggu',info+
+    (state.booked?'<p>Jam ini sudah diisi '+state.booked+'.</p>':'')+
+    (name?'<p>Masih menunggu tanpa tagihan. '+state.waiting.join(', ')+'.</p>':'<p>Tidak ada pasien yang menunggu jam ini.</p>'))
+  if (!state.calling) return open('Daftar tunggu',info+
+    '<ol>'+state.waiting.map((patient,i)=>`<li><b>${i+1}. ${patient}</b><span>${i?'Menunggu':'Giliran pertama'}</span></li>`).join('')+'</ol>'+
+    '<p>Pilih “Saya hubungi” sebelum menelepon '+name+'. Jam ini tetap terbuka sampai reservasi dibuat.</p>',button('call','Saya hubungi'))
+  open('Tawarkan jadwal kepada '+name,info+facts([['Tanggal','15 Desember 2026'],['Biaya kunjungan','Rp350.000']])+
+    '<label><input id="consent" type="checkbox">Pasien menyetujui jadwal dan biaya ini.</label>'+
+    '<small>Biaya berlaku per kunjungan. Pasien yang masih menunggu tidak memiliki tagihan.</small>'+
+    '<details><summary>Pilihan lain</summary>'+button('release-call','Lepas penanganan','link')+'<br>'+
+    button('decline','Pasien menolak','link')+'<br>'+button('conflict','Simulasikan jam diambil pasien lain','link')+'</details>',
+    '<button class="solid" data-go="book" disabled>Buat reservasi</button>')
+}
+function shift() {
+  const list=tasks().map(row=>`<li><div><b>${row.time} · ${row.title}</b><small>${row.text}</small><small>${row.status}</small></div>
+    ${action(row.id,'Buka')}</li>`).join('')
+  open('Serah terima','<p>Masih terbuka pada pukul 08.45 WIB. Lepas penanganan Anda sebelum berganti petugas.</p>'+
+    '<ol>'+list+'</ol><h3>Aktivitas sif ini</h3>'+
+    (state.events.length?'<ul>'+state.events.map(text=>'<li>'+text+'</li>').join('')+'</ul>':'<p>Belum ada kegiatan yang dicatat.</p>'))
+}
+
+function go(id) {
+  if (id.startsWith('visit-')) return visit(Number(id.slice(6)))
+  switch (id) {
+    case 'home': $('h1').focus(); window.scrollTo(0,0); break
+    case 'agenda': $('#agenda').focus(); $('.schedule').scrollIntoView(); break
+    case 'menu':
+      $('.brand').insertAdjacentHTML('beforeend',closeButton)
+      drawer.append(nav)
+      drawer.showModal()
+      $('nav [aria-current]').focus()
+      break
+    case 'close': detail.close(); break
+    case 'prior': case 'all': state.prior=id==='prior'; refresh(); break
+    case 'shift': shift(); break
+    case 'wa': notification(); break
+    case 'claim': state.assigned=true; refresh(); notification(); break
+    case 'release':
+      state.assigned=false
+      save('Pengingat Ayu kembali ke antrean. Petugas berikutnya bisa meninjau pesan.')
+      break
+    case 'save':
+      if (!state.assigned || !$('input:checked')) return
+      state.reviewed=$('input:checked').value
+      state.assigned=false
+      save('Pengingat Ayu tersimpan di Riwayat. Tidak ada pesan yang dikirim.')
+      break
+    case 'pay': payment(); break
+    case 'refer':
+      state.referred=true
+      save('DP Reza ditandai untuk pemilik. Status pembayaran tetap.')
+      break
+    case 'queue': queue(); break
+    case 'call': state.calling=true; refresh(); queue(); break
+    case 'release-call':
+      state.calling=false
+      save('Penanganan dilepas. Urutan pasien tetap sama.')
+      break
+    case 'decline':
+      open('Pasien menolak jadwal?','<p>'+state.waiting[0]+' akan keluar dari antrean pukul 10.00. Tidak ada reservasi atau tagihan yang dibuat.</p>',
+        button('queue','Kembali','link')+button('confirm-decline','Catat penolakan'))
+      break
+    case 'confirm-decline':
+      state.calling=false
+      save(state.waiting.shift()+' menolak jadwal pukul 10.00.')
+      break
+    case 'conflict':
+      state.calling=false
+      state.booked='Dina Putri'
+      state.events.unshift('Pukul 10.00 sudah diisi Dina Putri. Antrean tetap utuh.')
+      refresh()
+      open('Jam sudah diambil','<p role="alert">Pasien lain sudah memesan pukul 10.00. '+state.waiting[0]+' tetap dalam antrean tanpa tagihan.</p>',button('queue','Periksa antrean'))
+      break
+    case 'book':
+      if (!state.calling || !available() || !$('#consent')?.checked) return
+      state.calling=false
+      state.booked=state.waiting.shift()
+      save('Reservasi '+state.booked+' dibuat untuk pukul 10.00. Belum ada pembayaran.')
+      break
+    case 'reset':
+      open('Ulangi simulasi?','<p>Semua pilihan dalam latihan ini akan dikembalikan ke keadaan awal.</p>',
+        button('close','Batal','link')+button('restart','Mulai ulang'))
+      break
+    case 'restart':
+      state=initial()
+      $('#provider').value=''
+      $('#notice').textContent=''
+      refresh()
+      detail.close()
+      go('home')
+  }
+}
+document.addEventListener('click',event=>{
+  const target=event.target.closest('button[data-go]')
+  if (!target) return
+  const id=target.dataset.go
+  if (drawer.open) {
+    drawer.close()
+    if (id==='close') return
+    opener=$('[data-go="menu"]')
+  } else if (!detail.open) {
+    opener=target
+  }
+  if (!detail.open) $('#notice').textContent=''
+  go(id)
+})
+detail.addEventListener('change',()=>{
+  if ($('#consent')) $('[data-go="book"]').disabled=!$('#consent').checked
+  if ($('input[name="result"]')) $('[data-go="save"]').disabled=!$('input:checked')
+})
+detail.addEventListener('close',()=>{
+  if ($('#notice').textContent) $('#notice').focus()
+  else if (opener?.isConnected && opener.offsetWidth) opener.focus()
+  else $('#actions').focus()
+})
+drawer.addEventListener('close',()=>{
+  $('.brand .icon').remove()
+  rail.append(nav)
+})
+matchMedia('(min-width:850px)').addEventListener('change',event=>{
+  if (event.matches && drawer.open) drawer.close()
+})
+$('#provider').addEventListener('change',schedule)
+refresh()
+</script>
+</body>
+</html>

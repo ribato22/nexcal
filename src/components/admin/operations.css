@@ -185,3 +185,10 @@
 }
 @keyframes ops-dialog-in { from { opacity: .4; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes ops-dropdown-in { from { opacity: .5; transform: scale(.97); } to { opacity: 1; transform: none; } }
+
+.wa-item:target, .waitlist-row:target {
+  scroll-margin-top: 5rem;
+  background: var(--nc-soft);
+  outline: 2px solid var(--nc-focus);
+  outline-offset: -2px;
+}

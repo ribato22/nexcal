@@ -4,6 +4,7 @@ import { id } from "date-fns/locale";
 import { WaitlistError } from "./waitlist";
 
 export const contactMinutes = 15;
+export const waitlistPageSize = 20;
 export const changed = "Penanganan antrean sudah berubah. Perbarui daftar sebelum melanjutkan.";
 export const priority = [{ createdAt: "asc" }, { id: "asc" }] satisfies Prisma.WaitlistEntryOrderByWithRelationInput[];
 const labels: Record<WaitlistEventKind, string> = {

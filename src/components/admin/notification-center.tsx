@@ -132,7 +132,7 @@ export function NotificationCenter({ data: initial, handlingMinutes }: { data: L
           const expanded = mine && open?.id === row.id && !stale;
           // The initial page uses React dates, while the polling response contains ISO strings.
           const visitAt = new Date(row.startTime);
-          return <article key={row.id} className="wa-item">
+          return <article id={"case-" + row.id} key={row.id} className="wa-item">
             <div className={row.reviewedAt ? "wa-line wa-reviewed" : "wa-line"}>
               <div className="wa-visit">
                 <h2>{row.patient}</h2>

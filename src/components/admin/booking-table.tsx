@@ -739,7 +739,8 @@ export function BookingFilters({
 // Booking Table
 // ============================================================
 
-export function BookingTable({ bookings, role, timeZone, reminderAttention, missingCheckout }: {
+export function BookingTable({ bookings, role, timeZone, reminderAttention, missingCheckout, initialVisitId }: {
+  initialVisitId?: string;
   bookings: BookingWithService[]; role: string; timeZone: string; reminderAttention: boolean; missingCheckout: boolean;
 }) {
   const router = useRouter();
@@ -750,7 +751,9 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
   const listNotice = conflictedId && !bookings.some(b => b.id === conflictedId)
     ? "Jadwal reservasi berubah dan kunjungan tersebut sudah di luar daftar ini. Periksa filter dan cari kembali reservasinya."
     : notice;
-  const [detail, setDetail] = useState<{ id: string; checked?: BookingWithService; reviewError?: string } | null>(null);
+  const [detail, setDetail] = useState<{ id: string; checked?: BookingWithService; reviewError?: string } | null>(
+    initialVisitId ? { id: initialVisitId } : null,
+  );
   const [transferId, setTransferId] = useState<string | null>(null);
   const [series, setSeries] = useState<BookingWithService | null>(null);
   const [managing, setManaging] = useState<BookingWithService | null>(null);
@@ -786,6 +789,7 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
     return () => window.clearInterval(timer);
   }, [waiting, router]);
   if (bookings.length === 0 && !selected && !series && !managing) {
+    if (initialVisitId !== undefined) return <p className="ops-empty">Reservasi tidak tersedia. Periksa jadwal terbaru.</p>;
     if (missingCheckout) return <div className="ops-empty">
       <p>Tidak ada reservasi yang memerlukan tautan pembayaran untuk filter ini.</p>
       <Link className="ops-detail-trigger" href="/admin/bookings">Semua reservasi</Link>

@@ -70,6 +70,12 @@ test("a clinic receptionist searches and moves visits across practitioners with 
   await makeVisit(a.userId, a.serviceTypeId, "Occupied", "10:30");
   actor = desk;
 
+  await t.test("daily agenda links select one visit within the current clinic", async () => {
+    assert.deepEqual((await getBookings({ visitId: b.id })).rows.map(row => row.id), [b.id]);
+    assert.equal((await getBookings({ visitId: foreign.id })).total, 0);
+    assert.equal((await getBookings({ visitId: "" })).total, 0);
+  });
+
   await t.test("two practitioners are searchable and another clinic is excluded", async () => {
     const { rows } = await getBookings({ search: fixture });
     assert.deepEqual(rows.map(row => row.id).sort(), [a.id, b.id].sort());

@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.30.0
+
+- **Hari ini** merangkum kunjungan, notifikasi WhatsApp, DP yang belum tercatat, dan jam kosong dengan pasien yang menunggu. Pemilik dan resepsionis dapat membuka detail reservasi langsung dari agenda.
+- **Serah terima** menampilkan tugas terbuka dan siapa yang menangani notifikasi. Filter praktisi hanya mengubah jadwal. Hak akses kasir dan pengaturan klinik tetap sama.
+- Upgrade dari v2.29.0 tidak memerlukan migrasi basis data. [Panduan Hari ini](https://github.com/ribato22/nexcal/blob/v2.30.0/docs/daily-operations-design.md) [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.30.0/docs/upgrades.md#upgrade-from-2290-to-2300)
+
 ## 2.29.0
 
 - Di **Notifikasi**, pilih **Saya tangani** untuk menangani satu kasus WhatsApp selama 10 menit. Gunakan **Serahkan ke antrean** saat berganti sif. Setelah batas waktu, rekan dapat mengambil alih.
