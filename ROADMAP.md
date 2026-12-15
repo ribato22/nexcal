@@ -35,7 +35,7 @@ The [return-visit study](docs/return-visit-study.md) compares the shortcut intro
 | Candidate | Question to validate with clinics |
 |---|---|
 | Reminder preferences | Which practices need a lead time other than the current 24 hours? |
-| Managing a series | When would staff need to change several future visits together instead of editing one visit at a time? |
+| Notification follow-up | Can the next receptionist identify which WhatsApp deliveries still need attention without contacting the same patient twice? |
 | Alternative notifications | Which practices need an email fallback when WhatsApp delivery is unavailable? |
 | Additional languages and mobile access | Which patient and staff tasks need translation, offline access or installation on a phone? |
 

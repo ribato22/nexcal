@@ -72,8 +72,8 @@ function checks(data: NonNullable<Awaited<ReturnType<typeof readClinicHealth>>>)
         : whatsapp.mode === "incomplete" ? "Belum lengkap" : remindersPaused ? "Dijeda" : "Dikonfigurasi",
       tone: whatsapp.failed || remindersPaused || whatsapp.mode === "incomplete" ? "attention" : whatsapp.mode === "off" ? "neutral" : "ok",
       detail: whatsapp.failed ? whatsapp.failed + " pesan atau pengingat perlu diperiksa."
-        : whatsapp.mode === "incomplete" ? "Lengkapi pengaturan MultiWA." : "Tidak ada kegagalan pengiriman yang tercatat.",
-      link: whatsapp.failed ? reservations : settings,
+        : whatsapp.mode === "incomplete" ? "Lengkapi pengaturan MultiWA." : "Tidak ada notifikasi WhatsApp yang perlu ditinjau.",
+      link: whatsapp.failed ? { href: "/admin/notifications", label: "Tinjau notifikasi" } : settings,
     },
     {
       title: "Webhook keluar", status: !webhook.configured ? "Belum diatur" : webhookPaused ? "Dijeda" : "Dikonfigurasi",

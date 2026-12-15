@@ -318,7 +318,7 @@ function BookingStatus({ booking }: { booking: BookingWithService }) {
       return <div key={job.channel}>
         <small>{integrationMessages[job.reason ?? ""] ?? `${channel} perlu diperiksa.`}</small>
         {job.state === "failed" && <button type="button" disabled={working} onClick={() => start(async () => {
-          const ok = await retryDeliveryAction(booking.id, job.channel);
+          const ok = await retryDeliveryAction(booking.id, job.channel, job.followUpId);
           setFeedback(ok ? `${channel} dijadwalkan ulang.` : "Status berubah. Periksa kembali daftar reservasi.");
         })}>Coba lagi {channel}</button>}
       </div>;

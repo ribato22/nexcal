@@ -151,7 +151,8 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   await prisma.user.update({ where: { id: provider.id }, data: { deactivatedAt: null } });
   const job = { bookingId_channel: { bookingId, channel: "whatsapp" } };
   await prisma.bookingLifecycleJob.update({ where: job, data: { state: "failed" } });
-  assert.equal(await duringStaffDeactivation(prisma, provider.id, () => retryDeliveryAction(bookingId, "whatsapp")), false);
+  const issue = await prisma.whatsAppFollowUp.findFirstOrThrow({ where: { bookingId, kind: { not: "reminder" }, reviewedAt: null } });
+  assert.equal(await duringStaffDeactivation(prisma, provider.id, () => retryDeliveryAction(bookingId, "whatsapp", issue.id)), false);
   assert.equal((await prisma.bookingLifecycleJob.findUniqueOrThrow({ where: job })).state, "failed");
   assert.equal(outbound.mock.callCount(), 0);
 });

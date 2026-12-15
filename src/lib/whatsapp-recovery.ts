@@ -18,15 +18,20 @@ export async function prepareWhatsAppDelivery() {
       CREATE TEMP TABLE held_reminders ON COMMIT DROP AS
       SELECT booking_id, status, failure_reason FROM booking_reminders
       WHERE status IN ('SCHEDULED', 'SENDING', 'FAILED', 'SKIPPED')`;
+    // Do not turn a temporary opt-out into a new follow-up for a reviewed failure.
+    await tx.$executeRaw`SET LOCAL nexcal.restoring_consent = 'on'`;
     await tx.$executeRaw`
       UPDATE bookings SET whatsapp_reminder_opt_in = false
       WHERE whatsapp_reminder_opt_in AND status IN ('PENDING', 'CONFIRMED')`;
     await tx.$executeRaw`
-      UPDATE booking_reminders r SET
-        status = CASE WHEN h.status IN ('SCHEDULED','SENDING') THEN 'FAILED'::"ReminderStatus" ELSE h.status END,
-        failure_reason = CASE WHEN h.status IN ('SCHEDULED','SENDING') THEN 'restore_review' ELSE h.failure_reason END,
+      UPDATE booking_reminders r SET status = h.status, failure_reason = h.failure_reason
+      FROM held_reminders h WHERE r.booking_id = h.booking_id AND h.status IN ('FAILED','SKIPPED')
+        AND r.status IS DISTINCT FROM h.status`;
+    await tx.$executeRaw`SET LOCAL nexcal.restoring_consent = 'off'`;
+    await tx.$executeRaw`
+      UPDATE booking_reminders r SET status = 'FAILED', failure_reason = 'restore_review',
         claim_id = NULL, claimed_at = NULL
-      FROM held_reminders h WHERE r.booking_id = h.booking_id`;
+      FROM held_reminders h WHERE r.booking_id = h.booking_id AND h.status IN ('SCHEDULED','SENDING')`;
     await tx.$executeRaw`
       UPDATE booking_lifecycle_jobs SET state = 'attention', reason = 'restore_review',
         lease_id = NULL, lease_until = NULL, sending_revision = NULL

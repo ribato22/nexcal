@@ -54,7 +54,7 @@ export interface BookingWithService {
     status: string; scheduledFor: Date; sentAt: Date | null; failureReason: string | null;
     lastSentAt: Date | null; lastSentFor: Date | null;
   } | null;
-  lifecycleJobs: { channel: string; kind: string; state: string; reason: string | null }[];
+  lifecycleJobs: { channel: string; kind: string; state: string; reason: string | null; followUpId?: string }[];
   date: Date;
   startTime: Date;
   endTime: Date;
@@ -108,7 +108,7 @@ export async function getBookings(filters?: BookingFilters) {
     conditions.push(missingMidtransCheckoutFilter(scope.currentUserId));
   }
   if (filters?.reviewOnly === true) where.paymentStatus = "REVIEW";
-  if (filters?.reminderAttention === true) where.whatsappReminder = { is: { status: "FAILED" } };
+  if (filters?.reminderAttention === true) where.whatsappFollowUps = { some: { kind: "reminder", reviewedAt: null } };
   const status = z.enum(BookingStatus).safeParse(filters?.status);
   if (status.success) where.status = status.data;
   const day = filters?.day;
@@ -170,6 +170,7 @@ async function findBookingRows(
       confirmationRequested: true,
       whatsappReminderOptIn: true,
       whatsappReminder: { select: { status: true, scheduledFor: true, sentAt: true, failureReason: true, lastSentAt: true, lastSentFor: true } },
+      whatsappFollowUps: { where: { kind: { not: "reminder" }, reviewedAt: null }, select: { id: true }, take: 1 },
       lifecycleJobs: { where: { state: { in: ["pending", "failed", "attention"] } },
         select: { channel: true, kind: true, state: true, reason: true }, orderBy: { channel: "asc" } },
       startTime: true,
@@ -207,7 +208,7 @@ async function findBookingRows(
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
   return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentExpiredAt, paymentRefId, rescheduleCount, updatedAt,
-    midtransReviewReason, overpaymentReview, expiredDepositReview, seriesSource, _count, ...booking }) => {
+    midtransReviewReason, overpaymentReview, expiredDepositReview, seriesSource, _count, whatsappFollowUps, ...booking }) => {
     const amountRefunded = totalReceived(receipts.flatMap(row => row.refunds));
     const upcoming = ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now();
     const { organizationId, ...user } = booking.user;
@@ -221,6 +222,10 @@ async function findBookingRows(
     const canBookReturn = serviceType.isActive && serviceProviderId === booking.user.id
       && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
     return { ...booking, user, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
+      lifecycleJobs: booking.lifecycleJobs.flatMap(job => {
+        if (job.channel !== "whatsapp" || job.state === "pending") return [job];
+        return whatsappFollowUps.map(({ id }) => ({ ...job, followUpId: id }));
+      }),
       amountRefunded, overpaymentReview: overpaymentReview ?? null,
       expiredDepositReview: expiredDepositReview ?? null,
       expiredDepositState: owner && !expiredDepositReview && !overpaymentReview
@@ -250,10 +255,10 @@ export async function getSeriesVisitDetail(sourceId: string, visitId: string) {
   return visit ?? null;
 }
 
-export async function retryDeliveryAction(id: string, channel: string) {
+export async function retryDeliveryAction(id: string, channel: string, followUpId?: string) {
   const scope = await getDataScope();
   if (!scope || (channel !== "calendar" && channel !== "whatsapp")) return false;
-  const retried = await retryBookingLifecycle(id, channel, scope.currentUserId);
+  const retried = await retryBookingLifecycle(id, channel, scope.currentUserId, followUpId);
   revalidatePath("/admin/bookings");
   return retried;
 }
