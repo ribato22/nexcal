@@ -395,6 +395,18 @@ node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.8.0 ghcr.io/ribato22/ne
 
 The script creates a temporary clinic on loopback. On 2.8.0 it records an unpaid Rp350,000 booking, processes a simulated Midtrans deposit and settles the balance through the cashier screen. It upgrades the app on the same PostgreSQL volume and compares the booking, both receipt IDs and the exported report before and after callback retries and an app restart. The temporary clinic is removed when the test finishes.
 
+## Database startup and shutdown
+
+Run Compose from the checkout with the new production configuration. Changing only the application image will not update database timings. Before replacing an older database container, allow it to finish its shutdown with `nexcal stop -t 90 db` after stopping the app and verifying the final backup. Keep the same project, credentials and volume.
+
+On slow storage the production file gives PostgreSQL up to 90 seconds to stop and an initial 90 seconds for startup before counting consecutive failed checks. The app still waits for a successful TCP readiness probe. If startup fails, keep the volume and run the read-only check from the project directory with the same Compose options used for startup.
+
+```bash
+sh scripts/check-startup.sh -f docker-compose.prod.yml -f docker-compose.image.yml
+```
+
+If you use `-p` or `--env-file`, pass those options as well. The check returns zero only when both services report healthy. For a server still starting, wait and check again. If a service remains unhealthy, check free space and inspect `nexcal logs --tail 80 db` or `nexcal logs --tail 80 app` locally. Avoid restarting PostgreSQL during recovery or sharing raw logs. After the database becomes ready, repeat the original startup command and verify the receipts below.
+
 ## Start the target release
 
 These Bash commands install v2.28.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.

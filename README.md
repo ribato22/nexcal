@@ -255,6 +255,8 @@ Cancelled and no-show bookings are automatically excluded, freeing up slots for 
 
 ### Pasang untuk klinik
 
+Jika aplikasi belum siap setelah upgrade atau pemulihan, [periksa status PostgreSQL dan NexCal](docs/upgrades.md#database-startup-and-shutdown) sebelum mencoba lagi. Pertahankan volume data klinik.
+
 Siapkan server Linux dengan Git, Docker Compose v2, dan OpenSSL. Di Windows, jalankan perintah di direktori home WSL dengan integrasi Docker Desktop. Langkah berikut memasang rilis stabil, membuat basis data kosong untuk klinik, lalu membuat akun pemilik. Setelah masuk, buka **Layanan** untuk menambah layanan pertama dan **Jadwal** untuk mengatur jam praktik. [Panduan instalasi Docker Compose](https://docs.docker.com/compose/install/)
 
 ```bash

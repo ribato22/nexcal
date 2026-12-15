@@ -20,7 +20,8 @@ export async function clinicDocker(t, directory, origin, { authSecret = randomUU
   if (override) args.push("-f", override);
   function docker(command, input) {
     try {
-      return execFileSync("docker", command, { cwd: root, env, input, timeout: 150_000, encoding: "utf8", stdio: "pipe" }).trim();
+      const timeout = command[0] === "compose" && command[args.length] === "up" ? 330_000 : 150_000;
+      return execFileSync("docker", command, { cwd: root, env, input, timeout, encoding: "utf8", stdio: "pipe" }).trim();
     } catch {
       // Child output can include private settings and bearer links. Identify the operation only.
       const operation = command[0] === "compose" ? command[args.length] : command[0];
@@ -45,7 +46,7 @@ export async function clinicDocker(t, directory, origin, { authSecret = randomUU
   function up(...services) {
     // A failed health check can still leave a container and volume behind.
     needsCleanup = true;
-    compose(["up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "100", ...services]);
+    compose(["up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "270", ...services]);
   }
   function down() {
     if (!needsCleanup) return;
