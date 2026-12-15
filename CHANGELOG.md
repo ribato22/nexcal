@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.26.0
+
+- Saat membuat kunjungan mingguan, petugas dapat mencatat persetujuan pengingat WhatsApp secara terpisah. Pilihan ini awalnya kosong. Hanya kunjungan terpilih yang memenuhi batas waktu pengingat yang disertakan.
+- Setelah tanggal diperiksa ulang, konfirmasikan kembali pilihan pengingat. Persetujuan kunjungan tidak otomatis mengaktifkan WhatsApp.
+- Upgrade dari v2.25.1 tidak memerlukan migrasi basis data. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.26.0/docs/upgrades.md#upgrade-from-2251-to-2260)
+
 ## 2.25.1
 
 - Cadangan baru menyertakan jumlah dan sidik jari SHA-256 riwayat perubahan seri dari snapshot PostgreSQL yang sama dengan data klinik. Uji pulih memeriksa keduanya untuk mendeteksi riwayat yang hilang atau berubah.
