@@ -812,7 +812,19 @@ try {
   const fromId = docker(["image", "inspect", fromImage, "--format", "{{.Id}}"]);
   const toId = docker(["image", "inspect", toImage, "--format", "{{.Id}}"]);
   assert.notEqual(fromId, toId);
-  const boot = () => compose(["up", "-d", "--no-build", "--pull", "never", "--wait"]);
+  const boot = () => {
+    try {
+      compose(["up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "270"]);
+    } catch (error) {
+      // Collect only the service state before the temporary project is removed.
+      try {
+        execFileSync("sh", ["scripts/check-startup.sh", ...composeArgs.slice(1)], {
+          cwd: root, env: { ...env, MSYS_NO_PATHCONV: "1" }, stdio: "inherit", timeout: 25_000,
+        });
+      } catch { /* A failing service also gives the diagnostic a non-zero exit code. */ }
+      throw error;
+    }
+  };
   boot();
   const before = deployment();
   const versions = {
@@ -849,6 +861,7 @@ try {
     "2.26.0": { next: "2.27.0", migrations: [] },
     "2.27.0": { next: "2.27.1", migrations: ["20261215170000_whatsapp_restore_guard"] },
     "2.27.1": { next: "2.28.0", migrations: ["20261215173000_whatsapp_follow_ups"] },
+    "2.28.0": { next: "2.28.1", migrations: [] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -863,7 +876,7 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkSeriesManagement = ["2.24.0", "2.25.0", "2.25.1", "2.26.0", "2.27.0", "2.27.1"].includes(before.version);
+  const checkSeriesManagement = ["2.24.0", "2.25.0", "2.25.1", "2.26.0", "2.27.0", "2.27.1", "2.28.0"].includes(before.version);
   const hasWaitingList = checkSeriesManagement || ["2.22.0", "2.22.1", "2.23.0", "2.23.1"].includes(before.version);
   const checkClinicOperations = before.version === "2.21.0" || hasWaitingList;
   const closedBeforeUpgrade = before.version === "2.20.1" || checkClinicOperations;
@@ -1052,11 +1065,11 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
-  if (["2.27.1", "2.28.0"].includes(after.version)) {
+  if (["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
     assert.equal(sql("SELECT count(*) FROM whatsapp_restored_pending"), "0", "A live upgrade must keep pending messages active");
   }
-  if (after.version === "2.28.0") {
+  if (["2.28.0", "2.28.1"].includes(after.version)) {
     const issues = sql("SELECT count(*) FROM whatsapp_follow_ups WHERE reviewed_at IS NULL");
     assert.equal(issues, sql(`SELECT (SELECT count(*) FROM booking_reminders WHERE status = 'FAILED') +
       (SELECT count(*) FROM booking_lifecycle_jobs WHERE channel = 'whatsapp' AND kind <> 'skip'

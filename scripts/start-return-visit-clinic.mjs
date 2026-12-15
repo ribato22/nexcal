@@ -57,7 +57,7 @@ export async function startStudyClinic(onStarting) {
   const docker = compose(env, project, port);
   onStarting?.(project);
   try {
-    await docker("up", "-d", "--no-build", "--wait", "--wait-timeout", "180");
+    await docker("up", "-d", "--no-build", "--wait", "--wait-timeout", "270");
     const { stdout } = await docker("exec", "-T", "app", "node", "/app/scripts/seed-return-visit-clinic.cjs");
     const { email, password, targetDate, targetLabel, organizationId } = JSON.parse(stdout.trim());
     await waitForLocalClinic(url);

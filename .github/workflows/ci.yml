@@ -78,7 +78,7 @@ jobs:
   docker:
     name: Docker quick start
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -131,6 +131,10 @@ jobs:
           node-version: '22'
       - run: npm ci --ignore-scripts
       - run: node --test tests/return-visit-clinic.docker.test.mjs
+      - name: Check delayed PostgreSQL startup, graceful shutdown and failure diagnostics
+        env:
+          NEXCAL_SMOKE_IMAGE: ${{ steps.versioned_image.outputs.image }}
+        run: node --test tests/postgres-startup.docker.test.mjs
       - name: Book the first appointment over HTTPS and reopen its private link after restart
         env:
           NEXCAL_SMOKE_IMAGE: ${{ steps.versioned_image.outputs.image }}
@@ -145,7 +149,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [calendar, docker]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     permissions:
       contents: write
       packages: write
@@ -179,11 +183,11 @@ jobs:
         run: node --test tests/https-first-booking.docker.test.mjs
       - name: Verify full clinic recovery on the tagged image
         run: node --test tests/clinic-recovery.docker.test.mjs
-      - name: Upgrade a clinic and restore its series history from a backup
+      - name: Verify five consecutive upgrades and restored clinic histories
         env:
-          PREVIOUS_VERSION: '2.27.1'
-          PREVIOUS_REVISION: f2460afeed9059ae8e7bbbba97f4cf1cfd3fea4d
-          PREVIOUS_ARCHIVE_SHA256: 1823ed5afcc3b424b4e166266c74972f123e7c31f8f2102d66d0d24aa70577ed
+          PREVIOUS_VERSION: '2.28.0'
+          PREVIOUS_REVISION: 713a1aa4566b7e2604e781566568946a6ef30bf1
+          PREVIOUS_ARCHIVE_SHA256: c158db14a21cf4a2c5dbb0388ddd43b62413d8ad72fac529fd887559bf2daf42
         shell: bash
         run: |
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"
@@ -207,7 +211,11 @@ jobs:
           }
           check_image "$previous_image" "$PREVIOUS_VERSION" "$PREVIOUS_REVISION"
           check_image "$NEXCAL_SMOKE_IMAGE" "${GITHUB_REF_NAME#v}" "$GITHUB_SHA"
-          node tests/release-upgrade.mjs "$previous_image" "$NEXCAL_SMOKE_IMAGE"
+          # Each run creates its own clinic and checks both original receipts after restore.
+          for run in 1 2 3 4 5; do
+            echo "Upgrade and recovery $run/5"
+            node tests/release-upgrade.mjs "$previous_image" "$NEXCAL_SMOKE_IMAGE" || exit 1
+          done
       - name: Publish the verified image
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -10,6 +10,8 @@ services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
+    # Leave time to flush a large checkpoint before Compose replaces the container.
+    stop_grace_period: 90s
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-nexcal_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
@@ -17,7 +19,9 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nexcal_admin} -d ${POSTGRES_DB:-nexcal_db}"]
+      # The temporary server used by initdb only accepts local socket connections.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "${POSTGRES_USER:-nexcal_admin}", "-d", "${POSTGRES_DB:-nexcal_db}"]
+      start_period: 90s
       interval: 5s
       timeout: 5s
       retries: 10
