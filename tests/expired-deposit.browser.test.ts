@@ -134,6 +134,18 @@ for (const charged of [175000, 350000]) {
     const options = { timezoneId: "Asia/Jakarta", locale: "id-ID", reducedMotion: "reduce" } as const;
     const page = await browser.newPage({ ...options, viewport: { width: 1440, height: 960 } });
     const patient = await browser.newPage({ ...options, viewport: { width: 390, height: 844 } });
+    // Next's dev server can refresh both tabs mid-login. Keep the hydration
+    // handshake and diagnostics, but ignore dev-only reloads and code updates.
+    for (const tab of [page, patient]) {
+      await tab.routeWebSocket(socket => socket.pathname === "/_next/hmr", socket => {
+        socket.connectToServer().onMessage(message => {
+          if (typeof message === "string" && ["reloadPage", "turbopack-message"].includes(JSON.parse(message).type)) return;
+          socket.send(message);
+        });
+      });
+    }
+    let patientLoads = 0;
+    patient.on("load", () => { patientLoads++; });
     await patient.goto(url + "/booking/manage/" + original.managementToken);
     const summary = patient.getByRole("complementary", { name: "Informasi pembayaran" });
     await summary.getByText("Perlu rekonsiliasi", { exact: true }).waitFor();
@@ -142,6 +154,7 @@ for (const charged of [175000, 350000]) {
     await page.getByLabel("Kata sandi", { exact: true }).fill(password);
     await page.getByRole("button", { name: "Masuk", exact: true }).click();
     await page.waitForURL(/\/admin\//);
+    assert.equal(patientLoads, 1, "The patient portal must stay open while the owner signs in");
     const bookings = url + "/admin/bookings";
     const queue = bookings + "?payment=REVIEW";
     const row = page.getByRole("button", { name: "Detail reservasi " + original.patientName });
