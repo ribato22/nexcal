@@ -70,6 +70,9 @@ function WhatsAppReminder({ booking, timeZone }: { booking: BookingWithService; 
   if (reminder?.status === "FAILED" && reminder.failureReason === "delivery_unknown") {
     return <><strong>Pengiriman belum terverifikasi</strong><p>Periksa riwayat MultiWA sebelum menghubungi pasien.</p></>;
   }
+  if (reminder?.status === "FAILED" && reminder.failureReason === "restore_review") {
+    return <><strong>Ditahan setelah pemulihan</strong><p>Periksa riwayat MultiWA dan persetujuan pasien. Pengingat lama tidak akan dikirim ulang.</p></>;
+  }
   if (reminder?.status === "SENDING") return <strong>Sedang dikirim</strong>;
   if (reminder?.status === "CANCELLED") return <strong>Dibatalkan</strong>;
   if (!booking.whatsappReminderOptIn) return <strong>Tidak diaktifkan pasien</strong>;
@@ -298,6 +301,7 @@ const integrationMessages: Record<string, string> = {
   calendar_unlinked: "Hubungkan Google Calendar di Pengaturan.",
   calendar_relinked: "Periksa acara di akun Google yang terhubung sebelumnya.",
   delivery_unknown: "Periksa riwayat WhatsApp sebelum menghubungi pasien.",
+  restore_review: "WhatsApp ditahan setelah pemulihan. Periksa riwayat MultiWA.",
   payment_review: "Periksa pembayaran sebelum mengonfirmasi.",
 };
 

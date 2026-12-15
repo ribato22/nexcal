@@ -61,6 +61,7 @@ jobs:
       - run: node --import tsx --test tests/receptionist-return-booking.browser.test.ts
       - run: node --import tsx --test tests/booking-reminder-browser.test.ts
       - run: node --import tsx --test tests/backup-restore.integration.test.ts
+      - run: node --import tsx --test tests/whatsapp-recovery.integration.test.ts
       - run: npm run test:payments
       - run: node --import tsx --test tests/midtrans-status-browser.test.ts
       - run: node --import tsx --test tests/refund-cash-closing.browser.test.ts

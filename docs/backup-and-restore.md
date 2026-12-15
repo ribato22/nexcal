@@ -300,6 +300,10 @@ Monit mengirim peringatan saat latihan gagal atau ketika sudah lebih dari delapa
 
 ## Restore into a fresh volume
 
+**WhatsApp saat pemulihan.** Gunakan aplikasi dengan migrasi `whatsapp_delivery_guard` dan pasang `scripts/backup.sh` dari versi yang sama di komputer pembuat cadangan. Skrip menyimpan struktur tabel penanda tanpa baris aktivasi lokal. Saat aplikasi pertama kali membuka salinan tersebut, NexCal menahan pengingat terjadwal atau yang sedang dikirim serta pesan reservasi WhatsApp yang belum selesai. Persetujuan pengingat pada reservasi aktif dinonaktifkan karena pasien mungkin telah mencabutnya setelah pencadangan. Riwayat pesan terkirim, jadwal, Google Calendar, dan kuitansi tetap tersimpan. Restart biasa tidak menahan pesan yang baru dibuat.
+
+Jika reservasi masih menunggu keputusan pada waktu pencadangan, pesan konfirmasi atau pembatalan pertamanya juga ditahan. Ini termasuk pesan yang dibuat ulang saat masa pembayaran berakhir. Bandingkan jadwal dan persetujuan dengan catatan terbaru serta riwayat MultiWA. Jika ragu, biarkan pesan lama tertahan. Konfirmasi penerima dan minta persetujuan baru sebelum menjadwalkan pengingat baru. Status MultiWA tidak membuktikan pesan sudah dibaca pasien.
+
 Use the same NexCal revision and PostgreSQL major version as the source. Set `archive_dir` to the directory recovered from backup storage. The commands create a new Compose project and start only its database. The source app and its volume continue serving the clinic.
 
 ```bash
@@ -326,6 +330,16 @@ Use the same NexCal revision and PostgreSQL major version as the source. Set `ar
 ```
 
 On a recovery host, provide the protected environment file chosen for that installation to the `recovery` function with `--env-file`. Keep the printed project name to address the recovered volume. The restore applies schema, Prisma migration history and data in one transaction. The target database user becomes the owner of the restored objects.
+
+**Older backups and manual dumps.** A backup made with an older script, a plain `pg_dump`, or a volume copy may contain a live marker or lack the guard table. Before starting the recovered app, use the following commands only on the new, isolated recovery project. Keep the source and all recovered workers stopped at cutover. Use a checkout with the guard migration and build the app or include the matching image override. Set the printed project name and the same environment file as above. If the migration or marker reset fails, leave delivery disabled.
+
+```bash
+set -eu
+project=REPLACE-WITH-PRINTED-RECOVERY-PROJECT
+recovery() { docker compose -p "$project" -f docker-compose.prod.yml "$@"; }
+recovery run --rm --no-deps --entrypoint ./node_modules/.bin/prisma app migrate deploy
+recovery exec -T db sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DELETE FROM public.whatsapp_delivery_guard"'
+```
 
 Compare the restored counts and gross receipts with records from the snapshot period. Verify a known booking's payment status, outstanding balance and individual receipts. Before an actual cutover, stop writes to the former deployment and account for any bookings, cashier payments or Midtrans transactions accepted after the snapshot. On the recovery host, start the app using the printed recovery project name so it connects to the restored volume. Use the clinic's public URL and application secrets. Verify owner login, staff visibility and a private booking in the portal before switching traffic. During a rehearsal, keep the recovered data private and payment and messaging integrations disconnected. When the rehearsal is complete, remove its temporary project and volume according to your retention policy.
 

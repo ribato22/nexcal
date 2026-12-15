@@ -264,6 +264,7 @@ model Booking {
   googleEventId      String? @unique @map("google_event_id")
   googleEventGrantId String? @map("google_event_grant_id") @db.Uuid
   lifecycleJobs BookingLifecycleJob[]
+  restoredPending WhatsAppRestoredPending?
   meetingUrl      String?       @map("meeting_url")
   rescheduleCount Int           @default(0) @map("reschedule_count")
   deskRescheduleCount Int       @default(0) @map("desk_reschedule_count")
@@ -352,6 +353,18 @@ enum ReminderStatus {
   FAILED
   CANCELLED
   SKIPPED
+}
+
+// backup.sh exports the table definition without the local activation row.
+model WhatsAppDeliveryGuard {
+  id Int @id
+  @@map("whatsapp_delivery_guard")
+}
+
+model WhatsAppRestoredPending {
+  bookingId String @id @map("booking_id")
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  @@map("whatsapp_restored_pending")
 }
 
 model BookingReminder {

@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { freshDatabase, migrate } from "./fixtures/backup-postgres";
+
+test("restoring a pre-send snapshot holds both WhatsApp queues even after a restart", async t => {
+  const source = freshDatabase(t, "clinic");
+  migrate(source.url, "deploy");
+  const root = mkdtempSync(join(tmpdir(), "nexcal-wa-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  process.env.DATABASE_URL = source.url;
+  delete process.env.NEXCAL_REMINDER_DELIVERY_DISABLED;
+  delete process.env.NEXCAL_LIFECYCLE_DELIVERY_DISABLED;
+  const { prisma } = await import("../src/lib/prisma");
+  const { prepareWhatsAppDelivery } = await import("../src/lib/whatsapp-recovery");
+  const { dispatchNextBookingReminder: send } = await import("../src/lib/booking-reminders");
+  const { dispatchNextBookingLifecycle: notify } = await import("../src/lib/booking-lifecycle-queue");
+  const { expireDepositHolds } = await import("../src/lib/payment/deposit-hold");
+  const gateway = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 200 }));
+  const messages = t.mock.fn(async () => {});
+  const transport = { whatsapp: messages, calendar: async (): Promise<never> => { throw Error("Unexpected calendar job"); } };
+  const user = await prisma.user.create({ data: {
+    name: "Simulasi", hashedPassword: "unused", email: "desk@example.invalid",
+    organization: { create: { name: "Klinik Simulasi", slug: "simulasi", whatsappRemindersEnabled: true,
+      multiwaUrl: "https://example.invalid", multiwaApiKey: "mock", multiwaSessionId: "mock" } },
+    serviceTypes: { create: { name: "Konsultasi", duration: 30 } },
+  }, include: { serviceTypes: true } });
+  const due = new Date(Date.now() - 60000);
+  async function schedule(id: string, days: number) {
+    const startTime = new Date(+due + days * 86400000);
+    await prisma.booking.create({ data: { id, userId: user.id, serviceTypeId: user.serviceTypes[0].id,
+      patientName: "Simulasi", patientPhone: "080000000000", date: startTime, startTime,
+      endTime: new Date(+startTime + 1800000), status: "CONFIRMED", whatsappReminderOptIn: true } });
+    await prisma.bookingReminder.update({ where: { bookingId: id }, data: { scheduledFor: due, nextAttemptAt: due } });
+  }
+  try {
+    await schedule("paid", 2);
+    await schedule("withdrawn", 3);
+    await schedule("inflight", 4);
+    const pending = new Date(+due + 6 * 86400000);
+    await prisma.booking.create({ data: { id: "expired", userId: user.id, serviceTypeId: user.serviceTypes[0].id,
+      date: pending, startTime: pending, endTime: new Date(+pending + 1800000), status: "PENDING",
+      patientName: "Simulasi", patientPhone: "080000000000", paymentGateway: "MIDTRANS",
+      paymentDueAt: due, paymentStatus: "UNPAID", whatsappReminderOptIn: true } });
+    const later = new Date(+pending + 86400000);
+    await prisma.booking.create({ data: { id: "waiting", userId: user.id, serviceTypeId: user.serviceTypes[0].id,
+      date: later, startTime: later, endTime: new Date(+later + 1800000), status: "PENDING",
+      patientName: "Simulasi", patientPhone: "080000000000", whatsappReminderOptIn: true } });
+    await prisma.bookingReminder.update({ where: { bookingId: "inflight" },
+      data: { status: "SENDING", claimedAt: new Date(), claimId: "1206f319-f0b9-472b-a39b-e0986939d8e7" } });
+    await prisma.bookingLifecycleJob.create({ data: { bookingId: "paid", channel: "whatsapp", kind: "confirmed" } });
+    assert.equal(await prepareWhatsAppDelivery(), false, "An upgrade is not a restore");
+    execFileSync("sh", ["scripts/backup.sh", root.replaceAll("\\", "/"), ...source.options], { env: source.env });
+    const dump = readFileSync(join(root, readdirSync(root)[0], "clinic.dump"));
+    await send("paid");
+    await notify(transport, "paid");
+    await prisma.booking.update({ where: { id: "withdrawn" }, data: { whatsappReminderOptIn: false } });
+    assert.equal((await expireDepositHolds(prisma, {})).count, 1);
+    await notify(transport, "expired");
+    assert.deepEqual([gateway.mock.callCount(), messages.mock.callCount()], [1, 2]);
+
+    // Restore into an empty DB at the original connection URL in this disposable container.
+    await prisma.$disconnect();
+    const exec = (...args: string[]) => execFileSync("docker", ["exec", source.name, ...args]);
+    exec("psql", "-U", source.role, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", "ALTER DATABASE clinic RENAME TO previous");
+    exec("createdb", "-U", source.role, "clinic");
+    execFileSync("docker", ["exec", "-i", source.name, "pg_restore", "--exit-on-error", "--single-transaction",
+      "-U", source.role, "-d", "clinic"], { input: dump });
+
+    const starts = await Promise.all([prepareWhatsAppDelivery(), prepareWhatsAppDelivery()]);
+    assert.deepEqual(starts.sort(), [false, true]);
+    await Promise.all([send("paid"), send("withdrawn"), notify(transport, "paid")]);
+    assert.equal((await expireDepositHolds(prisma, {})).count, 1);
+    await notify(transport, "expired");
+    assert.deepEqual([gateway.mock.callCount(), messages.mock.callCount()], [1, 2], "Recovery cannot prove the old cancellation was never sent");
+    assert.equal(await prisma.bookingReminder.count({ where: { status: "FAILED", failureReason: "restore_review", claimId: null } }), 3);
+    const confirmed = await prisma.booking.update({ where: { id: "waiting" }, data: { status: "CONFIRMED" },
+      include: { whatsappReminder: true, lifecycleJobs: true } });
+    assert.equal(confirmed.whatsappReminderOptIn, false);
+    assert.equal(confirmed.whatsappReminder, null);
+    assert.equal(confirmed.lifecycleJobs.find(job => job.channel === "whatsapp")?.reason, "restore_review");
+    await schedule("new", 5);
+    assert.equal(await prepareWhatsAppDelivery(), false, "Normal restart must preserve new consent");
+    await Promise.all([send("new"), send("new")]);
+    assert.equal(gateway.mock.callCount(), 2);
+  } finally {
+    await prisma.$disconnect();
+  }
+});
