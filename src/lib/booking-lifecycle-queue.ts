@@ -6,6 +6,7 @@ import { reconcileBookingCalendar } from "./gcal";
 import { sendLifecycleWhatsApp, WhatsAppDeliveryUncertainError } from "./whatsapp";
 import { paymentAllowsMeeting } from "./payment/receipts";
 import { lockBookingForStaff } from "./booking-authorization";
+import { handlingState, notificationFields } from "./notification-handling";
 
 type Channel = "calendar" | "whatsapp";
 type Job = {
@@ -26,10 +27,20 @@ export async function queueBookingReceived(tx: Prisma.TransactionClient, booking
   await tx.bookingLifecycleJob.create({ data: { bookingId, channel: "whatsapp", kind: "received" } });
 }
 
-export async function retryBookingLifecycle(bookingId: string, channel: Channel, actorId: string, followUpId?: string) {
+export async function retryBookingLifecycle(bookingId: string, channel: Channel, actorId: string, followUpId?: string, followUpRevision?: string) {
   return prisma.$transaction(async tx => {
     if (!(await lockBookingForStaff(tx, bookingId, actorId))) return false;
-    if (channel === "whatsapp" && !z.string().uuid().safeParse(followUpId).success) return false;
+    if (channel === "whatsapp") {
+      if (!z.string().uuid().safeParse(followUpId).success || typeof followUpRevision !== "string") return false;
+      // The visit lock serializes this with all handling actions. A claim and
+      // subsequent release must still invalidate a retry from an old tab.
+      const issue = await tx.whatsAppFollowUp.findFirst({
+        where: { id: followUpId, bookingId, kind: { not: "reminder" }, reviewedAt: null }, select: notificationFields,
+      });
+      if (!issue) return false;
+      const { revision, handler } = handlingState(issue, actorId, new Date());
+      if (revision !== followUpRevision || (handler && (!handler.mine || handler.expired))) return false;
+    }
     const changed = await tx.bookingLifecycleJob.updateMany({
       where: { bookingId, channel, state: "failed",
         ...(channel === "whatsapp" && { booking: { whatsappFollowUps: { some: { id: followUpId, kind: { not: "reminder" }, reviewedAt: null } } } }) },

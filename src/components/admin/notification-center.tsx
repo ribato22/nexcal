@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition } from "react";
-import { reviewNotification, type readNotifications } from "@/actions/notifications";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { useDeskSync } from "./use-desk-sync";
+import { eventLabels, notificationLabel } from "./notification-labels";
+import { handleNotification, reviewNotification, type readNotifications } from "@/actions/notifications";
 
 type List = NonNullable<Awaited<ReturnType<typeof readNotifications>>>;
 type Incident = List["rows"][number];
@@ -13,16 +15,6 @@ const results = [
   ["manual", "Ditangani di luar NexCal"],
   ["skip", "Tidak perlu dikirim"],
 ] as const;
-
-function label(kind: string) {
-  switch (kind) {
-    case "reminder": return "Pengingat kunjungan";
-    case "confirmed": return "Konfirmasi reservasi";
-    case "cancelled": return "Pembatalan reservasi";
-    case "rescheduled": return "Perubahan jadwal";
-    default: return "Reservasi masuk";
-  }
-}
 
 function guidance(reason: string | null) {
   switch (reason) {
@@ -35,14 +27,36 @@ function guidance(reason: string | null) {
   }
 }
 
-export function NotificationCenter({ data }: { data: List }) {
+const sameViewer = (a: List, b: List) => a.viewer === b.viewer;
+
+export function NotificationCenter({ data: initial, handlingMinutes }: { data: List; handlingMinutes: number }) {
   const router = useRouter();
-  const [open, setOpen] = useState<Incident | null>(null);
+  const [open, setOpen] = useState<Pick<Incident, "id" | "revision"> | null>(null);
   const [pending, start] = useTransition();
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
+  const endpoint = initial.history ? null : `/api/admin/notifications?filter=${initial.filter}&page=${initial.page}`;
+  const { data, syncError, retry } = useDeskSync(initial, pending, endpoint, sameViewer);
   const { rows, history, filter, page, pageCount, total, timeZone } = data;
+  const blocked = pending || !!syncError;
+  const [expiredThrough, setExpiredThrough] = useState(0);
+
+  // Use server time for the next handoff. Stop edits while we wait for a fresh revision.
+  useEffect(() => {
+    if (history || pending) return;
+    const next = Math.min(...rows.flatMap(({ handler }) =>
+      handler && !handler.expired ? [new Date(handler.expiresAt).getTime()] : []));
+    if (!Number.isFinite(next)) return;
+    const timeout = window.setTimeout(() => {
+      setExpiredThrough(next);
+      retry();
+    }, Math.max(0, next - new Date(data.serverNow).getTime()));
+    return () => window.clearTimeout(timeout);
+  }, [data, history, rows, pending, retry]);
+
+  const stale = open && !rows.some(row => row.id === open.id && row.revision === open.revision);
+  const clock = new Intl.DateTimeFormat("id-ID", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const date = new Intl.DateTimeFormat("id-ID", {
     timeZone, day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   });
@@ -54,20 +68,26 @@ export function NotificationCenter({ data }: { data: List }) {
     return "/admin/notifications" + (query.size ? "?" + query : "");
   }
 
-  function save(row: Incident, form: FormData) {
-    if (pending || !open || open.id !== row.id) return;
-    const request = { id: open.id, revision: open.revision, outcome: form.get("outcome") };
+  function update(row: Incident, action: "claim" | "release" | "takeover" | "review", form?: FormData) {
+    if (blocked || ((action === "review" || action === "release") &&
+      (open?.id !== row.id || open.revision !== row.revision))) return;
+    const current = { id: row.id, revision: row.revision };
     setError("");
+    setNotice("");
     start(async () => {
       try {
-        const ok = await reviewNotification(request);
+        const ok = action === "review"
+          ? await reviewNotification({ ...current, outcome: form?.get("outcome") })
+          : await handleNotification({ ...current, action });
         setOpen(null);
-        setNotice(ok ? "Hasil tersimpan di Riwayat. Tidak ada pesan yang dikirim."
-          : "Notifikasi sudah ditinjau atau berubah. Periksa daftar terbaru.");
-        heading.current?.focus();
+        if (!ok) setError("Notifikasi sudah ditinjau atau berubah. Periksa daftar terbaru.");
+        else if (action === "review") setNotice("Hasil tersimpan di Riwayat. Tidak ada pesan yang dikirim.");
+        else if (action === "release") setNotice("Notifikasi kembali ke antrean dan bisa ditangani petugas lain.");
+        if (!ok || action === "review") heading.current?.focus();
         router.refresh();
       } catch {
-        setError("Hasil belum dapat dipastikan. Periksa Riwayat sebelum mencoba lagi.");
+        setError("Perubahan belum dapat dipastikan. Periksa riwayat penanganan sebelum mencoba lagi.");
+        router.refresh();
       }
     });
   }
@@ -75,7 +95,8 @@ export function NotificationCenter({ data }: { data: List }) {
   return <div className="nc-page ops-page wa-center">
     <header className="ops-header"><div>
       <h1 className="nc-title" ref={heading} tabIndex={-1}>Notifikasi WhatsApp</h1>
-      <p>Periksa pesan reservasi dan pengingat kunjungan yang perlu ditindaklanjuti.</p>
+      <p>{history ? "Lihat hasil pemeriksaan dan pergantian petugas untuk setiap pesan."
+        : <>Pilih <strong>Saya tangani</strong> sebelum menghubungi pasien. Setelah {handlingMinutes} menit, petugas lain bisa mengambil alih.</>}</p>
     </div></header>
 
     <div className="wa-register">
@@ -92,6 +113,12 @@ export function NotificationCenter({ data }: { data: List }) {
           <span>{total} notifikasi · {timeZone}</span>
         </div>
         <p className="wa-feedback" role="status">{notice}</p>
+        {syncError ? <div className="wa-feedback" role="alert">
+          <span>{syncError}</span>
+          <button type="button" onClick={retry}>Perbarui daftar</button>
+        </div> : (error || stale) && <p className="wa-feedback" role="alert">
+          {error || "Jadwal atau penanganan berubah. Tinjau daftar terbaru."}
+        </p>}
         {!rows.length && <div className="ops-empty">
           <h2>{history ? "Belum ada hasil tinjauan" : "Tidak ada notifikasi yang perlu ditinjau"}</h2>
           <p>{filter !== "all" ? <Link className="ops-detail-trigger" href={href(history, "all")}>Lihat semua jenis notifikasi</Link>
@@ -99,41 +126,68 @@ export function NotificationCenter({ data }: { data: List }) {
         </div>}
         {rows.map(row => {
           const [why, next] = guidance(row.reason);
-          const expanded = open?.id === row.id;
+          const { handler } = row;
+          const expired = handler && (handler.expired || new Date(handler.expiresAt).getTime() <= expiredThrough);
+          const mine = handler?.mine && !expired;
+          const expanded = mine && open?.id === row.id && !stale;
+          // The initial page uses React dates, while the polling response contains ISO strings.
+          const visitAt = new Date(row.startTime);
           return <article key={row.id} className="wa-item">
             <div className={row.reviewedAt ? "wa-line wa-reviewed" : "wa-line"}>
               <div className="wa-visit">
                 <h2>{row.patient}</h2>
-                <p><time dateTime={row.startTime.toISOString()}>{date.format(row.startTime)}</time> · {row.practitioner}</p>
+                <p><time dateTime={visitAt.toISOString()}>{date.format(visitAt)}</time> · {row.practitioner}</p>
                 {!history && row.status === "CANCELLED" && <strong>Reservasi dibatalkan</strong>}
               </div>
               <div className="wa-message">
-                <strong>{label(row.kind)}</strong>
+                <strong>{notificationLabel(row.kind)}</strong>
                 <p>{why}</p>
               </div>
               {row.reviewedAt ? <div className="wa-result">
                 <strong>{results.find(([key]) => key === row.outcome)?.[1]}</strong>
-                <p>{row.actor} · {date.format(row.reviewedAt)}</p>
-              </div> : <button type="button" disabled={pending} className="wa-review"
-                aria-expanded={expanded} aria-controls={expanded ? row.id : undefined}
-                onClick={() => { setNotice(""); setError(""); setOpen(expanded ? null : row); }}>
-                {expanded ? "Tutup" : "Tinjau"}
-                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7">
-                  <path d="m3 6 5 5 5-5" />
-                </svg>
-              </button>}
+                <p>{row.actor} · {date.format(new Date(row.reviewedAt))}</p>
+              </div> : <>
+                <div className="wa-handler">
+                  {handler ? <>
+                    <strong>{expired ? "Terakhir ditangani" : "Ditangani"} {handler.mine ? "Anda" : handler.name}</strong>
+                    <p>{expired ? "Waktu penanganan habis" : "Hingga " + clock.format(new Date(handler.expiresAt))}</p>
+                  </> : <span>Belum ditangani</span>}
+                </div>
+                {mine ? <button type="button" disabled={blocked} className="wa-review"
+                  aria-expanded={!!expanded} aria-controls={expanded ? row.id : undefined}
+                  onClick={() => { setNotice(""); setError(""); setOpen(expanded ? null : { id: row.id, revision: row.revision }); }}>
+                  {expanded ? "Tutup" : "Tinjau"}
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7">
+                    <path d="m3 6 5 5 5-5" />
+                  </svg>
+                </button> : (!handler || expired) && <button type="button" className="wa-review"
+                  disabled={blocked || (!!expired && !handler?.expired)}
+                  onClick={() => update(row, handler ? "takeover" : "claim")}>
+                  {handler ? "Ambil alih" : "Saya tangani"}
+                </button>}
+              </>}
             </div>
-            {expanded && <form id={row.id} onSubmit={e => { e.preventDefault(); save(row, new FormData(e.currentTarget)); }}>
+            {row.events.length > 0 && <details className="wa-events">
+              <summary>Riwayat penanganan</summary>
+              <ol>
+                {row.events.map(event => <li key={event.id}>
+                  <time dateTime={new Date(event.at).toISOString()}>{date.format(new Date(event.at))}</time>
+                  <span>{event.actor} {eventLabels[event.action]}</span>
+                </li>)}
+              </ol>
+            </details>}
+            {expanded && <form id={row.id} onSubmit={e => { e.preventDefault(); update(row, "review", new FormData(e.currentTarget)); }}>
               <p>{next}</p>
-              <fieldset disabled={pending}>
+              <fieldset disabled={blocked}>
                 <legend>Hasil pemeriksaan</legend>
                 {results.map(([value, title]) => <label key={value}><input type="radio" name="outcome" value={value} required />{title}</label>)}
               </fieldset>
+              <p>Menyimpan hasil tidak mengirim pesan atau mengubah status pengiriman.</p>
               <div className="wa-save">
-                <p>Menyimpan hasil tidak mengirim pesan atau mengubah status pengiriman.</p>
-                <button type="submit" disabled={pending} className="ops-primary">{pending ? "Menyimpan…" : "Simpan hasil"}</button>
+                <button type="button" disabled={blocked} className="wa-handoff"
+                  onClick={() => update(row, "release")}>Serahkan ke antrean</button>
+                <button type="submit" disabled={blocked} className="ops-primary">Simpan hasil</button>
               </div>
-              {error && <p role="alert">{error}</p>}
             </form>}
           </article>;
         })}

@@ -17,11 +17,19 @@ The optional checkbox controls only the 24-hour reminder. The clinic's usual con
 Pemilik dan resepsionis dapat membuka **Notifikasi → Perlu ditinjau**. Pilih **Reservasi** untuk pesan konfirmasi, perubahan, dan pembatalan, atau **Pengingat** untuk pengingat kunjungan. Satu janji bisa memiliki dua masalah terpisah. Daftar ini mencakup kasus yang memerlukan keputusan petugas. Pesan sukses biasa tetap dapat dilihat pada detail reservasi.
 
 1. Cocokkan nama pasien, praktisi, dan jam kunjungan dengan reservasi. Untuk pesan yang ditahan setelah [pemulihan](backup-and-restore.md#restore-into-a-fresh-volume), periksa perubahan sesudah waktu pencadangan, termasuk pencabutan persetujuan.
-2. Pilih **Tinjau**. Jika status pengiriman belum pasti, periksa riwayat MultiWA terlebih dahulu. Biarkan kasus terbuka jika bukti belum cukup.
+2. Pilih **Saya tangani** dan tunggu sampai nama penanggung jawab berubah menjadi **Ditangani Anda**. Baru kemudian pilih **Tinjau**. Jika status pengiriman belum pasti, periksa riwayat MultiWA terlebih dahulu. Biarkan kasus terbuka jika bukti belum cukup.
 3. Pilih **Sudah diterima MultiWA** bila ada bukti penerimaan oleh penyedia, **Ditangani di luar NexCal** bila petugas sudah menanganinya, atau **Tidak perlu dikirim** bila pesan tidak lagi sesuai. Penerimaan oleh penyedia tidak memastikan pasien sudah membaca pesan.
 4. **Simpan hasil** mencatat keputusan, petugas, waktu pemeriksaan, dan jadwal saat ditinjau. Tindakan ini tidak mengirim WhatsApp, mengaktifkan kembali persetujuan, atau mengubah catatan teknis pengiriman. Periksa **Riwayat** saat pergantian petugas.
 
-Jika rekan sudah menyimpan keputusan atau jadwal berubah, tinjau data terbaru. Kegagalan pengiriman baru muncul sebagai kasus terpisah. Saat memulihkan arsip lama, riwayat hanya mencakup keputusan yang sudah ada sebelum cadangan dibuat.
+### Pergantian petugas
+
+Setiap notifikasi dapat ditangani satu petugas selama 10 menit. Saat halaman terlihat, antrean diperbarui setiap 20 detik dan ketika tab kembali aktif. Jika dua petugas memilih kasus yang sama, hanya satu yang mendapat giliran. Periksa **Riwayat penanganan** dan konfirmasikan dengan rekan sebelum menghubungi pasien di luar NexCal.
+
+- Saat berganti sif, pilih **Tinjau → Serahkan ke antrean**. Petugas berikutnya dapat memilih **Saya tangani**. Penyerahan tidak menutup kasus atau mengirim pesan.
+- Jika waktunya habis atau akun petugas dinonaktifkan, pilih **Ambil alih**. Periksa kembali bukti pengiriman dan persetujuan pasien sebelum melanjutkan.
+- Saat koneksi terputus, tunggu sampai antrean tersambung kembali. Jika penyimpanan belum pasti, lihat **Riwayat** sebelum mengulangi tindakan. Jika jadwal atau penanggung jawab berubah, buka ulang kasus terbaru.
+
+Kegagalan pengiriman baru muncul sebagai kasus terpisah. Jika percobaan ulang atau perubahan jadwal menggantikan kasus yang belum ditutup, buka **Reservasi → Detail reservasi → Penanganan WhatsApp sebelumnya** untuk melihat aktivitas terdahulu. Saat memulihkan arsip lama, riwayat hanya mencakup keputusan yang sudah ada sebelum cadangan dibuat.
 
 ## Check delivery
 

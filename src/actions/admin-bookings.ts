@@ -3,6 +3,7 @@
 import { prisma } from "@/lib/prisma";
 import { BookingStatus, type CashierMethod, type Prisma } from "@prisma/client";
 import { retryBookingLifecycle } from "@/lib/booking-lifecycle-queue";
+import { handlingState, notificationFields } from "@/lib/notification-handling";
 import { lockBookingForStaff } from "@/lib/booking-authorization";
 import { bookingDayRange, toDatabaseDate } from "@/lib/booking-date";
 import { seriesDefaults } from "@/lib/booking-series";
@@ -54,7 +55,10 @@ export interface BookingWithService {
     status: string; scheduledFor: Date; sentAt: Date | null; failureReason: string | null;
     lastSentAt: Date | null; lastSentFor: Date | null;
   } | null;
-  lifecycleJobs: { channel: string; kind: string; state: string; reason: string | null; followUpId?: string }[];
+  lifecycleJobs: {
+    channel: string; kind: string; state: string; reason: string | null;
+    followUpId?: string; followUpRevision?: string; handledBy?: string;
+  }[];
   date: Date;
   startTime: Date;
   endTime: Date;
@@ -86,6 +90,9 @@ export interface BookingWithService {
   transfers: {
     recordedAt: Date; recordedByName: string; fromProviderName: string; toProviderName: string;
     oldStart: Date; newStart: Date; patientAgreed: boolean; previousCalendarNeedsReview: boolean;
+  }[];
+  whatsappHandlingEvents?: {
+    id: number; kind: string; action: "claim" | "release" | "takeover"; actorName: string; at: Date;
   }[];
   seriesChanges?: {
     agreedAt: Date; actorName: string; fromStart: Date; toStart: Date | null; reason: string | null;
@@ -137,7 +144,7 @@ export async function getBookings(filters?: BookingFilters) {
     const { page, pageCount, skip, take } = pageWindow(total, filters?.page ?? 1);
     const order = hasDateRange || filters?.inactiveUpcoming || filters?.missingCheckout ? "asc" : "desc";
     const canScheduleSeries = !scope || (scope.role === "OWNER" && Boolean(scope.organizationId));
-    const rows = await findBookingRows(where, order, scope?.role === "OWNER", tx, { skip, take }, canScheduleSeries);
+    const rows = await findBookingRows(where, order, scope?.role ?? "DESK", scope?.currentUserId, tx, { skip, take }, canScheduleSeries);
     const hasInactiveUpcoming = scope?.role === "STAFF" ? false : Boolean(await tx.booking.findFirst({
       where: { AND: [bookingFilter, upcomingWithInactiveProvider] }, select: { id: true },
     }));
@@ -148,11 +155,13 @@ export async function getBookings(filters?: BookingFilters) {
 async function findBookingRows(
   where: Prisma.BookingWhereInput,
   order: "asc" | "desc",
-  owner: boolean,
+  access: "OWNER" | "DESK" | "STAFF",
+  retryActor: string | undefined,
   db: Pick<Prisma.TransactionClient, "booking"> = prisma,
   pagination?: { skip: number; take: number },
-  canScheduleSeries = owner,
+  canScheduleSeries = access === "OWNER",
 ): Promise<BookingWithService[]> {
+  const owner = access === "OWNER";
   const bookings = await db.booking.findMany({
     where,
     ...pagination,
@@ -170,7 +179,12 @@ async function findBookingRows(
       confirmationRequested: true,
       whatsappReminderOptIn: true,
       whatsappReminder: { select: { status: true, scheduledFor: true, sentAt: true, failureReason: true, lastSentAt: true, lastSentFor: true } },
-      whatsappFollowUps: { where: { kind: { not: "reminder" }, reviewedAt: null }, select: { id: true }, take: 1 },
+      whatsappFollowUps: { where: { kind: { not: "reminder" }, reviewedAt: null }, select: notificationFields, take: 1 },
+      // A retry or replacement retires the old issue. Keep its actions visible only on that visit.
+      whatsappHandlingEvents: access !== "STAFF" && {
+        where: { followUpId: null }, orderBy: { id: "asc" },
+        select: { id: true, kind: true, action: true, actorName: true, at: true },
+      },
       lifecycleJobs: { where: { state: { in: ["pending", "failed", "attention"] } },
         select: { channel: true, kind: true, state: true, reason: true }, orderBy: { channel: "asc" } },
       startTime: true,
@@ -224,7 +238,12 @@ async function findBookingRows(
     return { ...booking, user, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
       lifecycleJobs: booking.lifecycleJobs.flatMap(job => {
         if (job.channel !== "whatsapp" || job.state === "pending") return [job];
-        return whatsappFollowUps.map(({ id }) => ({ ...job, followUpId: id }));
+        return whatsappFollowUps.map(issue => {
+          const { revision, handler } = handlingState(issue, retryActor ?? "", new Date());
+          const blocked = handler && (!handler.mine || handler.expired);
+          return { ...job, followUpId: issue.id, handledBy: blocked ? handler.name : undefined,
+            followUpRevision: retryActor && !blocked ? revision : undefined };
+        });
       }),
       amountRefunded, overpaymentReview: overpaymentReview ?? null,
       expiredDepositReview: expiredDepositReview ?? null,
@@ -251,14 +270,14 @@ export async function getSeriesVisitDetail(sourceId: string, visitId: string) {
   if (!scope) return null;
   const [visit] = await findBookingRows({
     ...scope, id: visitId, seriesSource: { ...scope, id: sourceId },
-  }, "asc", false, prisma, undefined, true);
+  }, "asc", "DESK", undefined, prisma, undefined, true);
   return visit ?? null;
 }
 
-export async function retryDeliveryAction(id: string, channel: string, followUpId?: string) {
+export async function retryDeliveryAction(id: string, channel: string, followUpId?: string, followUpRevision?: string) {
   const scope = await getDataScope();
   if (!scope || (channel !== "calendar" && channel !== "whatsapp")) return false;
-  const retried = await retryBookingLifecycle(id, channel, scope.currentUserId, followUpId);
+  const retried = await retryBookingLifecycle(id, channel, scope.currentUserId, followUpId, followUpRevision);
   revalidatePath("/admin/bookings");
   return retried;
 }
@@ -276,7 +295,7 @@ export async function retryMidtransCheckoutAction(bookingId: string): Promise<
       return { success: false, error: "Reservasi Midtrans tidak ditemukan atau akses pemilik diperlukan." };
     }
     const paymentPath = await openBookingCheckout(bookingId, ownerId);
-    const [booking] = await findBookingRows(ownerMidtransBookingFilter(bookingId, ownerId), "asc", true);
+    const [booking] = await findBookingRows(ownerMidtransBookingFilter(bookingId, ownerId), "asc", "OWNER", ownerId);
     if (!booking?.hasActiveMidtransCheckout) return { success: false, error: "Status reservasi berubah. Muat ulang detail pembayaran." };
     revalidatePath("/admin/bookings");
     revalidatePath("/admin/dashboard");
@@ -331,7 +350,7 @@ export async function checkMidtransStatusAction(bookingId: string, danaTransacti
         await applyMidtransStatus(bookingId, checked.status, actor);
       }
     }
-    const [fresh] = await findBookingRows({ AND: [where, { user: { organizationId } }] }, "asc", true);
+    const [fresh] = await findBookingRows({ AND: [where, { user: { organizationId } }] }, "asc", "OWNER", ownerId);
     if (!fresh) return { success: false, error: "Reservasi atau akses pemilik telah berubah. Muat ulang daftar reservasi." };
     if (fresh.paymentStatus === "REFUNDED") {
       message = "Dana sudah dikembalikan. Reservasi tetap dibatalkan.";
@@ -479,7 +498,7 @@ async function closeReviewAction(bookingId: string, note: string, close: typeof 
     revalidatePath("/admin/bookings");
     revalidatePath("/admin/dashboard");
     revalidatePath("/admin/reports");
-    const [booking] = await findBookingRows(ownerMidtransBookingFilter(bookingId, ownerId), "asc", true);
+    const [booking] = await findBookingRows(ownerMidtransBookingFilter(bookingId, ownerId), "asc", "OWNER", ownerId);
     if (!booking) return { success: false, error: "Akses reservasi berubah. Muat ulang daftar reservasi." };
     return { success: true, booking };
   } catch (error) {
@@ -565,5 +584,5 @@ export async function getTodayBookings(): Promise<BookingWithService[]> {
     ...scope.userFilter,
     startTime: bookingDayRange(now),
     status: { in: ["PENDING", "CONFIRMED"] },
-  }, "asc", scope.role === "OWNER");
+  }, "asc", scope.role, scope.currentUserId);
 }

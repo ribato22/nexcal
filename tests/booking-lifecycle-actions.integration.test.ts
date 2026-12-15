@@ -35,7 +35,7 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   t.mock.method(nextCache, "revalidatePath", () => {});
   const outbound = t.mock.method(globalThis, "fetch", async () => { throw Error("Unexpected outbound request"); });
   const { createBookingAction } = await import("../src/actions/booking");
-  const { updateBookingStatus, retryDeliveryAction } = await import("../src/actions/admin-bookings");
+  const { updateBookingStatus, retryDeliveryAction, getBookings } = await import("../src/actions/admin-bookings");
   const { getBookingByToken, cancelBookingByPatient, rescheduleBookingByPatient } = await import("../src/actions/booking-manage");
 
   const form = new FormData();
@@ -151,8 +151,10 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   await prisma.user.update({ where: { id: provider.id }, data: { deactivatedAt: null } });
   const job = { bookingId_channel: { bookingId, channel: "whatsapp" } };
   await prisma.bookingLifecycleJob.update({ where: job, data: { state: "failed" } });
-  const issue = await prisma.whatsAppFollowUp.findFirstOrThrow({ where: { bookingId, kind: { not: "reminder" }, reviewedAt: null } });
-  assert.equal(await duringStaffDeactivation(prisma, provider.id, () => retryDeliveryAction(bookingId, "whatsapp", issue.id)), false);
+  const issue = (await getBookings()).rows.find(row => row.id === bookingId)!.lifecycleJobs.find(j => j.channel === "whatsapp")!;
+  assert.ok(issue.followUpId && issue.followUpRevision);
+  assert.equal(await duringStaffDeactivation(prisma, provider.id, () =>
+    retryDeliveryAction(bookingId, "whatsapp", issue.followUpId, issue.followUpRevision)), false);
   assert.equal((await prisma.bookingLifecycleJob.findUniqueOrThrow({ where: job })).state, "failed");
   assert.equal(outbound.mock.callCount(), 0);
 });
