@@ -65,12 +65,16 @@ test("receptionists create and manage only the weekly visits agreed with the pat
       await page.getByRole("button", { name: "Detail reservasi " + patientName, exact: true }).first().waitFor();
       return page;
     };
-    return { source, scope, bookings, email, dates, occupy, signIn };
+    return { source, scope, bookings, organizationId, email, dates, occupy, signIn };
   }
 
   for (const [screen, viewport] of Object.entries({ desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } })) {
     await t.test("create on " + screen, async t => {
-      const { source, dates, occupy, signIn } = await clinic(t, viewport);
+      const { source, dates, occupy, signIn, organizationId } = await clinic(t, viewport);
+      await prisma.organization.update({ where: { id: organizationId }, data: {
+        whatsappRemindersEnabled: true, multiwaUrl: "https://example.invalid", multiwaApiKey: "test", multiwaSessionId: "test",
+      } });
+      const original = await prisma.booking.update({ where: { id: source.id }, data: { patientPhone: "+1 202-555-0123" } });
       await occupy(dates[1]);
       const page = await signIn();
       await page.getByRole("button", { name: "Detail reservasi " + patientName, exact: true }).click();
@@ -87,10 +91,19 @@ test("receptionists create and manage only the weekly visits agreed with the pat
       assert.match((await dialog.innerText()).replace(/\s/g, ""), /Rp350.000/);
       assert.doesNotMatch(await dialog.innerText(), /Pasien lain/);
       const consent = dialog.getByRole("checkbox", { name: /Pasien menyetujui/ });
+      const reminders = dialog.getByRole("checkbox", { name: /pengingat WhatsApp/ });
+      assert.ok(!await reminders.isChecked());
+      assert.match(await dialog.innerText(), /pengingat WhatsApp untuk 3 kunjungan/);
+      assert.match(await dialog.innerText(), /24 jam sebelum setiap kunjungan/);
+      await reminders.check();
       const save = dialog.getByRole("button", { name: "Simpan 2 kunjungan" });
       await consent.check();
       await rows.nth(2).uncheck();
       assert.ok(!(await consent.isChecked()));
+      assert.ok(!await reminders.isChecked());
+      assert.match(await dialog.innerText(), /pengingat WhatsApp untuk 2 kunjungan/);
+      assert.ok(await save.isDisabled());
+      await reminders.check();
       assert.ok(await save.isDisabled());
       await consent.check();
       assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth));
@@ -105,16 +118,21 @@ test("receptionists create and manage only the weekly visits agreed with the pat
       await rows.nth(3).waitFor();
       assert.ok(await rows.nth(3).isDisabled());
       assert.ok(!(await consent.isChecked()));
+      assert.ok(!await reminders.isChecked());
+      await reminders.check();
       await consent.check();
       await save.click();
       await page.getByText("2 kunjungan baru untuk Ayu Simulasi tersimpan.", { exact: true }).waitFor();
       // Wait for the refreshed table before changing the visits or navigating away.
       await page.getByRole("button", { name: "Detail reservasi " + patientName, exact: true }).nth(2).waitFor();
-      const created = await prisma.booking.findMany({ where: { seriesSourceId: source.id }, orderBy: { startTime: "asc" }, include: { receipts: true } });
+      const created = await prisma.booking.findMany({ where: { seriesSourceId: source.id }, orderBy: { startTime: "asc" },
+        include: { receipts: true, whatsappReminder: true } });
       assert.deepEqual(created.map(b => b.startTime), [dates[0], dates[2]]);
       for (const row of created) {
         assert.deepEqual([row.userId, row.serviceTypeId, row.paymentStatus, row.receipts.length],
           [source.userId, source.serviceTypeId, "UNPAID", 0]);
+        assert.equal(row.whatsappReminder?.status, "SCHEDULED");
+        assert.deepEqual(row.whatsappReminder?.scheduledFor, addMinutes(row.startTime, -1440));
       }
       const moved = addMinutes(addDays(dates[0], 1), 60);
       await prisma.booking.update({ where: { id: created[0].id }, data: {
@@ -152,7 +170,7 @@ test("receptionists create and manage only the weekly visits agreed with the pat
         await detail.getByRole("button", { name: "Tutup detail reservasi" }).click();
       }
       assert.deepEqual(await seriesSnapshot(), beforeReview);
-      assert.deepEqual(await prisma.booking.findUnique({ where: { id: source.id } }), source);
+      assert.deepEqual(await prisma.booking.findUnique({ where: { id: source.id } }), original);
     });
 
     await t.test("manage a paid source's follow-ups on " + screen, async t => {

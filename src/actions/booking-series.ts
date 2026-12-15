@@ -1,15 +1,18 @@
 "use server";
 
-import { format } from "date-fns";
+import { format, parse } from "date-fns";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { auth } from "@/lib/auth";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
 import { toDatabaseDate } from "@/lib/booking-date";
+import { reminderScheduledFor } from "@/lib/booking-reminder-time";
 import { MAX_SERIES_WEEKS, seriesDefaults, weeklyDates } from "@/lib/booking-series";
 import { CalendarFeedError } from "@/lib/calendar-feed";
 import { createDeskVisit, DeskVisitError, loadDeskService, lockDeskService, prepareDeskSlots } from "@/lib/desk-visit";
 import { prisma } from "@/lib/prisma";
+import { normalizeReminderPhone } from "@/lib/reminder-phone";
+import { isWhatsAppReminderEnabled } from "@/lib/whatsapp";
 
 const planSchema = z.object({
   bookingId: z.string().min(1).max(128),
@@ -24,6 +27,11 @@ const confirmationSchema = planSchema.extend({
   quote: z.object({ price: z.number(), duration: z.number(), name: z.string(), providerName: z.string() }),
   selectedDates: z.array(z.iso.date()).min(1).max(MAX_SERIES_WEEKS),
   patientAgreed: z.literal(true),
+  reminderConsent: z.object({
+    patientAgreed: z.literal(true),
+    organizationId: z.string().min(1).max(128),
+    dates: z.array(z.iso.date()).min(1).max(MAX_SERIES_WEEKS),
+  }).optional(),
 });
 
 const changed = "Reservasi awal sudah berubah atau tidak tersedia. Muat ulang detail reservasi.";
@@ -63,8 +71,8 @@ export async function previewBookingSeries(input: unknown) {
   const plan = planSchema.safeParse(input);
   if (!plan.success) return { success: false, error: "Periksa tanggal pertama dan jumlah minggu." } as const;
   try {
-    const { service, dates, startTime, quote } = await loadPlan(plan.data);
-    const [slots, existing] = await Promise.all([
+    const { service, source, dates, startTime, quote } = await loadPlan(plan.data);
+    const [slots, existing, enabled] = await Promise.all([
       prepareDeskSlots(service, dates),
       prisma.booking.findMany({
         where: { seriesSourceId: plan.data.bookingId, seriesScheduledFor: { in: dates.map(toDatabaseDate) },
@@ -72,6 +80,7 @@ export async function previewBookingSeries(input: unknown) {
         select: { id: true, seriesScheduledFor: true, startTime: true, status: true, paymentStatus: true,
           totalPrice: true, user: { select: { name: true } }, serviceType: { select: { name: true } } },
       }),
+      isWhatsAppReminderEnabled(service.organizationId),
     ]);
     // The original date prevents duplicates. The linked visit can change independently.
     const booked = new Map(existing.map(row => [row.seriesScheduledFor?.toISOString().slice(0, 10), {
@@ -86,7 +95,13 @@ export async function previewBookingSeries(input: unknown) {
       const available = day.slots.some(slot => slot.startTime === startTime && slot.available);
       return { date, status: available ? "available" : "busy", visit: null } as const;
     });
-    return { success: true, days, quote, startTime } as const;
+    const now = new Date();
+    const reminders = !enabled ? null : !normalizeReminderPhone(source.patientPhone) ? "invalid-phone" : {
+      organizationId: service.organizationId,
+      dates: days.filter((day, i) => day.status === "available" &&
+        reminderScheduledFor(parse(startTime, "HH:mm", slots[i].date)) >= now).map(day => day.date),
+    };
+    return { success: true, days, quote, startTime, reminders } as const;
   } catch (error) { return failure(error); }
 }
 
@@ -102,9 +117,17 @@ export async function createBookingSeries(input: unknown) {
     }
     const selected = dates.filter(date => plan.selectedDates.includes(format(date, "yyyy-MM-dd")));
     if (selected.length !== plan.selectedDates.length) throw new DeskVisitError(checkAgain);
+    const consent = plan.reminderConsent;
+    const reminders = new Set(consent?.dates);
+    if (consent && (consent.organizationId !== service.organizationId || !normalizeReminderPhone(source.patientPhone) ||
+      reminders.size !== consent.dates.length || consent.dates.some(date => !plan.selectedDates.includes(date)))) {
+      throw new DeskVisitError("Periksa kembali tanggal dan persetujuan pengingat WhatsApp.");
+    }
     const days = await prepareDeskSlots(service, selected, true);
     if (days.length !== selected.length) throw new DeskVisitError(checkAgain);
     await prisma.$transaction(async tx => {
+      // Match the reminder worker's lock order before locking the practitioner and visit.
+      if (consent) await tx.$queryRaw`SELECT id FROM organizations WHERE id = ${service.organizationId} FOR SHARE`;
       await lockDeskService(tx, actorId, service);
       await tx.$queryRaw`SELECT id FROM bookings WHERE id = ${where.id} FOR UPDATE`;
       const current = await tx.booking.findFirst({
@@ -120,7 +143,7 @@ export async function createBookingSeries(input: unknown) {
       for (const day of days) {
         await createDeskVisit(tx, service, day, startTime,
           { patientName: source.patientName, patientPhone: source.patientPhone },
-          { seriesSourceId: where.id });
+          { seriesSourceId: where.id, reminderOptIn: reminders.has(format(day.date, "yyyy-MM-dd")) });
       }
     }, { timeout: 15000 });
     revalidatePath("/admin/bookings");

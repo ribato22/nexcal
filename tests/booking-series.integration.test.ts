@@ -180,6 +180,106 @@ test("weekly appointments require consent and fresh slots and never share money"
   assert.equal((await visits()).length, 2);
 });
 
+test("weekly reminders require fresh, clinic-specific consent and send once per eligible visit", async t => {
+  const { prisma, desk, source, outsider, snapshot, dates, weeks } = await seriesClinic(t);
+  actorId = desk.id;
+  const { previewBookingSeries, createBookingSeries } = await import("../src/actions/booking-series");
+  const { disablePatientReminder } = await import("../src/actions/booking-manage");
+  const { dispatchNextBookingReminder } = await import("../src/lib/booking-reminders");
+  const organizationId = desk.organizationId!;
+  const config = { whatsappRemindersEnabled: true, multiwaUrl: "https://example.invalid",
+    multiwaApiKey: "fixture-token", multiwaSessionId: "clinic-test" };
+  const plan = { bookingId: source.id, serviceTypeId: source.serviceTypeId, sourceVersion: source.updatedAt.toISOString(),
+    scheduleRevision: source.rescheduleCount, firstDate: dates[0], count: 4 };
+  const offer = async () => {
+    const preview = await previewBookingSeries(plan);
+    assert.ok(preview.success);
+    assert.doesNotMatch(JSON.stringify(preview), /multiwa|fixture-token|clinic-test|patientPhone|managementToken/i);
+    return preview;
+  };
+  assert.equal((await offer()).reminders, null);
+  await prisma.organization.update({ where: { id: organizationId }, data: config });
+  const invalid = await offer();
+  assert.equal(invalid.reminders, "invalid-phone");
+  const consent = { organizationId, dates: dates.slice(0, 2), patientAgreed: true };
+  const save = { ...plan, patientAgreed: true, quote: invalid.quote, selectedDates: dates.slice(0, 3) };
+  assert.equal((await createBookingSeries({ ...save, reminderConsent: consent })).success, false);
+  const valid = await prisma.booking.update({ where: { id: source.id }, data: { patientPhone: "+1 202-555-0123" } });
+  plan.sourceVersion = save.sourceVersion = valid.updatedAt.toISOString();
+  assert.deepEqual((await offer()).reminders, { organizationId, dates });
+  for (const change of [{ organizationId: outsider.organizationId }, { dates: [dates[3]] },
+    { patientAgreed: false }, { dates: [dates[0], dates[0]] }]) {
+    assert.equal((await createBookingSeries({ ...save, reminderConsent: { ...consent, ...change } })).success, false);
+  }
+  await prisma.organization.update({ where: { id: organizationId }, data: { multiwaSessionId: "" } });
+  assert.equal((await createBookingSeries({ ...save, reminderConsent: consent })).success, false);
+  assert.equal(await prisma.booking.count({ where: { seriesSourceId: source.id } }), 0);
+  await prisma.organization.update({ where: { id: organizationId }, data: config });
+  await prisma.booking.update({ where: { id: source.id }, data: { whatsappReminderOptIn: true } });
+  const before = await snapshot();
+  save.sourceVersion = before.updatedAt.toISOString();
+  assert.ok((await createBookingSeries({ ...save, reminderConsent: consent })).success);
+  assert.ok((await createBookingSeries({ ...save, selectedDates: [dates[3]] })).success);
+  const [active, withdrawn, declined, next] = await prisma.booking.findMany({
+    where: { seriesSourceId: source.id }, orderBy: { startTime: "asc" }, include: { whatsappReminder: true },
+  });
+  for (const row of [active, withdrawn]) {
+    assert.equal(row.whatsappReminderOptIn, true);
+    assert.equal(row.whatsappReminderOrganizationId, organizationId);
+    assert.equal(row.whatsappReminder?.status, "SCHEDULED");
+    assert.deepEqual(row.whatsappReminder?.scheduledFor, addMinutes(row.startTime, -1440));
+  }
+  for (const row of [declined, next]) {
+    assert.equal(row.whatsappReminderOptIn, false);
+    assert.equal(row.whatsappReminder, null);
+  }
+  assert.ok(await disablePatientReminder(withdrawn.managementToken));
+  const due = addMinutes(new Date(), -1);
+  await prisma.bookingReminder.update({ where: { bookingId: active.id }, data: { scheduledFor: due, nextAttemptAt: due } });
+  const gateway = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const message = JSON.parse(String(init.body));
+    assert.equal(message.to, "12025550123");
+    assert.doesNotMatch(message.text, /Ayu|Konsultasi|350000|booking\/manage/);
+    assert.match(message.text, /Pengingat janji Anda/);
+    return new Response(null, { status: 200 });
+  });
+  await Promise.all([dispatchNextBookingReminder(active.id), dispatchNextBookingReminder(active.id)]);
+  assert.equal(await dispatchNextBookingReminder(withdrawn.id), false);
+  assert.equal(gateway.mock.callCount(), 1);
+  const status = async (bookingId: string) => (await prisma.bookingReminder.findUniqueOrThrow({ where: { bookingId } })).status;
+  assert.equal(await status(active.id), "SENT");
+  assert.equal(await status(withdrawn.id), "CANCELLED");
+  assert.deepEqual(await snapshot(), before);
+  assert.equal(before.receipts.length, 2);
+  assert.equal(before.receipts.reduce((sum, receipt) => sum + receipt.amount, 0), 350000);
+  assert.equal(+active.startTime, +weeks[0]);
+});
+
+test("a weekly reminder past its 24-hour deadline needs a new preview, without blocking the visit", async t => {
+  const { prisma, desk, source, dates, weeks } = await seriesClinic(t);
+  actorId = desk.id;
+  const { previewBookingSeries, createBookingSeries } = await import("../src/actions/booking-series");
+  const organizationId = desk.organizationId!;
+  await prisma.organization.update({ where: { id: organizationId }, data: {
+    whatsappRemindersEnabled: true, multiwaUrl: "https://example.invalid", multiwaApiKey: "test", multiwaSessionId: "test",
+  } });
+  const row = await prisma.booking.update({ where: { id: source.id }, data: { patientPhone: "+1 202-555-0123" } });
+  const plan = { bookingId: source.id, serviceTypeId: source.serviceTypeId, sourceVersion: row.updatedAt.toISOString(),
+    scheduleRevision: source.rescheduleCount, firstDate: dates[0], count: 2 };
+  const preview = await previewBookingSeries(plan);
+  assert.ok(preview.success);
+  const save = { ...plan, selectedDates: dates.slice(0, 2), patientAgreed: true, quote: preview.quote };
+  t.mock.timers.enable({ apis: ["Date"], now: +addMinutes(weeks[0], -1439) });
+  const consent = { patientAgreed: true, organizationId, dates: save.selectedDates };
+  assert.equal((await createBookingSeries({ ...save, reminderConsent: consent })).success, false);
+  const next = await previewBookingSeries(plan);
+  assert.ok(next.success);
+  assert.deepEqual(next.reminders, { organizationId, dates: [dates[1]] });
+  assert.ok((await createBookingSeries({ ...save, reminderConsent: { ...consent, dates: [dates[1]] } })).success);
+  assert.deepEqual((await prisma.booking.findMany({ where: { seriesSourceId: source.id }, orderBy: { startTime: "asc" } }))
+    .map(b => b.whatsappReminderOptIn), [false, true]);
+});
+
 async function managedSeries(t: TestContext) {
   const clinic = await seriesClinic(t);
   const { prisma, desk, source } = clinic;
