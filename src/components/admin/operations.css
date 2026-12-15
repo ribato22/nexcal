@@ -53,7 +53,8 @@
 .ops-dropdown { background:var(--nc-surface); color:var(--nc-ink); border:1px solid var(--nc-line); border-radius:10px; box-shadow:0 8px 25px #142c261a; text-align:left; }
 .ops-page [aria-expanded=true] { color:var(--nc-accent); background:var(--nc-soft); }
 
-.ops-reservations, .ops-sheet:has(> .ops-directory), .ops-sheet:has(> .ops-catalog) { container-type:inline-size; }
+.ops-reservations { container: reservations / inline-size; }
+.ops-sheet:has(> .ops-directory), .ops-sheet:has(> .ops-catalog) { container-type:inline-size; }
 .ops-search { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:.6rem; padding:.9rem clamp(1rem,2vw,1.5rem); border-bottom:1px solid var(--nc-line); }
 .ops-followup-filters { grid-column:1/-2; display:flex; flex-wrap:wrap; gap:0 1.25rem; }
 .ops-search .ops-primary { justify-self:end; }
@@ -106,7 +107,7 @@
 .ops-settings-cards .ops-padded > div:first-child > div:first-child:has(svg) { color:var(--nc-accent); background:var(--nc-soft); }
 .ops-settings-cards .ops-padded > div:first-child > div:first-child > svg { color:inherit; }
 
-@container (max-width: 790px) {
+@container reservations (max-width: 790px) {
   .ops-booking-table { display:none; }
   .ops-booking-cards { display:block; }
 }

@@ -13,6 +13,7 @@ import { OperationsDialog } from "./operations-dialog";
 import { BookingTransferDialog } from "./booking-transfer-dialog";
 import { BookingSeriesDialog } from "./booking-series-dialog";
 import { SeriesManagementDialog } from "./series-management-dialog";
+import { SeriesSummaryButton } from "./series-summary";
 import { MidtransCheckoutLink } from "./midtrans-checkout-link";
 import type { CashierMethod } from "@prisma/client";
 import type { VisitDayFilter } from "@/actions/admin-bookings";
@@ -249,6 +250,11 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
               : "Layanan ini sudah tidak tersedia pada praktisi tersebut untuk kunjungan berikutnya."}</p>)}
         {onManageSeries && booking.seriesSourceId && <div><button type="button" className="ops-detail-trigger" aria-haspopup="dialog"
           onClick={() => onManageSeries(booking)}>Kelola seri</button></div>}
+        {booking.seriesSummaryIds?.map(sourceId =>
+          <SeriesSummaryButton key={sourceId} sourceId={sourceId} timeZone={timeZone} label={
+            booking.seriesSummaryIds?.length === 1 ? "Ringkasan seri" :
+              sourceId === booking.id ? "Ringkasan seri lanjutan" : "Ringkasan seri asal"
+          } />)}
         {onSeries && <div><button type="button" className="ops-detail-trigger" aria-haspopup="dialog"
           onClick={onSeries}>Jadwalkan kunjungan berulang</button></div>}
       </section>

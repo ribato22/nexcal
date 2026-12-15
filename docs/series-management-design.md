@@ -48,6 +48,18 @@ Gunakan lembar warna kertas, garis tipis, angka sejajar dan tombol utama hijau p
 - Saat menyimpan, periksa ulang hak akses, anggota seri, revisi jadwal, status, harga, pembayaran dan ketersediaan. Jika salah satu berubah, termasuk perpindahan 09.00 → 11.00 → 09.00, batalkan seluruh penyimpanan. Tampilkan **“Jadwal berubah. Belum ada perubahan tersimpan.”** Sorot perbedaannya, pertahankan pilihan yang masih sesuai dan minta persetujuan ulang.
 - Simpan perubahan terpilih sekaligus. Pertahankan identitas janji, tautan pasien, kuitansi, riwayat pengembalian dan jatah jadwal ulang pasien. Catat jadwal lama dan baru, petugas, waktu, alasan pembatalan serta persetujuan baru tanpa menimpa persetujuan awal. Perbarui kalender dan pengingat hanya untuk janji yang berubah.
 
+## Berikan ringkasan kepada pasien
+
+Di **Reservasi → Detail reservasi**, pemilik atau resepsionis dapat membuka **Ringkasan seri** dari reservasi awal atau kunjungan terkait, termasuk yang sudah dibatalkan. Jika kunjungan juga menjadi awal seri baru, pilih **Ringkasan seri asal** atau **Ringkasan seri lanjutan**.
+
+Periksa nama pasien dan waktu klinik. Kunjungan awal muncul di atas, disusul tanggal lain menurut jadwal aktual. Setiap baris menunjukkan praktisi, layanan, status kunjungan dan status pembayaran. Kunjungan yang dipindahkan dapat menampilkan jam sebelumnya. Setiap kuitansi tetap berada pada reservasinya.
+
+- **Cetak jadwal** membuka dialog cetak. Pilih simpan sebagai PDF untuk membuat salinan digital.
+- **Salin ringkasan** menyalin teks yang sudah ditinjau. Jika perangkat menolak akses papan klip, pilih teks dan salin secara manual.
+- **Bagikan** tersedia jika perangkat mendukung menu berbagi. Pastikan penerima benar sebelum mengirim.
+
+Ketiga tombol memeriksa ulang data sebelum melanjutkan. Bila jadwal atau pembayaran berubah, baca ringkasan terbaru lalu ulangi tindakan. Salinan yang sudah dicetak atau dikirim tidak diperbarui otomatis. Nomor kontak, tautan pribadi, catatan internal dan alasan pembatalan tidak disertakan.
+
 ## Latihan dengan dua resepsionis
 
 Berikan contoh Ayu kepada masing-masing peserta secara terpisah. Peserta A mulai dari pemindahan, peserta B dari pembatalan dua kunjungan terakhir. Tukar tugas. Sebelum menunjukkan hasil, minta peserta menyebutkan jam akhir tiap kunjungan, tanggal yang tetap dan dampaknya pada pembayaran. Simulasikan satu perubahan dari tab lain. Catat kesalahan cakupan, bagian yang membutuhkan bantuan dan alasan peserta memilih tindakan.

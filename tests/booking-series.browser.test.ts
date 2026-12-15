@@ -333,6 +333,94 @@ test("receptionists create and manage only the weekly visits agreed with the pat
       await history.scrollIntoViewIfNeeded();
       await capture("riwayat");
       await assertProtected();
+
+      // Exercise actual summary buttons without touching the OS clipboard, printer or messaging apps.
+      await page.evaluate(`(() => {
+        // On phones simulate a browser that drops :has() rules, including inside @media print.
+        function dropUnsupportedRules(sheet) {
+          for (let i = sheet.cssRules.length - 1; i >= 0; i--) {
+            const rule = sheet.cssRules[i];
+            if (rule instanceof CSSStyleRule && rule.selectorText.includes(":has(")) sheet.deleteRule(i);
+            else if (rule instanceof CSSGroupingRule) dropUnsupportedRules(rule);
+          }
+        }
+        if (innerWidth < 600) for (const sheet of document.styleSheets) {
+          if (!sheet.href || new URL(sheet.href).origin === location.origin) dropUnsupportedRules(sheet);
+        }
+        const output = document.documentElement.dataset;
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+          writeText: async text => { output.copied = text; },
+        } });
+        Object.defineProperty(navigator, "share", { configurable: true, value: async ({ text }) => {
+          output.shared = text;
+        } });
+        window.print = () => { output.printed = "yes"; };
+      })()`);
+      await reopened.getByRole("button", { name: "Ringkasan seri", exact: true }).click();
+      const summary = page.getByRole("dialog", { name: "Ringkasan seri", exact: true });
+      const entries = summary.locator(".series-summary-entry");
+      await entries.nth(3).waitFor();
+      assert.equal(await entries.count(), 4);
+      assert.match((await entries.first().innerText()).replace(/\s/g, ""), /Kunjunganawal.*Lunas.*Rp350\.000/);
+      assert.match((await entries.nth(1).innerText()).replace(/\s/g, ""), /11\.00.*Dipindah.*10\.00/);
+      for (const entry of [entries.nth(2), entries.nth(3)]) {
+        assert.match((await entry.innerText()).replace(/\s/g, ""), /Dibatalkan.*Tanpatagihan/);
+      }
+      assert.ok(await summary.evaluate(d => d.scrollWidth <= d.clientWidth && document.documentElement.scrollWidth <= innerWidth));
+      assert.match(await summary.evaluate(d => getComputedStyle(d, "::backdrop").backgroundColor),
+        /^rgb\(/, "The patient must not see other appointments behind the summary");
+      if (evidence) await page.screenshot({ path: join(evidence, "ringkasan-seri-" + screen + ".png"),
+        animations: "disabled", style: "nextjs-portal {display:none}" });
+
+      assert.ok(await summary.evaluate(d => {
+        const rect = d.getBoundingClientRect();
+        return rect.left >= 0 && rect.top >= 0 && rect.right <= window.screen.width && rect.bottom <= window.screen.height;
+      }), "The entire dialog including the actions must fit the device screen");
+      const output = () => page.evaluate(() => ({ ...document.documentElement.dataset }));
+      const copy = summary.getByRole("button", { name: "Salin ringkasan" });
+      await copy.click();
+      await summary.getByText("Ringkasan disalin.").waitFor();
+      const { copied } = await output();
+      assert.ok(copied && copied.includes(patientName) && copied.includes("Asia/Jakarta"));
+      for (const value of [reason, source.patientPhone, "Pasien lain", "https://", ...final.map(b => b.managementToken)]) {
+        assert.ok(value && !copied.includes(value), "Omit private details and admin-only data");
+      }
+      await summary.getByRole("button", { name: "Bagikan", exact: true }).click();
+      await page.waitForFunction(() => Boolean(document.documentElement.dataset.shared));
+      assert.equal((await output()).shared, copied);
+      await summary.getByRole("button", { name: "Cetak jadwal" }).click();
+      await page.waitForFunction(() => document.documentElement.dataset.printed === "yes");
+      await page.emulateMedia({ media: "print" });
+      const printed = await page.locator("body").innerText();
+      assert.match(printed, /Kunjungan awal/);
+      assert.equal(printed.match(/Dibatalkan/g)?.length, 2);
+      assert.doesNotMatch(printed, /Pasien lain|Riwayat perubahan seri|Salin ringkasan|Pasien meminta/);
+      if (evidence && screen === "desktop") {
+        await page.pdf({ path: join(evidence, "jadwal-pasien.pdf"), format: "A4",
+          margin: { top: "12mm", right: "12mm", bottom: "12mm", left: "12mm" } });
+      }
+      await page.emulateMedia({ media: "screen" });
+
+      // Another receptionist rescheduled the first follow-up while the preview was open.
+      const revised = addMinutes(final[0].startTime, 30);
+      await prisma.booking.update({ where: { id: final[0].id }, data: { startTime: revised,
+        endTime: addMinutes(revised, 30), rescheduleCount: { increment: 1 }, deskRescheduleCount: { increment: 1 } } });
+      await page.evaluate(() => { delete document.documentElement.dataset.copied; });
+      await copy.click();
+      await summary.getByText(/Jadwal atau pembayaran berubah/).waitFor();
+      assert.equal((await output()).copied, undefined);
+      await copy.click();
+      await summary.getByText("Ringkasan disalin.").waitFor();
+      assert.match((await output()).copied ?? "", /11\.30/);
+      await page.evaluate(() => { Object.defineProperty(navigator, "clipboard", { value: undefined }); });
+      await copy.click();
+      const manual = summary.getByLabel("Teks ringkasan");
+      await manual.waitFor();
+      assert.equal(await manual.inputValue(), (await output()).copied);
+      await summary.getByRole("button", { name: "Tutup ringkasan" }).click();
+      await reopened.waitFor();
+      assert.equal(await page.locator("body.series-summary-open").count(), 0);
+      await assertProtected();
     });
   }
 });
