@@ -19,9 +19,10 @@ async function readScheduleRange(
   service: ServiceSchedule,
   db: Prisma.TransactionClient,
   excludeBookingId?: string,
+  expireHolds = true,
 ) {
   const { userId, bufferTime } = service;
-  await expireDepositHolds(db, { userId });
+  if (expireHolds) await expireDepositHolds(db, { userId });
   const [sessions, overrides, bookings] = await Promise.all([
     db.schedule.findMany({
       where: { userId, isActive: true },
@@ -50,8 +51,9 @@ async function readScheduleRange(
 export async function readProviderSlots(
   date: Date, service: ServiceSchedule, calendarBusy: ExistingBooking[],
   db: Prisma.TransactionClient = prisma, excludeBookingId?: string,
+  options?: { expireHolds: boolean },
 ) {
-  const { sessions, overrides, busy } = await readScheduleRange(date, date, service, db, excludeBookingId);
+  const { sessions, overrides, busy } = await readScheduleRange(date, date, service, db, excludeBookingId, options?.expireHolds);
   return getAvailableSlots(date, sessions, overrides, [...busy, ...calendarBusy], service.duration, service.bufferTime);
 }
 

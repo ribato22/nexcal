@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import Module, { createRequire } from "node:module";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { addDays, addMinutes, addWeeks, format, parseISO, set, startOfDay } from "date-fns";
 import nextCache from "next/cache";
 import { seriesDefaults, weeklyDates } from "../src/lib/booking-series";
 import { toDatabaseDate } from "../src/lib/booking-date";
-import { duringStaffDeactivation } from "./fixtures/during-staff-deactivation";
+import { duringLockedChange, duringStaffDeactivation } from "./fixtures/during-staff-deactivation";
 
 test("weekly visits use clinic dates across year boundaries and never start in the past", () => {
   const today = parseISO("2026-12-29T21:00");
@@ -18,12 +18,15 @@ test("weekly visits use clinic dates across year boundaries and never start in t
     ["2026-12-31 00:00", "2027-01-07 00:00", "2027-01-14 00:00"]);
 });
 
-test("weekly appointments require consent and fresh slots and never share money", async t => {
+// Cached server actions all read the same mock session. Each test creates fresh clinics.
+let actorId: string | null;
+
+async function seriesClinic(t: TestContext) {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Use a disposable migrated database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   const { prisma } = await import("../src/lib/prisma");
   t.mock.method(nextCache, "revalidatePath", () => {});
-  let actorId: string | null = null;
+  actorId = null;
   const loader = createRequire(__filename);
   const path = loader.resolve("../src/lib/auth");
   const previous = loader.cache[path];
@@ -31,8 +34,6 @@ test("weekly appointments require consent and fresh slots and never share money"
   auth.exports = { auth: async () => actorId ? { user: { id: actorId } } : null };
   loader.cache[path] = auth;
   t.after(() => { if (previous) loader.cache[path] = previous; else delete loader.cache[path]; });
-  const { previewBookingSeries, createBookingSeries } = await import("../src/actions/booking-series");
-  const { getBookings, getSeriesVisitDetail, markAsPaidAction } = await import("../src/actions/admin-bookings");
 
   const clinic = await prisma.organization.create({ data: { name: "Klinik simulasi", slug: randomUUID() } });
   const other = await prisma.organization.create({ data: { name: "Klinik lain", slug: randomUUID() } });
@@ -45,8 +46,9 @@ test("weekly appointments require consent and fresh slots and never share money"
   t.after(async () => {
     const clinics = { in: [clinic.id, other.id] };
     try {
-      await prisma.paymentReceipt.deleteMany({ where: { booking: scope } });
-      await prisma.booking.deleteMany({ where: scope });
+      const bookings = { user: { organizationId: clinics } };
+      await prisma.paymentReceipt.deleteMany({ where: { booking: bookings } });
+      await prisma.booking.deleteMany({ where: bookings });
       await prisma.user.deleteMany({ where: { organizationId: clinics } });
       await prisma.organization.deleteMany({ where: { id: clinics } });
     } finally { await prisma.$disconnect(); }
@@ -71,6 +73,13 @@ test("weekly appointments require consent and fresh slots and never share money"
   const before = await snapshot();
   const weeks = [1, 2, 3, 4].map(n => addWeeks(start, n));
   const dates = weeks.map(d => format(d, "yyyy-MM-dd"));
+  return { prisma, owner, staff, desk, outsider, service, start, source, visit, snapshot, before, weeks, dates };
+}
+
+test("weekly appointments require consent and fresh slots and never share money", async t => {
+  const { prisma, owner, staff, desk, outsider, service, start, source, visit, snapshot, before, weeks, dates } = await seriesClinic(t);
+  const { previewBookingSeries, createBookingSeries } = await import("../src/actions/booking-series");
+  const { getBookings, getSeriesVisitDetail, markAsPaidAction } = await import("../src/actions/admin-bookings");
   await prisma.booking.create({ data: visit(weeks[1]) });
   const plan = { bookingId: source.id, serviceTypeId: source.serviceTypeId, sourceVersion: source.updatedAt.toISOString(),
     scheduleRevision: source.rescheduleCount, firstDate: dates[0], count: 4 };
@@ -170,3 +179,354 @@ test("weekly appointments require consent and fresh slots and never share money"
   assert.equal((await createBookingSeries({ ...save, selectedDates: [dates[3]] })).success, false);
   assert.equal((await visits()).length, 2);
 });
+
+async function managedSeries(t: TestContext) {
+  const clinic = await seriesClinic(t);
+  const { prisma, desk, source } = clinic;
+  actorId = desk.id;
+  const actions = await import("../src/actions/series-management");
+  const linked = (startTime: Date, origin = startTime, sourceId = source.id) => ({
+    ...clinic.visit(startTime), patientName: source.patientName, patientPhone: source.patientPhone,
+    seriesSourceId: sourceId, seriesScheduledFor: toDatabaseDate(origin), deskCreatedById: desk.id,
+    deskAgreedAt: new Date(), googleEventId: randomUUID(),
+  });
+  const read = (id: string) => prisma.booking.findUniqueOrThrow({
+    where: { id }, include: { receipts: true, whatsappReminder: true, lifecycleJobs: { orderBy: { channel: "asc" } } },
+  });
+  const planFor = async (id: string) => {
+    const params = { sourceId: source.id, bookingId: id };
+    const result = await actions.getSeriesPlan(params);
+    assert.ok(result.success);
+    return { ...params, version: result.plan.version };
+  };
+  return { ...clinic, ...actions, linked, read, planFor };
+}
+
+test("series management requires desk access, a matching source and fresh patient consent", async t => {
+  const { prisma, staff, owner, desk, outsider, source, before, snapshot, weeks, linked, read,
+    getSeriesPlan, previewSeriesChanges, saveSeriesChanges } = await managedSeries(t);
+  const first = await prisma.booking.create({ data: linked(weeks[0]) });
+  const original = await read(first.id);
+  const params = { sourceId: source.id, bookingId: first.id };
+  const result = await getSeriesPlan(params);
+  assert.ok(result.success);
+  assert.equal(result.plan.source.paid, 350000);
+  assert.equal(result.plan.source.receiptCount, 2);
+  assert.doesNotMatch(JSON.stringify(result), /managementToken|patientPhone|Rahasia|calendarFeedUrl/);
+  const cancel = { ...params, version: result.plan.version, action: "CANCEL" };
+  const save = { ...cancel, choices: [], patientAgreed: true, reason: "Atas permintaan pasien" };
+  for (actorId of [null, staff.id, outsider.id]) {
+    assert.equal((await getSeriesPlan(params)).success, false);
+    assert.equal((await previewSeriesChanges(cancel)).success, false);
+    assert.equal((await saveSeriesChanges(save)).success, false);
+  }
+  actorId = desk.id;
+  for (const invalid of [{ sourceId: first.id }, { bookingId: source.id }, { bookingId: randomUUID() }]) {
+    assert.equal((await getSeriesPlan({ ...params, ...invalid })).success, false);
+    assert.equal((await saveSeriesChanges({ ...save, ...invalid })).success, false);
+  }
+  for (const invalid of [{ patientAgreed: false }, { reason: "   " }, { reason: "x".repeat(501) }]) {
+    assert.equal((await saveSeriesChanges({ ...save, ...invalid })).success, false);
+  }
+  assert.equal((await duringStaffDeactivation(prisma, desk.id, () => saveSeriesChanges(save))).success, false);
+  assert.equal((await getSeriesPlan(params)).success, false);
+  actorId = owner.id;
+  assert.ok((await getSeriesPlan(params)).success);
+  assert.deepEqual(await read(first.id), original);
+  assert.deepEqual(await snapshot(), before);
+});
+
+test("series management uses actual order and the same source, skips gaps and protects paid or reassigned visits", async t => {
+  const { prisma, owner, weeks, dates, source, linked, visit, planFor, read, snapshot, before,
+    previewSeriesChanges, saveSeriesChanges } = await managedSeries(t);
+  const shiftedDate = addDays(weeks[1], 1);
+  const earlier = await prisma.booking.create({ data: linked(weeks[1]) });
+  // The originally first visit now comes after the second. The third week was never booked.
+  const shifted = await prisma.booking.create({ data: { ...linked(shiftedDate, weeks[0]), rescheduleCount: 1 } });
+  const later = await prisma.booking.create({ data: linked(weeks[3]) });
+  const otherSource = await prisma.booking.create({ data: { ...visit(addMinutes(source.startTime, 60)),
+    patientName: source.patientName, patientPhone: source.patientPhone } });
+  const other = await prisma.booking.create({ data: linked(addMinutes(weeks[3], 60), weeks[3], otherSource.id) });
+  const followUp = (week: number) => linked(addWeeks(source.startTime, week));
+  const paid = await prisma.booking.create({ data: {
+    ...followUp(5), paymentStatus: "PAID",
+    receipts: { create: { source: "MANUAL", cashierMethod: "CASH", amount: 350000, receivedAt: new Date() } },
+  } });
+  const deposit = await prisma.booking.create({ data: {
+    ...followUp(6), paymentStatus: "PARTIAL", dpAmount: 175000,
+    receipts: { create: { source: "MIDTRANS", amount: 175000, receivedAt: new Date() } },
+  } });
+  const review = await prisma.booking.create({ data: { ...followUp(7), legacyPaymentReview: true } });
+  const different = await prisma.serviceType.create({ data: { userId: source.userId, name: "Layanan lain", duration: 30 } });
+  const changed = await prisma.booking.create({ data: { ...followUp(8), serviceTypeId: different.id } });
+  const reassignedService = await prisma.serviceType.create({ data: { userId: owner.id, name: "Konsultasi", duration: 30 } });
+  const reassigned = await prisma.booking.create({ data: {
+    ...followUp(12), userId: owner.id, serviceTypeId: reassignedService.id,
+  } });
+  const closed = await Promise.all((["COMPLETED", "CANCELLED", "NO_SHOW"] as const).map((status, index) =>
+    prisma.booking.create({ data: { ...followUp(index + 9), status } })));
+  const past = await prisma.booking.create({ data: linked(addWeeks(source.startTime, -2)) });
+  const protectedRows = [earlier, otherSource, other, paid, deposit, review, changed, reassigned, ...closed, past];
+  const protectedState = () => Promise.all(protectedRows.map(row => read(row.id)));
+  const unchanged = await protectedState();
+  const cancel = { ...await planFor(shifted.id), action: "CANCEL" };
+  const preview = await previewSeriesChanges(cancel);
+  assert.ok(preview.success);
+  assert.deepEqual(preview.rows.map(r => [r.id, r.status]), [
+    [shifted.id, "CANCEL"], [later.id, "CANCEL"], [paid.id, "EXCLUDED"],
+    [deposit.id, "EXCLUDED"], [review.id, "EXCLUDED"], [changed.id, "EXCLUDED"], [reassigned.id, "EXCLUDED"],
+  ]);
+  assert.deepEqual([preview.rows[0].originalDate, preview.rows[0].date], [dates[0], format(shiftedDate, "yyyy-MM-dd")]);
+  assert.ok(preview.rows.slice(2).every(r => r.excluded));
+  const reason = "Pasien akan menghubungi klinik lagi";
+  const command = { ...cancel, choices: [], patientAgreed: true, reason };
+  assert.ok((await saveSeriesChanges(command)).success);
+  assert.equal((await saveSeriesChanges(command)).success, false);
+  for (const row of [shifted, later]) {
+    const current = await read(row.id);
+    assert.deepEqual([current.status, current.cancelReason, current.managementToken], ["CANCELLED", reason, row.managementToken]);
+  }
+  assert.deepEqual(await protectedState(), unchanged);
+  assert.deepEqual(await snapshot(), before);
+  assert.equal(await prisma.booking.count({ where: { seriesSourceId: source.id } }), 12);
+});
+
+test("series management rejects stale membership, prices, payments, slot conflicts and a move back to the same time", async t => {
+  const { prisma, source, linked, weeks, dates, visit, planFor, read, snapshot, before,
+    previewSeriesChanges, saveSeriesChanges } = await managedSeries(t);
+  const first = await prisma.booking.create({ data: linked(weeks[0]) });
+  const last = await prisma.booking.create({ data: linked(weeks[2]) });
+  const unchanged = await read(first.id);
+  const choices = [first, last].map(row => ({ id: row.id, time: "11:00" }));
+  const review = async () => {
+    const move = { ...await planFor(first.id), action: "MOVE", time: "11:00", firstDate: dates[0] };
+    const result = await previewSeriesChanges(move);
+    assert.ok(result.success);
+    assert.deepEqual(result.rows.map(r => r.status), ["MOVE", "MOVE"]);
+    return { ...move, patientAgreed: true, choices };
+  };
+  const initial = await review();
+  for (const invalid of [
+    { patientAgreed: false }, { choices: [] }, { choices: [choices[0]] },
+    { choices: [choices[0], choices[0]] }, { choices: [choices[0], { id: source.id, time: "11:00" }] },
+    { choices: [choices[0], { id: last.id, time: "23:00" }] },
+  ]) assert.equal((await saveSeriesChanges({ ...initial, ...invalid })).success, false);
+  const reject = async (command: typeof initial) => {
+    const protectedLast = await read(last.id);
+    const result = await saveSeriesChanges(command);
+    assert.ok(!result.success && result.stale);
+    assert.deepEqual(await read(first.id), unchanged);
+    assert.deepEqual(await read(last.id), protectedLast);
+    assert.equal(await prisma.seriesChange.count({ where: { bookingId: { in: [first.id, last.id] } } }), 0);
+  };
+  const blocker = await prisma.booking.create({ data: visit(addMinutes(weeks[2], 120)) });
+  await reject(initial);
+  await prisma.booking.delete({ where: { id: blocker.id } });
+  const added = await prisma.booking.create({ data: linked(weeks[1]) });
+  await reject(initial);
+  await prisma.booking.delete({ where: { id: added.id } });
+  const beforePrice = await review();
+  await prisma.booking.update({ where: { id: last.id }, data: { totalPrice: 375000 } });
+  await reject(beforePrice);
+  const beforeMoves = await review();
+  for (const minutes of [120, 0]) {
+    await prisma.booking.update({ where: { id: last.id }, data: {
+      startTime: addMinutes(last.startTime, minutes), endTime: addMinutes(last.endTime, minutes),
+      rescheduleCount: { increment: 1 }, deskRescheduleCount: { increment: 1 },
+    } });
+  }
+  await reject(beforeMoves);
+  const beforeReceipt = await review();
+  // A receipt can be inserted without touching booking.updatedAt.
+  await prisma.paymentReceipt.create({ data: {
+    bookingId: last.id, source: "MIDTRANS", amount: 175000, receivedAt: new Date(),
+  } });
+  await reject(beforeReceipt);
+  assert.deepEqual(await snapshot(), before);
+});
+
+test("series management moves only selected dates once, then cancels the tail with its own consent and audit", async t => {
+  const { prisma, staff, owner, desk, source, before, snapshot, weeks, dates, linked, visit,
+    planFor, read, previewSeriesChanges, saveSeriesChanges } = await managedSeries(t);
+  await prisma.organization.update({ where: { id: staff.organizationId! }, data: {
+    whatsappRemindersEnabled: true, multiwaUrl: "https://example.invalid", multiwaApiKey: "test", multiwaSessionId: "test",
+  } });
+  const [first, middle, last] = await Promise.all([0, 1, 3].map(index => prisma.booking.create({ data: {
+    ...linked(weeks[index]), whatsappReminderOptIn: true, rescheduleCount: index === 3 ? 1 : 0,
+    totalPrice: index === 3 ? 360000 : 350000,
+  } })));
+  const other = await prisma.booking.create({ data: visit(addMinutes(weeks[1], 120)) });
+  const originalMiddle = await read(middle.id);
+  const originalOther = await read(other.id);
+  const move = { ...await planFor(first.id), action: "MOVE", time: "11:00", firstDate: dates[0] };
+  const preview = await previewSeriesChanges(move);
+  assert.ok(preview.success);
+  assert.deepEqual(preview.rows.map(r => r.status), ["MOVE", "BUSY", "MOVE"]);
+  assert.ok(preview.rows[1].availableTimes.includes("11:30"));
+  assert.ok(!preview.rows[1].availableTimes.includes("11:00"));
+  const command = { ...move, patientAgreed: true, choices: [
+    { id: first.id, time: "11:00" }, { id: middle.id, time: null }, { id: last.id, time: "11:00" },
+  ] };
+  const submissions = await Promise.all([saveSeriesChanges(command), saveSeriesChanges(command)]);
+  assert.equal(submissions.filter(r => r.success).length, 1);
+  const result = submissions.find(r => r.success);
+  assert.ok(result?.success);
+  assert.equal(result.actorName, desk.name);
+  assert.deepEqual(result.rows.map(r => r.status), ["MOVE", "KEEP", "MOVE"]);
+  const history = (bookingId: string) => prisma.seriesChange.findMany({ where: { bookingId }, orderBy: { agreedAt: "asc" } });
+  for (const row of [first, last]) {
+    const moved = await read(row.id);
+    assert.deepEqual([moved.startTime, moved.endTime], [addMinutes(row.startTime, 120), addMinutes(row.endTime, 120)]);
+    assert.deepEqual([moved.deskRescheduleCount, moved.rescheduleCount], [1, row.rescheduleCount + 1]);
+    assert.deepEqual([moved.managementToken, moved.calendarUid, moved.seriesScheduledFor, moved.deskAgreedAt],
+      [row.managementToken, row.calendarUid, row.seriesScheduledFor, row.deskAgreedAt]);
+    assert.deepEqual([moved.totalPrice, moved.paymentStatus, moved.receipts], [row.totalPrice, "UNPAID", []]);
+    assert.deepEqual(moved.lifecycleJobs.map(job => [job.channel, job.kind]), [
+      ["calendar", "rescheduled"], ["whatsapp", "rescheduled"],
+    ]);
+    assert.deepEqual(moved.whatsappReminder?.scheduledFor, addMinutes(moved.startTime, -1440));
+    const events = await history(row.id);
+    assert.equal(events.length, 1);
+    const [event] = events;
+    assert.deepEqual([event.actorId, event.action, event.fromStart, event.toStart, event.agreedAt],
+      [desk.id, "MOVE", row.startTime, moved.startTime, new Date(result.changedAt)]);
+  }
+  assert.deepEqual(await read(middle.id), originalMiddle);
+  assert.deepEqual(await history(middle.id), []);
+  assert.deepEqual(await snapshot(), before);
+  const movedFirst = await read(first.id);
+  actorId = owner.id;
+  const cancel = { ...await planFor(middle.id), action: "CANCEL", reason: "Pasien pindah kota", patientAgreed: true, choices: [] };
+  assert.ok((await saveSeriesChanges(cancel)).success);
+  for (const row of [middle, last]) {
+    const cancelled = await read(row.id);
+    assert.equal(cancelled.status, "CANCELLED");
+    assert.equal(cancelled.whatsappReminder?.status, "CANCELLED");
+    assert.deepEqual(cancelled.lifecycleJobs.map(job => job.kind), ["cancelled", "cancelled"]);
+    const events = await history(row.id);
+    assert.equal(events.length, row.id === last.id ? 2 : 1);
+    const event = events.at(-1)!;
+    assert.deepEqual([event.actorId, event.action, event.fromStart, event.toStart, event.reason],
+      [owner.id, "CANCEL", cancelled.startTime, null, cancel.reason]);
+  }
+  assert.deepEqual(await read(first.id), movedFirst);
+  assert.deepEqual(await read(other.id), originalOther);
+  const { getBookings, getSeriesVisitDetail } = await import("../src/actions/admin-bookings");
+  const detail = await getSeriesVisitDetail(source.id, last.id);
+  assert.deepEqual(detail?.seriesChanges?.map(e => [e.actorName, e.reason]), [[owner.name, cancel.reason], [desk.name, null]]);
+  actorId = staff.id;
+  const practitionerView = (await getBookings()).rows.find(row => row.id === first.id);
+  assert.ok(practitionerView);
+  assert.equal(practitionerView.seriesChanges, undefined);
+  assert.equal(practitionerView.seriesSourceId, undefined);
+  assert.deepEqual(await snapshot(), before);
+  assert.equal(await prisma.booking.count({ where: { seriesSourceId: source.id } }), 3);
+  assert.equal(await prisma.paymentReceipt.count({ where: { providerId: staff.id } }), 2);
+});
+
+test("series management leaves every original intact when the external calendar cannot be checked", async t => {
+  const { prisma, staff, weeks, dates, linked, read, planFor, previewSeriesChanges, saveSeriesChanges } = await managedSeries(t);
+  const first = await prisma.booking.create({ data: linked(weeks[0]) });
+  const second = await prisma.booking.create({ data: linked(weeks[1]) });
+  const snapshot = () => Promise.all([read(first.id), read(second.id)]);
+  const original = await snapshot();
+  const propose = async () => ({ ...await planFor(first.id), action: "MOVE", firstDate: dates[0], time: "11:00" });
+  const initial = await propose();
+  assert.ok((await previewSeriesChanges(initial)).success);
+  // An invalid calendar value fails locally before any outgoing request.
+  await prisma.user.update({ where: { id: staff.id }, data: { calendarFeedUrl: "invalid-calendar" } });
+  const confirm = { choices: [first, second].map(b => ({ id: b.id, time: "11:00" })), patientAgreed: true };
+  const stale = await saveSeriesChanges({ ...initial, ...confirm });
+  assert.ok(!stale.success && stale.stale);
+  const fresh = await propose();
+  for (const result of [await previewSeriesChanges(fresh), await saveSeriesChanges({ ...fresh, ...confirm })]) {
+    assert.ok(!result.success);
+    assert.match(result.error, /Kalender eksternal/);
+    assert.doesNotMatch(result.error, /invalid-calendar/);
+  }
+  assert.deepEqual(await snapshot(), original);
+});
+
+test("series management checks collisions between proposals, buffers and alternate times across a change of weekday", async t => {
+  const { prisma, staff, service, weeks, linked, planFor, read, previewSeriesChanges, saveSeriesChanges } = await managedSeries(t);
+  const target = addDays(weeks[0], 1);
+  await prisma.schedule.create({ data: { userId: staff.id, dayOfWeek: target.getDay(), startTime: "09:00", endTime: "12:00" } });
+  await prisma.serviceType.update({ where: { id: service.id }, data: { bufferTime: 15 } });
+  const first = await prisma.booking.create({ data: linked(weeks[0]) });
+  // An earlier individual move put two members on the same day, one hour apart.
+  const second = await prisma.booking.create({ data: linked(addMinutes(weeks[0], 60), weeks[1]) });
+  const snapshot = () => Promise.all([read(first.id), read(second.id)]);
+  const original = await snapshot();
+  const move = { ...await planFor(first.id), action: "MOVE", firstDate: format(target, "yyyy-MM-dd"), time: "10:00" };
+  const preview = await previewSeriesChanges(move);
+  assert.ok(preview.success);
+  assert.ok(preview.rows.some(row => row.status === "BUSY"));
+  assert.deepEqual(preview.rows.map(row => row.targetDate), [move.firstDate, move.firstDate]);
+  const choose = (time: string) => saveSeriesChanges({ ...move, patientAgreed: true, choices: [
+    { id: first.id, time: move.time }, { id: second.id, time },
+  ] });
+  for (const invalid of ["10:00", "10:30"]) {
+    assert.equal((await choose(invalid)).success, false);
+    assert.deepEqual(await snapshot(), original);
+  }
+  assert.ok((await choose("11:00")).success);
+  const moved = await snapshot();
+  assert.deepEqual(moved.map(row => row.date), [toDatabaseDate(target), toDatabaseDate(target)]);
+  assert.deepEqual(moved.map(row => row.startTime), [addMinutes(target, 60), addMinutes(target, 120)]);
+  assert.deepEqual(moved.map(row => row.seriesScheduledFor), original.map(row => row.seriesScheduledFor));
+});
+
+for (const edit of ["weekly schedule", "create override", "update override", "delete override"] as const) {
+  test(`series management serializes provider edits and rejects both moves after a change to the second slot (${edit})`, async t => {
+    const { prisma, staff, desk, weeks, dates, linked, read, planFor, previewSeriesChanges, saveSeriesChanges } = await managedSeries(t);
+    const { lockProviderSchedule } = await import("../src/lib/provider-slots");
+    const { saveScheduleAction } = await import("../src/actions/schedule");
+    const { createDateOverrideAction, deleteDateOverrideAction } = await import("../src/actions/date-override");
+    const [first, second] = await Promise.all(weeks.slice(0, 2).map(day => prisma.booking.create({ data: linked(day) })));
+    const snapshot = () => Promise.all([read(first.id), read(second.id)]);
+    const original = await snapshot();
+    const open = (day: Date) => prisma.dateOverride.create({ data: {
+      userId: staff.id, date: toDatabaseDate(day), isBlocked: false, startTime: "09:00", endTime: "12:00",
+    } });
+    // The first date stays open even if regular hours change. Deleting a special
+    // opening on the second date must fall back to the shorter regular hours.
+    await open(weeks[0]);
+    if (edit === "delete override") {
+      await prisma.schedule.updateMany({ where: { userId: staff.id }, data: { endTime: "10:00" } });
+    }
+    const override = edit === "update override" || edit === "delete override" ? await open(weeks[1]) : null;
+    const move = { ...await planFor(first.id), action: "MOVE", firstDate: dates[0], time: "11:00" };
+    const preview = await previewSeriesChanges(move);
+    assert.ok(preview.success);
+    assert.deepEqual(preview.rows.map(row => row.status), ["MOVE", "MOVE"]);
+
+    actorId = staff.id;
+    await duringLockedChange(prisma, tx => lockProviderSchedule(tx, staff.id), async () => {
+      const form = new FormData();
+      const initial = { error: null, success: false };
+      if (edit === "weekly schedule") {
+        form.set("sessions", JSON.stringify({ sessions: [
+          { dayOfWeek: weeks[1].getDay(), startTime: "09:00", endTime: "10:00" },
+        ] }));
+        assert.ok((await saveScheduleAction(initial, form)).success);
+      } else if (edit === "delete override") {
+        assert.ok(override);
+        await deleteDateOverrideAction(override.id);
+      } else {
+        form.set("date", dates[1]);
+        form.set("isBlocked", "true");
+        assert.ok((await createDateOverrideAction(initial, form)).success);
+      }
+    });
+    actorId = desk.id;
+    const rejected = await saveSeriesChanges({ ...move, patientAgreed: true,
+      choices: [first, second].map(row => ({ id: row.id, time: move.time })),
+    });
+    assert.ok(!rejected.success && rejected.stale);
+    assert.deepEqual(await snapshot(), original);
+    assert.equal(await prisma.seriesChange.count({ where: { bookingId: { in: [first.id, second.id] } } }), 0);
+    const latest = await previewSeriesChanges(move);
+    assert.ok(latest.success);
+    assert.deepEqual(latest.rows.map(row => row.status), ["MOVE", "BUSY"]);
+  });
+}

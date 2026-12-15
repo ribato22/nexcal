@@ -4,14 +4,14 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { addDays, addMinutes, addWeeks, format } from "date-fns";
 import { id } from "date-fns/locale";
-import { chromium } from "playwright-core";
+import { chromium, type Page } from "playwright-core";
 import { createReturnVisitClinic } from "../scripts/seed-return-visit-clinic.cjs";
 import { toDatabaseDate } from "../src/lib/booking-date";
 
-test("receptionists see weekly conflicts and confirm only the dates agreed with the patient", { timeout: 180_000 }, async t => {
+test("receptionists create and manage only the weekly visits agreed with the patient", { timeout: 240_000 }, async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a migrated disposable database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   process.env.TZ = "Asia/Jakarta";
@@ -30,39 +30,49 @@ test("receptionists see weekly conflicts and confirm only the dates agreed with 
   const evidence = process.env.NEXCAL_BROWSER_SCREENSHOT_DIR;
   if (evidence) await mkdir(evidence, { recursive: true });
 
-  for (const [screen, viewport] of Object.entries({ desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } })) {
-    await t.test(screen, async t => {
-      const { email, password, organizationId } = await createReturnVisitClinic(prisma, { requireEmpty: false });
-      const members = { organizationId };
-      const bookings = { user: members };
-      t.after(async () => {
-        await prisma.paymentReceipt.deleteMany({ where: { booking: bookings } });
-        await prisma.booking.deleteMany({ where: bookings });
-        await prisma.user.deleteMany({ where: members });
-        await prisma.organization.delete({ where: { id: organizationId } });
-      });
-      const patientName = "Ayu Simulasi";
-      const source = await prisma.booking.findFirstOrThrow({ where: { ...bookings, patientName } });
-      const scope = { userId: source.userId, serviceTypeId: source.serviceTypeId };
-      await prisma.schedule.create({ data: {
-        userId: source.userId, dayOfWeek: source.startTime.getDay(), startTime: "10:00", endTime: "12:00",
-      } });
-      const dates = [1, 2, 3, 4].map(n => addWeeks(source.startTime, n));
-      const occupy = (startTime: Date) => prisma.booking.create({ data: {
-        ...scope, startTime, endTime: addMinutes(startTime, 30), date: toDatabaseDate(startTime), totalPrice: 350000,
-        patientName: "Pasien lain", patientPhone: "0000000001", status: "CONFIRMED",
-      } });
-      await occupy(dates[1]);
-      const context = await browser.newContext({ viewport, locale: "id-ID", timezoneId: "America/Los_Angeles", reducedMotion: "reduce",
-        isMobile: screen === "phone", hasTouch: screen === "phone", serviceWorkers: "block" });
-      t.after(() => context.close());
-      await context.route("**/*", route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
+  const patientName = "Ayu Simulasi";
+  async function clinic(t: TestContext, viewport: { width: number; height: number }) {
+    const { email, password, organizationId } = await createReturnVisitClinic(prisma, { requireEmpty: false });
+    const members = { organizationId };
+    const bookings = { user: members };
+    t.after(async () => {
+      await prisma.paymentReceipt.deleteMany({ where: { booking: bookings } });
+      await prisma.booking.deleteMany({ where: bookings });
+      await prisma.user.deleteMany({ where: members });
+      await prisma.organization.delete({ where: { id: organizationId } });
+    });
+    const source = await prisma.booking.findFirstOrThrow({ where: { ...bookings, patientName } });
+    const scope = { userId: source.userId, serviceTypeId: source.serviceTypeId };
+    await prisma.schedule.create({ data: {
+      userId: source.userId, dayOfWeek: source.startTime.getDay(), startTime: "10:00", endTime: "12:00",
+    } });
+    const dates = [1, 2, 3, 4].map(n => addWeeks(source.startTime, n));
+    const occupy = (startTime: Date) => prisma.booking.create({ data: {
+      ...scope, startTime, endTime: addMinutes(startTime, 30), date: toDatabaseDate(startTime), totalPrice: 350000,
+      patientName: "Pasien lain", patientPhone: "0000000001", status: "CONFIRMED",
+    } });
+    const context = await browser.newContext({ viewport, locale: "id-ID", timezoneId: "America/Los_Angeles", reducedMotion: "reduce",
+      isMobile: viewport.width < 600, hasTouch: viewport.width < 600, serviceWorkers: "block" });
+    t.after(() => context.close());
+    await context.route("**/*", route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
+    const signIn = async () => {
       const page = await context.newPage();
       await page.goto(url + "/admin/bookings");
       await page.getByLabel("Email", { exact: true }).fill(email);
       await page.getByLabel("Kata sandi", { exact: true }).fill(password);
       await page.getByRole("button", { name: "Masuk", exact: true }).click();
       await page.waitForURL(url + "/admin/bookings");
+      await page.getByRole("button", { name: "Detail reservasi " + patientName, exact: true }).first().waitFor();
+      return page;
+    };
+    return { source, scope, bookings, email, dates, occupy, signIn };
+  }
+
+  for (const [screen, viewport] of Object.entries({ desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } })) {
+    await t.test("create on " + screen, async t => {
+      const { source, dates, occupy, signIn } = await clinic(t, viewport);
+      await occupy(dates[1]);
+      const page = await signIn();
       await page.getByRole("button", { name: "Detail reservasi " + patientName, exact: true }).click();
       await page.getByRole("link", { name: "Pesan kunjungan berikutnya" }).waitFor();
       await page.getByRole("button", { name: "Jadwalkan kunjungan berulang" }).click();
@@ -143,6 +153,168 @@ test("receptionists see weekly conflicts and confirm only the dates agreed with 
       }
       assert.deepEqual(await seriesSnapshot(), beforeReview);
       assert.deepEqual(await prisma.booking.findUnique({ where: { id: source.id } }), source);
+    });
+
+    await t.test("manage a paid source's follow-ups on " + screen, async t => {
+      const { source, scope, bookings, email, dates, occupy, signIn } = await clinic(t, viewport);
+      const desk = await prisma.user.findUniqueOrThrow({ where: { email } });
+      await prisma.booking.update({ where: { id: source.id }, data: {
+        paymentStatus: "PAID", paymentGateway: "MIDTRANS", dpAmount: 175000,
+        receipts: { create: [
+          { source: "MIDTRANS", amount: 175000, receivedAt: new Date() },
+          { source: "MANUAL", cashierMethod: "CASH", amount: 175000, receivedAt: new Date() },
+        ] },
+      } });
+      await prisma.booking.createMany({ data: dates.slice(0, 3).map(startTime => ({
+        ...scope, patientName, patientPhone: source.patientPhone, totalPrice: 350000,
+        startTime, endTime: addMinutes(startTime, 30), date: toDatabaseDate(startTime), status: "CONFIRMED" as const,
+        seriesSourceId: source.id, seriesScheduledFor: toDatabaseDate(startTime), deskCreatedById: desk.id, deskAgreedAt: new Date(),
+      })) });
+      await occupy(addMinutes(dates[1], 60));
+      const visits = () => prisma.booking.findMany({
+        where: { seriesSourceId: source.id }, orderBy: { seriesScheduledFor: "asc" },
+      });
+      const others = () => prisma.booking.findMany({
+        where: { ...bookings, seriesSourceId: null }, orderBy: { id: "asc" },
+      });
+      const receipts = () => prisma.paymentReceipt.findMany({
+        where: { booking: bookings }, orderBy: { source: "asc" },
+      });
+      const initial = await visits();
+      const protectedBookings = await others();
+      const paid = await receipts();
+      assert.deepEqual(paid.map(r => [r.bookingId, r.source, r.amount]), [
+        [source.id, "MANUAL", 175000], [source.id, "MIDTRANS", 175000],
+      ]);
+      async function assertProtected() {
+        const unchanged = await others();
+        const original = unchanged.find(visit => visit.id === source.id);
+        assert.equal(original?.paymentStatus, "PAID");
+        assert.equal(original.totalPrice, 350000);
+        assert.deepEqual(unchanged, protectedBookings, "The paid source and other patients must not change");
+        assert.deepEqual(await receipts(), paid, "The clinic must keep exactly the same two receipts");
+      }
+
+      const page = await signIn();
+      const dialog = page.getByRole("dialog", { name: "Kelola seri", exact: true });
+      const action = (name: string) => dialog.getByRole("button", { name, exact: true });
+      const consent = dialog.getByRole("checkbox", { name: /Pasien menyetujui/ });
+      const review = action("Tinjau pilihan");
+      const save = action("Simpan 2 perubahan");
+      const keep = dialog.getByRole("radio", { name: /Pertahankan/ });
+      const done = action("Kembali ke reservasi");
+      async function capture(stage: string) {
+        assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth && document.documentElement.scrollWidth <= innerWidth),
+          "No horizontal scrolling on " + stage);
+        if (evidence) await page.screenshot({ path: join(evidence, `kelola-seri-${stage}-${screen}.png`),
+          animations: "disabled", style: "nextjs-portal {display:none}" });
+      }
+      async function openSeries(view: Page, index: number) {
+        const confirmed = url + "/admin/bookings?status=CONFIRMED";
+        if (view.url() !== confirmed) await view.goto(confirmed);
+        // The unfiltered time range sorts the latest visit first. The dialog itself sorts forwards.
+        await view.getByRole("button", { name: "Detail reservasi " + patientName, exact: true }).nth(2 - index).click();
+        const detail = view.getByRole("dialog", { name: "Detail reservasi" });
+        await detail.waitFor();
+        assert.ok((await detail.innerText()).includes(format(dates[index], "d MMMM yyyy", { locale: id })));
+        await detail.getByRole("button", { name: "Kelola seri", exact: true }).click();
+        const sheet = view.getByRole("dialog", { name: "Kelola seri", exact: true });
+        assert.ok(await sheet.getByRole("radio", { name: /Hanya kunjungan ini/ }).isChecked());
+        return sheet;
+      }
+      async function propose(rechecking = false) {
+        await dialog.getByRole("radio", { name: /Kunjungan ini dan berikutnya/ }).check();
+        assert.equal(await dialog.getByLabel(/Tanggal baru pertama/).inputValue(), format(dates[0], "yyyy-MM-dd"));
+        if (rechecking) assert.equal(await dialog.getByLabel(/Jam baru/).inputValue(), "11:00");
+        else await dialog.getByLabel(/Jam baru/).fill("11:00");
+        await action("Periksa jadwal").click();
+        await keep.waitFor();
+        assert.equal(await keep.isChecked(), rechecking, "Keep a valid conflict decision when another date changes");
+        assert.equal(await review.isDisabled(), !rechecking);
+        assert.match((await dialog.innerText()).replace(/\s/g, ""), /Rp350\.000/);
+        assert.doesNotMatch(await dialog.innerText(), /Pasien lain/);
+        await keep.scrollIntoViewIfNeeded();
+        if (!rechecking) {
+          await capture("konflik");
+          await keep.check();
+        }
+        await review.click();
+        await consent.waitFor();
+        assert.ok(!await consent.isChecked() && await save.isDisabled());
+        await consent.check();
+      }
+
+      await openSeries(page, 0);
+      await capture("pilihan");
+      await propose();
+      // Change one visit through the single-visit route while the first tab is reviewing a batch.
+      const tab = await page.context().newPage();
+      const single = await openSeries(tab, 2);
+      await single.getByRole("button", { name: "Jadwalkan ulang", exact: true }).click();
+      const detail = tab.getByRole("dialog", { name: "Detail reservasi" });
+      await detail.getByLabel("Jam baru", { exact: true }).selectOption("10:30");
+      await detail.getByRole("button", { name: "Simpan jadwal", exact: true }).click();
+      await tab.getByText("Jadwal kunjungan Ayu Simulasi telah diperbarui.", { exact: true }).waitFor();
+      // Keep the single-visit tab open so its refresh can finish while the old tab submits.
+      await page.bringToFront();
+      const afterSingle = await visits();
+      assert.deepEqual(afterSingle.slice(0, 2), initial.slice(0, 2));
+      assert.deepEqual(afterSingle[2].startTime, addMinutes(dates[2], 30));
+      await save.click();
+      await dialog.getByRole("alert").filter({ hasText: /Jadwal berubah/ }).waitFor();
+      assert.equal(await consent.count(), 0);
+      await capture("tab-lama");
+      assert.deepEqual(await visits(), afterSingle);
+      await assertProtected();
+      await action("Periksa lagi").click();
+      await propose(true);
+      await save.scrollIntoViewIfNeeded();
+      await capture("tinjau");
+      await save.click();
+      await done.waitFor();
+      await capture("hasil");
+      const moved = await visits();
+      assert.deepEqual(moved.map(v => v.startTime), [addMinutes(dates[0], 60), dates[1], addMinutes(dates[2], 60)]);
+      assert.deepEqual(moved[1], initial[1], "The middle visit keeps its original time when the new slot is busy");
+      const identity = (v: typeof moved[number]) => [v.id, v.managementToken, v.seriesScheduledFor, v.deskAgreedAt,
+        v.rescheduleCount - v.deskRescheduleCount, v.totalPrice, v.paymentStatus];
+      assert.deepEqual(moved.map(identity), initial.map(identity));
+      await assertProtected();
+
+      await done.click();
+      await openSeries(page, 0);
+      await dialog.getByLabel(/Mulai dari kunjungan/).selectOption({ index: 1 });
+      await dialog.getByRole("radio", { name: /Batalkan sisa kunjungan/ }).check();
+      await action("Periksa pembatalan").click();
+      const reason = "Pasien meminta dua kunjungan terakhir dibatalkan.";
+      await dialog.getByLabel(/Alasan pembatalan/).fill(reason);
+      await review.click();
+      const cancel = action("Batalkan 2 kunjungan");
+      await consent.waitFor();
+      assert.ok(!await consent.isChecked() && await cancel.isDisabled());
+      await consent.check();
+      await cancel.scrollIntoViewIfNeeded();
+      await capture("pembatalan");
+      await cancel.click();
+      await done.waitFor();
+      await capture("dibatalkan");
+      const final = await visits();
+      assert.deepEqual(final[0], moved[0], "The earlier visit must keep its newly agreed schedule");
+      assert.deepEqual(final.map(identity), initial.map(identity));
+      assert.deepEqual(final.slice(1).map(v => [v.status, v.cancelReason]), [["CANCELLED", reason], ["CANCELLED", reason]]);
+      await dialog.getByRole("button", { name: /Buka detail/ }).last().click();
+      const reopened = page.getByRole("dialog", { name: "Detail reservasi", exact: true });
+      await reopened.waitFor();
+      const history = reopened.getByRole("heading", { name: "Riwayat perubahan seri", exact: true });
+      assert.equal(await history.count(), 1, "A reopened visit must show the series change history");
+      const records = reopened.locator("section").filter({ hasText: "Riwayat perubahan seri" }).getByRole("listitem");
+      assert.equal(await records.count(), 2);
+      assert.ok((await records.first().innerText()).includes(reason));
+      assert.match((await records.last().innerText()).replace(/\s+/g, " "), /10[:.]30.*11[:.]00/);
+      assert.ok(await reopened.evaluate(d => d.scrollWidth <= d.clientWidth));
+      await history.scrollIntoViewIfNeeded();
+      await capture("riwayat");
+      await assertProtected();
     });
   }
 });

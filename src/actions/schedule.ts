@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
 import { auth } from "@/lib/auth";
+import { lockProviderSchedule } from "@/lib/provider-slots";
 
 // ============================================================
 // Schemas
@@ -64,6 +65,7 @@ export async function saveScheduleAction(
 
     // Interactive transaction: guaranteed sequential execution
     await prisma.$transaction(async (tx) => {
+      await lockProviderSchedule(tx, userId);
       // Step 1: DELETE all existing schedules for THIS user
       await tx.schedule.deleteMany({
         where: { userId },

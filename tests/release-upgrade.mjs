@@ -141,23 +141,49 @@ function checkReviewedVisit(baseline, hour, revision) {
   assert.equal(occupied, String(hour), "only the booking's current half-hour is occupied");
 }
 
-function restoreFixtureBackup(baseline) {
+function restoreFixtureBackup(expected) {
   const backups = join(directory, "backups");
   const operator = (script, args) => execFileSync("sh", ["scripts/" + script, ...args.map(arg => arg.replaceAll("\\", "/"))],
     { cwd: root, env: { ...env, MSYS_NO_PATHCONV: "1" }, encoding: "utf8" }).trim();
   try {
     const published = operator("backup.sh", [backups, ...composeArgs.slice(1)]);
     const archive = join(backups, basename(published));
-    const summary = operator("restore-drill.sh", [archive, "1", String(baseline.gross), "--paid-bookings", "1",
-      "--receipts", String(baseline.receipts.length), "--refunds", "0", "--closings", "0", "--reviews", "0"]);
+    const summary = operator("restore-drill.sh", [archive, ...expected]);
     console.log(summary);
-    // Open the same archive with the candidate application later, independently of the in-place upgrade.
+    // Open the same archive with the candidate application in a separate database.
     const database = "upgrade_recovered";
     compose(["exec", "-T", "db", "createdb", "-U", "upgrade", database]);
     compose(["exec", "-T", "db", "pg_restore", "--exit-on-error", "--single-transaction", "--no-owner",
       "--no-privileges", "-U", "upgrade", "-d", database], readFileSync(join(archive, "clinic.dump")));
     return database;
   } finally { rmSync(backups, { recursive: true, force: true }); }
+}
+
+async function verifyUpgradedSeriesBackup(baseline, boot) {
+  const visits = weeklyVisits();
+  const history = seriesAudit();
+  assert.equal(visits.length, 2);
+  assert.equal(history.length, 3);
+  // Whole-clinic totals include the additional overpayment and missed deposit fixtures.
+  // Compare the original booking independently, down to both receipt IDs and times.
+  const recovered = restoreFixtureBackup(["5", "1050000", "--receipts", "5", "--refunds", "1",
+    "--net", "875000", "--series-visits", "2", "--waitlist-entries", "2"]);
+  env.POSTGRES_DB = recovered;
+  boot();
+  await waitForPublicWebhook();
+  assert.equal(appNode('console.log(new URL(process.env.DATABASE_URL).pathname)'), "/" + recovered);
+  const verify = () => {
+    assert.deepEqual(weeklyVisits(), visits);
+    assert.deepEqual(seriesAudit(), history);
+    assert.deepEqual(snapshot(5), baseline);
+  };
+  verify();
+  await callback();
+  verify();
+  console.log(JSON.stringify({ phase: "upgraded-series-recovered", booking: baseline.booking.id,
+    visits: visits.length, auditRows: history.length, historyIdentical: true, receiptsIdentical: true,
+    receipts: baseline.receipts.length, total: baseline.gross, balanceDue: baseline.balanceDue,
+    status: baseline.booking.payment_status, verifiedAfterReplay: true }));
 }
 
 async function callback(id = bookingId, danaTransactionId) {
@@ -278,7 +304,84 @@ async function captureEvidence(page, name) {
   if (original) await page.setViewportSize(original);
 }
 
-async function verifyClinicOperations(page, baseline, count, ownerId, boot, version, existingQueue) {
+async function createWeeklyVisits(page) {
+  await page.goto(origin + "/admin/bookings");
+  await page.getByRole("button", { name: "Detail reservasi " + patient, exact: true }).click();
+  await page.getByRole("button", { name: "Jadwalkan kunjungan berulang" }).click();
+  const series = page.getByRole("dialog", { name: "Kunjungan berulang" });
+  await series.getByLabel("Jumlah minggu").selectOption("2");
+  await series.getByRole("button", { name: "Periksa jadwal" }).click();
+  await series.getByRole("checkbox", { name: /Pasien menyetujui/ }).check();
+  await captureEvidence(page, "kunjungan-upgrade");
+  await series.getByRole("button", { name: "Simpan 2 kunjungan" }).click();
+  await page.getByText("2 kunjungan baru untuk " + patient + " tersimpan.", { exact: true }).waitFor();
+}
+
+function weeklyVisits() {
+  // Keep private links out of test output, even on failure.
+  return JSON.parse(sql(`SELECT json_agg(v ORDER BY v.series_scheduled_for) FROM (
+    SELECT id, user_id, service_type_id, series_source_id, series_scheduled_for, desk_created_by_id, desk_agreed_at,
+      date, start_time, end_time, status, cancel_reason, total_price, payment_status, dp_amount, payment_gateway,
+      payment_due_at, reschedule_count, desk_reschedule_count, calendar_uid,
+      encode(sha256(convert_to(management_token, 'UTF8')), 'hex') AS link_hash,
+      (SELECT count(*) FROM payment_receipts WHERE booking_id = b.id) AS receipts
+    FROM bookings b WHERE series_source_id = '${bookingId}') v`));
+}
+
+function seriesAudit() {
+  return JSON.parse(sql(`SELECT coalesce(json_agg(c ORDER BY c.action = 'CANCEL', b.series_scheduled_for), '[]')
+    FROM series_changes c JOIN bookings b ON b.id = c.booking_id`));
+}
+
+async function exerciseUpgradedSeries(page, original, owner, verifyLedger) {
+  const { changeWeeklyVisits } = await import("./fixtures/recovery-weekly.mjs");
+  const reason = "Pasien membatalkan kunjungan terakhir setelah perubahan jadwal.";
+  const shifted = time => new Date(Date.parse(time + "Z") + 2 * 3600000).toISOString().slice(0, 19);
+  const moved = original.map(visit => ({
+    ...visit, start_time: shifted(visit.start_time), end_time: shifted(visit.end_time),
+    reschedule_count: 1, desk_reschedule_count: 1,
+  }));
+  const expected = [...moved];
+  expected[1] = { ...moved[1], status: "CANCELLED", cancel_reason: reason };
+  function checkEvent(event, from, to) {
+    assert.ok(event.id);
+    assert.match(event.batch_id, /^[0-9a-f-]{36}$/);
+    assert.ok(Date.parse(event.agreed_at) >= Date.parse(from.desk_agreed_at));
+    assert.deepEqual(event, {
+      id: event.id, batch_id: event.batch_id, booking_id: from.id, actor_id: owner.id, actor_name: owner.name,
+      agreed_at: event.agreed_at, action: to ? "MOVE" : "CANCEL",
+      from_start: from.start_time, from_end: from.end_time, to_start: to?.start_time ?? null, to_end: to?.end_time ?? null,
+      reason: to ? null : reason,
+    });
+  }
+  let moveEvents;
+  await changeWeeklyVisits(page, origin, {
+    patientName: patient, moveFrom: 1, time: "11:00", moveCount: 2, cancelFrom: 2, cancelCount: 1, reason,
+    capture: captureEvidence,
+    afterMove() {
+      assert.deepEqual(weeklyVisits(), moved);
+      moveEvents = seriesAudit();
+      assert.equal(moveEvents.length, 2);
+      moveEvents.forEach((event, index) => checkEvent(event, original[index], moved[index]));
+      assert.equal(moveEvents[0].batch_id, moveEvents[1].batch_id);
+      assert.equal(moveEvents[0].agreed_at, moveEvents[1].agreed_at);
+      verifyLedger();
+    },
+  });
+  const events = seriesAudit();
+  assert.equal(events.length, 3);
+  assert.equal(new Set(events.map(row => row.id)).size, 3);
+  assert.deepEqual(events.slice(0, 2), moveEvents);
+  checkEvent(events[2], moved[1], null);
+  assert.notEqual(events[2].batch_id, events[0].batch_id);
+  assert.ok(Date.parse(events[2].agreed_at) > Date.parse(events[0].agreed_at));
+  return () => {
+    assert.deepEqual(weeklyVisits(), expected);
+    assert.deepEqual(seriesAudit(), events);
+  };
+}
+
+async function verifyClinicOperations(page, baseline, count, owner, boot, version, existingQueue, previousSeries) {
   await page.goto(origin + "/admin/health");
   await page.getByText("Belum dipantau", { exact: true }).waitFor();
   await page.getByText("NexCal v" + version, { exact: true }).waitFor();
@@ -301,17 +404,9 @@ async function verifyClinicOperations(page, baseline, count, ownerId, boot, vers
   assert.deepEqual(snapshot(count), baseline);
   await captureEvidence(page, "antrean-upgrade");
 
-  await page.goto(origin + "/admin/bookings");
-  await page.getByRole("button", { name: "Detail reservasi " + patient, exact: true }).click();
-  await page.getByRole("button", { name: "Jadwalkan kunjungan berulang" }).click();
-  const series = page.getByRole("dialog", { name: "Kunjungan berulang" });
-  await series.getByLabel("Jumlah minggu").selectOption("2");
-  await series.getByRole("button", { name: "Periksa jadwal" }).click();
-  await series.getByRole("checkbox", { name: /Pasien menyetujui/ }).check();
-  await captureEvidence(page, "kunjungan-upgrade");
-  await series.getByRole("button", { name: "Simpan 2 kunjungan" }).click();
-  await page.getByText("2 kunjungan baru untuk " + patient + " tersimpan.", { exact: true }).waitFor();
-  const verify = () => {
+  if (!previousSeries) await createWeeklyVisits(page);
+  const verifyLedger = () => {
+    assert.deepEqual(snapshot(previousSeries ? count : count + 2), baseline);
     assert.equal(sql(`SELECT count(*) FROM waitlist_entries w JOIN bookings b
       ON w.service_type_id = b.service_type_id AND w.start_time = b.start_time WHERE b.id = '${bookingId}'`), String(expectedQueue));
     if (existingQueue) {
@@ -320,16 +415,24 @@ async function verifyClinicOperations(page, baseline, count, ownerId, boot, vers
       const original = JSON.parse(existingQueue);
       assert.deepEqual(restored, version === "2.23.0" ? { ...original, last_event_id: null } : original);
     }
+  };
+  const verifyInitial = () => {
     assert.equal(sql(`SELECT string_agg((v.date - b.date)::text, ',' ORDER BY v.date)
       FROM bookings v JOIN bookings b ON b.id = v.series_source_id WHERE b.id = '${bookingId}'
       AND v.service_type_id = b.service_type_id AND v.user_id = b.user_id AND v.series_scheduled_for = v.date
       AND v.status = 'CONFIRMED' AND v.payment_status = 'UNPAID' AND v.total_price = 350000
-      AND v.desk_created_by_id = '${ownerId}' AND v.desk_agreed_at IS NOT NULL
+      AND v.desk_created_by_id = '${owner.id}' AND v.desk_agreed_at IS NOT NULL
       AND v.dp_amount = 0 AND v.payment_gateway IS NULL AND v.payment_due_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM payment_receipts WHERE booking_id = v.id)`), "7,14");
-    assert.deepEqual(snapshot(count + 2), baseline);
   };
-  verify();
+  verifyInitial();
+  verifyLedger();
+  const verifyChanges = previousSeries
+    ? await exerciseUpgradedSeries(page, previousSeries, owner, verifyLedger) : verifyInitial;
+  if (previousSeries) {
+    verifyChanges();
+    verifyLedger();
+  }
   // Recreate the app with the simulator serving the original paid order again.
   // A plain restart would retain the missed-webhook order used by the worker test.
   env.NEXCAL_TEST_MIDTRANS_BOOKING = bookingId;
@@ -337,7 +440,12 @@ async function verifyClinicOperations(page, baseline, count, ownerId, boot, vers
   boot();
   await waitForPublicWebhook();
   await callback();
-  verify();
+  verifyChanges();
+  verifyLedger();
+  if (previousSeries) console.log(JSON.stringify({ phase: "upgraded-series", version, carriedFrom: "2.24.0",
+    moved: 2, cancelled: 1, stillConfirmed: 1, auditRows: 3, batches: 2, preservedPatientLinks: 2,
+    unchangedReceipts: baseline.receipts.length, paid: baseline.gross, balanceDue: baseline.balanceDue,
+    verifiedAfterRestartAndReplay: true }));
   console.log(JSON.stringify({ phase: "clinic-operations", waitlist: expectedQueue, weeklyVisits: 2, newReceipts: 0,
     originalReceipts: baseline.receipts.length, originalPaid: baseline.gross, verifiedAfterRestart: true }));
 }
@@ -735,6 +843,7 @@ try {
     "2.22.1": { next: "2.23.0", migrations: ["20261214190000_waitlist_contact"] },
     "2.23.0": { next: "2.23.1", migrations: [] },
     "2.23.1": { next: "2.24.0", migrations: [] },
+    "2.24.0": { next: "2.25.0", migrations: ["20261215090000_series_changes"] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -749,7 +858,8 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const hasWaitingList = ["2.22.0", "2.22.1", "2.23.0", "2.23.1"].includes(before.version);
+  const checkSeriesManagement = before.version === "2.24.0";
+  const hasWaitingList = checkSeriesManagement || ["2.22.0", "2.22.1", "2.23.0", "2.23.1"].includes(before.version);
   const checkClinicOperations = before.version === "2.21.0" || hasWaitingList;
   const closedBeforeUpgrade = before.version === "2.20.1" || checkClinicOperations;
   const concurrentRefund = before.version === "2.20.0" || closedBeforeUpgrade;
@@ -857,6 +967,16 @@ try {
     console.log(JSON.stringify({ phase: "late-deposit-before", version: before.version, ...lateBefore }));
   }
   const dashboardLedger = lateBefore ? { receipts: [...baseline.receipts, ...lateBefore.receipts] } : baseline;
+  // Exercise a real v2.24.0 series. Existing desk consent predates the history table.
+  if (checkSeriesManagement) await createWeeklyVisits(page);
+  const previousSeries = checkSeriesManagement ? weeklyVisits() : null;
+  if (checkSeriesManagement) {
+    assert.equal(previousSeries.length, 2);
+    for (const visit of previousSeries) {
+      assert.deepEqual([visit.start_time, visit.end_time, visit.reschedule_count, visit.desk_reschedule_count, visit.receipts],
+        [visit.date + "T02:00:00", visit.date + "T02:30:00", 0, 0, 0]);
+    }
+  }
   // Keep the authenticated session, while releasing the old build's pending client navigations.
   await page.close();
   let dashboardBefore;
@@ -867,7 +987,8 @@ try {
     await cashierReport.close();
   }
   console.log(JSON.stringify({ phase: "before", ...before, ...baseline, dashboard: dashboardBefore }));
-  const recoveredDatabase = checkRestore ? restoreFixtureBackup(baseline) : null;
+  const recoveredDatabase = checkRestore ? restoreFixtureBackup(["1", String(baseline.gross), "--paid-bookings", "1",
+    "--receipts", String(baseline.receipts.length), "--refunds", "0", "--closings", "0", "--reviews", "0"]) : null;
   const missingCheckout = checkCheckoutRetry ? await checkPublicCheckout(baseline, true) : null;
   const occupiedBefore = checkReturnVisit ? prepareReturnVisit() : null;
   let verifyStaleReview;
@@ -895,7 +1016,8 @@ try {
       })().finally(() => db.$disconnect());
     `);
   }
-  const bookingCount = closedBeforeUpgrade ? 3 : missingCheckout || occupiedBefore || overpayment ? 2 : 1;
+  const bookingCount = (closedBeforeUpgrade ? 3 : missingCheckout || occupiedBefore || overpayment ? 2 : 1)
+    + (previousSeries?.length ?? 0);
   if (hasWaitingList) {
     sql(`INSERT INTO waitlist_entries (id, organization_id, service_type_id, patient_name, patient_phone, start_time)
       SELECT 'upgrade-queue', u.organization_id, b.service_type_id, 'Pasien Antrean Awal', '+6281200000122', b.start_time
@@ -931,7 +1053,11 @@ try {
   }
   if (checkClinicOperations) {
     assert.equal(sql("SELECT count(*) FROM waitlist_entries"), hasWaitingList ? "1" : "0");
-    assert.equal(sql("SELECT count(*) FROM bookings WHERE desk_agreed_at IS NOT NULL OR desk_created_by_id IS NOT NULL OR series_source_id IS NOT NULL OR series_scheduled_for IS NOT NULL"), "0");
+    assert.equal(sql("SELECT count(*) FROM bookings WHERE desk_agreed_at IS NOT NULL OR desk_created_by_id IS NOT NULL OR series_source_id IS NOT NULL OR series_scheduled_for IS NOT NULL"), String(previousSeries?.length ?? 0));
+    if (previousSeries) {
+      assert.deepEqual(weeklyVisits(), previousSeries);
+      assert.deepEqual(seriesAudit(), [], "the migration must not invent historical consent");
+    }
   }
   const defaults = () => {
     assert.equal(sql("SELECT (SELECT count(*) FROM booking_reminders),(SELECT count(*) FROM payment_refunds),(SELECT count(*) FROM bookings WHERE whatsapp_reminder_opt_in)"),
@@ -1078,7 +1204,7 @@ try {
     console.log(JSON.stringify({ phase: "automatic-midtrans-reconciliation", amount: 175000, receipts: 1, retries: 2 }));
   }
   if (checkClinicOperations) {
-    await verifyClinicOperations(reportPage, baseline, bookingCount, originalOwner.id, boot, after.version, existingQueue);
+    await verifyClinicOperations(reportPage, baseline, bookingCount, originalOwner, boot, after.version, existingQueue, previousSeries);
     assert.deepEqual(lateDepositLedger(refundSource), latePaid);
     assert.deepEqual(readOwnerReview(originalOwner), closedReview);
   }
@@ -1133,6 +1259,7 @@ try {
     console.log(JSON.stringify({ phase: "refund-method", gross: baseline.gross, receipts: baseline.receipts.length,
       legacyRefund: entries[0].amount, method: entries[0].method, cashRefund: entries[1].amount, net: baseline.gross - 75000 }));
   }
+  if (checkSeriesManagement) await verifyUpgradedSeriesBackup(baseline, boot);
 } finally {
   try { await browser?.close(); }
   finally {

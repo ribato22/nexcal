@@ -132,7 +132,7 @@ jobs:
         env:
           NEXCAL_SMOKE_IMAGE: ${{ steps.versioned_image.outputs.image }}
         run: node --test tests/https-first-booking.docker.test.mjs
-      - name: Recover a clinic on a fresh volume and replay the payment notifications
+      - name: Recover series history and receipts on a fresh volume and replay payment notifications
         env:
           NEXCAL_SMOKE_IMAGE: ${{ steps.versioned_image.outputs.image }}
         run: node --test tests/clinic-recovery.docker.test.mjs
@@ -176,11 +176,11 @@ jobs:
         run: node --test tests/https-first-booking.docker.test.mjs
       - name: Verify full clinic recovery on the tagged image
         run: node --test tests/clinic-recovery.docker.test.mjs
-      - name: Upgrade a clinic from the verified previous release
+      - name: Upgrade a clinic and restore its series history from a backup
         env:
-          PREVIOUS_VERSION: '2.23.1'
-          PREVIOUS_REVISION: cdfc04b13ef6ad3a52bf9066cf5dadfa013bba6b
-          PREVIOUS_ARCHIVE_SHA256: fd9e3de565d6e6b8f27aca61c537b29c1e121d86aa490541643b1a3b297b041c
+          PREVIOUS_VERSION: '2.24.0'
+          PREVIOUS_REVISION: 00414a7b0fd7f9328666c6a8324a44db2a5a19bf
+          PREVIOUS_ARCHIVE_SHA256: 8ddf5cdb05ed66f13b9c598982a72bf6984d86b5e85070da209cdedb34c85fcc
         shell: bash
         run: |
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"

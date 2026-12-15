@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="id">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>Kelola seri · Simulasi NexCal</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f6f0;color:#192f28;font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums;accent-color:#145740}
+header{background:#173d32;color:#fffefa}
+nav,main{max-width:900px;margin:auto;padding:0 24px}
+nav,footer,.line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+nav{min-height:68px}
+nav b{font-size:21px;letter-spacing:-1px}
+svg{vertical-align:middle;margin-right:7px}
+small,p,aside{color:#51665d;font-size:14px}
+p{margin:5px 0 16px;overflow-wrap:anywhere}
+nav small,nav button{color:#fffefa}
+h1{font-size:clamp(27px,4vw,38px);letter-spacing:-.035em;margin:0}
+h2,legend{font-size:18px;font-weight:650;margin:0 0 10px}
+section{background:#fffefa;border:1px solid #d8ded2;border-radius:15px;padding:24px;margin:24px 0 12px}
+ol{display:flex;list-style:none;padding:0;gap:4px;margin:28px 0 18px}
+li{flex:1;padding-top:9px;border-top:3px solid #cbd3c8;color:#51665d;font-size:14px}
+li.on{color:#10553e;border-color:currentColor;font-weight:bold}
+fieldset{border:0;margin:22px 0;padding:0;min-width:0}
+label{display:flex;gap:12px;align-items:center;padding:12px 0;cursor:pointer}
+label+label,.row,footer{border-top:1px solid #d8ded2}
+input{width:21px;height:21px;margin:0;flex:none}
+small{display:block}
+button,select,textarea{font:inherit;color:#145740;border:1px solid #bacabe;background:transparent;padding:10px 14px;border-radius:8px;cursor:pointer;font-weight:600;min-height:44px}
+textarea{width:100%;font-weight:400;cursor:text}
+nav button{border:0;text-decoration:underline;text-underline-offset:4px;font-size:14px}
+button:hover{background:#e1ebe1;color:#174335}
+:focus-visible{outline:3px solid #bb7217;outline-offset:3px}
+h1:focus{outline:none}
+#next{background:#145740;color:white;border:0;padding-inline:21px}
+#next.danger{background:#982f24}
+#next:hover{filter:brightness(1.15)}
+#next:disabled{background:#e2e6df;color:#566259;cursor:not-allowed}
+footer{padding-top:18px;margin-top:18px}
+.row{display:grid;grid-template-columns:1fr 2fr 1fr;gap:10px;align-items:center;padding:15px 0}
+.cost{text-align:right}
+.warn{color:#8b4316}
+.note{background:#edf2e9;padding:14px;border-radius:8px;margin:10px 0}
+aside{margin:18px 0 32px}
+@media(max-width:620px){
+ nav,main{padding:0 14px}
+ nav{gap:5px}
+ nav small{font-size:12px}
+ nav button{padding:6px}
+ section{padding:16px;margin-top:14px}
+ .row{grid-template-columns:1fr auto}
+ .row>div:nth-child(2){grid-column:1/-1;grid-row:2}
+ .row button{margin-top:6px}
+ li{font-size:12px}
+ footer{gap:6px}
+ footer button,#next{font-size:14px;padding-inline:10px}
+}
+</style>
+<header><nav aria-label="Simulasi">
+<b><svg width="25" height="24" viewBox="0 0 25 24" aria-hidden="true"><path d="M1 3Q7 2 11 5V22Q7 19 1 20ZM24 3Q18 2 14 5V22Q18 19 24 20Z" fill="#e8eddc"/></svg>NexCal</b>
+<small>Rancangan · Simulasi</small><button onclick="resetDemo()">Ulangi</button></nav></header>
+<main>
+<ol id="progress"></ol>
+<h1 tabindex="-1"></h1>
+<p><strong>Ayu Simulasi</strong> · Dr. Intan · Konsultasi 30 menit<br>Januari 2027 · Waktu klinik (WIB)</p>
+<section>
+<div id="sheet"></div>
+<footer><button id="back">Kembali</button><button id="next"></button></footer>
+</section>
+<aside><strong>4 Jan · Kunjungan awal tetap lunas</strong><br>Midtrans Rp175.000 + kasir Rp175.000 = Rp350.000 · Dua kuitansi
+<p>Latihan luring. Tidak ada janji, pembayaran atau pesan yang dikirim ke klinik.</p></aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const dates = [11,18,25];
+let stage, start, scope, answer, reason, time;
+function resetDemo(){
+  stage=0; start=11; scope=0; answer=''; reason=''; time='11.00';
+  render();
+}
+const included = d => d===start || (d>start && scope!==0);
+const conflict = d => included(d) && scope!==2 && d===18 && time==='11.00';
+const result = d => !included(d) ? '09.00' : scope===2 ? 'Dibatalkan' : conflict(d) ? answer : time;
+const select = (values,active) => values.map(v=>`<option ${active===v?'selected':''}>${v}</option>`).join('');
+function line(d){
+  const target=result(d);
+  const caption=target==='09.00'?'Tetap 09.00':target==='Dibatalkan'?(stage===3?'Dibatalkan':'Akan dibatalkan'):stage===3?target:'09.00 → '+target;
+  return `<div class="row"><div><strong>Senin, ${d} Jan</strong>${stage<3?'<small>Sekarang 09.00</small>':''}</div>
+  <div>${stage===1 && conflict(d)?`<b class="warn">11.00 penuh</b>
+    <label><input type="radio" name="resolve" value="09.00" ${answer==='09.00'?'checked':''}>Pertahankan 09.00</label>
+    <label><input type="radio" name="resolve" value="11.30" ${answer==='11.30'?'checked':''}>Pindah ke 11.30</label>`:
+    `<strong>${caption}</strong>`}</div>
+  <div class="cost"><small>Harga layanan</small>Rp350.000</div></div>`;
+}
+function render(){
+  const cancel=scope===2;
+  const title=document.querySelector('h1');
+  const count=dates.filter(d=>result(d)!=='09.00').length;
+  const chosen=dates.filter(d=>result(d)!=='09.00').join(', ')+' Januari';
+  const action=cancel?'Batalkan '+count+' kunjungan':'Simpan '+count+' perubahan';
+  $('progress').innerHTML=['1 Pilihan','2 Jadwal','3 Tinjau','4 Hasil'].map((s,i)=>`<li class="${stage>=i?'on':''}" ${stage===i?'aria-current="step"':''}>${s}</li>`).join('');
+  title.textContent=['Kelola seri',cancel?'Periksa pembatalan':'Periksa jadwal','Tinjau bersama pasien','Hasil simulasi'][stage];
+  $('back').hidden=stage===0||stage===3;
+  $('next').disabled=stage===2 || (stage===1 && (dates.some(d=>!result(d)) || !count));
+  $('next').className=cancel && stage===2?'danger':'';
+  $('next').textContent=['Periksa jadwal','Tinjau pilihan',action,'Ulangi simulasi'][stage];
+  $('sheet').innerHTML=stage===0?`
+    <div class="line"><label for="start">Mulai dari kunjungan</label>
+    <select id="start">${dates.map(d=>`<option value="${d}" ${start===d?'selected':''}>Senin, ${d} Jan · 09.00</option>`).join('')}</select></div>
+    <fieldset><legend>Apa yang diminta pasien?</legend>
+    ${['Hanya kunjungan ini','Kunjungan ini dan berikutnya','Batalkan sisa kunjungan'].map((name,i)=>`
+      <label><input type="radio" name="scope" value="${i}" ${scope===i?'checked':''}>
+      <span><b>${name}</b><small>${i===2?'Batalkan':'Pindahkan'} ${i===0?1:dates.filter(d=>d>=start).length} kunjungan</small></span></label>`).join('')}</fieldset>
+    ${cancel?'':`<div class="line"><label for="time">Jam baru setiap Senin</label><select id="time">${select(['11.00','11.30'],time)}</select></div>`}`:
+    `<p class="note">${stage===1?(cancel?'Periksa tanggal yang akan dibatalkan.':dates.some(conflict)?'Jam baru belum ditahan. Pilih cara menangani jam yang penuh.':'Jam baru belum ditahan. Periksa usulan sebelum melanjutkan.'):
+    count+' kunjungan '+(stage===2?'akan ':'')+(cancel?'dibatalkan':'dipindah')+' · '+(3-count)+' tetap'}</p>
+    ${dates.map(line).join('')}
+    <p>Biaya per kunjungan. Tidak ada pembayaran atau pengembalian otomatis.</p>
+    ${stage===1&&cancel?'<label for="reason">Alasan pembatalan (opsional)</label><textarea id="reason" maxlength="500"></textarea>':''}
+    ${stage>1&&reason&&cancel?'<p id="summary"></p>':''}
+    ${stage===1?'<p role="status" id="unchanged"></p>':''}
+    ${stage===2?`<label><input type="checkbox" id="consent">Pasien menyetujui ${cancel?'pembatalan untuk '+chosen:'jadwal dan biaya kunjungan pada '+chosen}.</label>`:''}`;
+  if ($('reason')) $('reason').value=reason;
+  if ($('summary')) $('summary').textContent='Alasan pembatalan · '+reason;
+  title.focus();
+}
+$('sheet').onchange=e=>{
+  const el=e.target;
+  if(el.id==='consent'){ $('next').disabled=!el.checked; return; }
+  if(el.id==='reason'){reason=el.value;return;}
+  if(el.name==='resolve'){
+    answer=el.value;
+    $('next').disabled=dates.every(d=>result(d)==='09.00');
+    $('unchanged').textContent=$('next').disabled?'Jadwal tetap. Pilih jam lain atau kembali.':'';
+    return;
+  }
+  if(el.id==='start') start=Number(el.value);
+  if(el.id==='time') time=el.value;
+  if(el.name==='scope') scope=Number(el.value);
+  answer=''; render();
+  (el.id?$(el.id):document.querySelector('input[name=scope]:checked')).focus();
+};
+$('back').onclick=()=>{stage--;render();};
+$('next').onclick=()=>{if(stage===3)return resetDemo();stage++;render();};
+resetDemo();
+</script>
+</html>

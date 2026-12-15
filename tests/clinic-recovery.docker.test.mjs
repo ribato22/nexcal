@@ -71,6 +71,9 @@ function seed({ compose }, origin) {
       await db.schedule.createMany({ data: [0, 1].map(offset => ({
         userId: doctor.id, dayOfWeek: (startTime.getDay() + offset) % 7, startTime: "09:00", endTime: "12:00",
       })) });
+      // The proposed day after week five is closed. Its existing appointment must stay put until cancellation.
+      await db.dateOverride.create({ data: { userId: doctor.id, isBlocked: true,
+        date: new Date(Date.parse(date) + 36 * 86400000) } });
       const slot = { userId: doctor.id, serviceTypeId: service.id, date: new Date(date), startTime,
         endTime: new Date(+startTime + 1800000), totalPrice: 350000, dpAmount: 175000, paymentGateway: "MIDTRANS" };
       await db.booking.create({ data: { ...slot, id: expiredId, patientName: expiredName, patientPhone: "0000000001",
@@ -170,7 +173,7 @@ function expiredLedger({ sql }) {
     'owner', (SELECT id FROM users WHERE role = 'OWNER'),
     'visits', (SELECT count(*) FROM bookings))`));
   const { booking, receipts, refunds, reviews } = state;
-  assert.equal(state.visits, 6); // Two reviewed visits, a paid source and three weekly appointments.
+  assert.equal(state.visits, 9); // Two reviewed visits, a paid source and six weekly appointments.
   assert.deepEqual(state.occupants, [bookingId]);
   assert.ok(booking.payment_expired_at);
   assert.deepEqual([booking.status, booking.payment_status, booking.midtrans_review_reason, booking.total_price, booking.dp_amount],
@@ -258,7 +261,7 @@ async function verifyDashboard(page, receipts) {
   assert.equal((await card.locator(":scope > strong").innerText()).replace(/\s/g, ""), "Rp" + gross.toLocaleString("id-ID"));
 }
 
-test("payment reviews, waitlist contact ownership and weekly appointments survive clinic loss and signed retries on fresh HTTPS",
+test("payment reviews, waitlist ownership and series change history survive clinic loss and signed retries on fresh HTTPS",
   { timeout: 360000 }, async t => {
     const directory = await mkdtemp(join(tmpdir(), "nexcal-recovery-"));
     let setup;
@@ -288,8 +291,7 @@ test("payment reviews, waitlist contact ownership and weekly appointments surviv
       await notifyExpired();
       await closeExpiredVisit(page, origin);
       await notifySeries();
-      await prepareWeeklyVisits(page, origin, source, visit.date);
-      const weekly = weeklyLedger(source);
+      const weekly = await prepareWeeklyVisits(page, origin, source, visit.date);
       const expired = expiredLedger(source);
       assert.deepEqual(ledger(source), baseline);
       await verifyPrivateVisit(browser, origin, visit);
@@ -311,6 +313,7 @@ test("payment reviews, waitlist contact ownership and weekly appointments surviv
       assert.deepEqual(ledger(target), baseline);
       assert.deepEqual(expiredLedger(target), expired);
       assert.deepEqual(weeklyLedger(target), weekly);
+      t.diagnostic("Dua pemindahan dan dua pembatalan seri dipulihkan dengan identitas, persetujuan dan alasan yang sama.");
       startApp(target, setUpstream);
       assert.deepEqual(target.identifyDb(), fresh);
       t.diagnostic("PostgreSQL 16 baru dipulihkan dari arsip terverifikasi. Lima kuitansi, dua pengembalian dan kedua riwayat penutupan sesuai.");
@@ -321,10 +324,11 @@ test("payment reviews, waitlist contact ownership and weekly appointments surviv
       await verifyPrivateVisit(browser, origin, visit);
       assert.deepEqual(ledger(target), baseline);
       assert.deepEqual(expiredLedger(target), expired);
+      assert.deepEqual(weeklyLedger(target), weekly);
       await Promise.all([notify(), notify(), notifyExpired(), notifyExpired(), notifySeries(), notifySeries()]);
       await restored.reload();
       await verifyDashboard(restored, [...baseline.receipts, ...expired.receipts, ...weekly.receipts]);
-      await verifyRecoveredDesk(receptionist, origin, visit.date, { page: restored, name: owner.name });
+      await verifyRecoveredDesk(receptionist, origin, visit.date, { page: restored, name: owner.name }, weekly);
       await verifyClosedOverpayment({ ...fixture, page: restored });
       await verifyExpiredVisit(browser, origin);
       await restored.goto(origin + "/admin/bookings?payment=REVIEW");
@@ -334,6 +338,7 @@ test("payment reviews, waitlist contact ownership and weekly appointments surviv
       assert.deepEqual(final, baseline);
       assert.deepEqual(finalExpired, expired);
       assert.deepEqual(weeklyLedger(target), weekly);
+      t.diagnostic("Riwayat seri terbaca oleh resepsionis. Setelah webhook ulang, dua kuitansi awal tetap sama dan lunas Rp350.000.");
       await restored.goto(origin + "/admin/waitlist");
       const originalDesk = restored.getByRole("region", { name: "Antrean pasien" })
         .getByRole("listitem").filter({ hasText: contactPatient });
@@ -364,7 +369,8 @@ test("payment reviews, waitlist contact ownership and weekly appointments surviv
       t.diagnostic(JSON.stringify({ waitlist: weekly.queue.length, weeklyVisits: weekly.visits.length,
         openSlotContact: weekly.events.map(event => event.kind), otherDeskBlocked: true,
         seriesSource: seriesId, sourceReceipts: weekly.receipts.length, sourcePaid: weekly.source.total_price,
-        moved: 1, cancelled: 1, newReceipts: 0 }));
+        patientMoved: 1, patientCancelled: 1, seriesMoves: weekly.changes.filter(c => c.action === "MOVE").length,
+        seriesCancellations: weekly.changes.filter(c => c.action === "CANCEL").length, historyReadable: true, newReceipts: 0 }));
       t.diagnostic(JSON.stringify({ image: target.expectedImage, payment: final.booking.payment_status, closures: final.reviews.length,
         receipts: final.receipts.length, gross: final.gross, refunds: final.refunds.length,
         refunded: final.refunds[0].amount, net: final.net, excess: final.excess }));

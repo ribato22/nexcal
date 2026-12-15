@@ -273,6 +273,7 @@ model Booking {
   seriesSource       Booking?   @relation("WeeklyVisits", fields: [seriesSourceId], references: [id], onDelete: SetNull)
   seriesVisits       Booking[]  @relation("WeeklyVisits")
   seriesScheduledFor DateTime?  @map("series_scheduled_for") @db.Date
+  seriesChanges      SeriesChange[]
   transfers       BookingTransfer[]
   createdAt       DateTime      @default(now()) @map("created_at")
   updatedAt       DateTime      @updatedAt @map("updated_at")
@@ -297,6 +298,27 @@ enum BookingStatus {
   CANCELLED
   COMPLETED
   NO_SHOW
+}
+
+// A separate record per modified visit preserves the initial desk agreement.
+model SeriesChange {
+  id         String    @id @default(cuid())
+  batchId    String    @map("batch_id") @db.Uuid
+  bookingId  String    @map("booking_id")
+  booking    Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  actorId    String    @map("actor_id")
+  actorName  String    @map("actor_name")
+  action     String
+  agreedAt   DateTime  @map("agreed_at") @db.Timestamptz(3)
+  fromStart  DateTime  @map("from_start")
+  fromEnd    DateTime  @map("from_end")
+  toStart    DateTime? @map("to_start")
+  toEnd      DateTime? @map("to_end")
+  reason     String?   @db.VarChar(500)
+
+  @@unique([batchId, bookingId])
+  @@index([bookingId, agreedAt])
+  @@map("series_changes")
 }
 
 model BookingTransfer {

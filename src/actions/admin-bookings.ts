@@ -43,6 +43,7 @@ export interface BookingWithService {
   canTransferAtDesk: boolean;
   returnVisitServiceId: string | null;
   series?: { firstDate: string; earliest: string; sourceVersion: string };
+  seriesSourceId?: string;
   id: string;
   scheduleRevision: number;
   status: string;
@@ -84,6 +85,9 @@ export interface BookingWithService {
   transfers: {
     recordedAt: Date; recordedByName: string; fromProviderName: string; toProviderName: string;
     oldStart: Date; newStart: Date; patientAgreed: boolean; previousCalendarNeedsReview: boolean;
+  }[];
+  seriesChanges?: {
+    agreedAt: Date; actorName: string; fromStart: Date; toStart: Date | null; reason: string | null;
   }[];
 }
 
@@ -154,6 +158,11 @@ async function findBookingRows(
     select: {
       id: true,
       rescheduleCount: true,
+      seriesSource: { select: { id: true, user: { select: { organizationId: true } } } },
+      seriesChanges: canScheduleSeries && {
+        orderBy: [{ agreedAt: "desc" }, { id: "desc" }],
+        select: { agreedAt: true, actorName: true, fromStart: true, toStart: true, reason: true },
+      },
       updatedAt: true,
       status: true,
       confirmationRequested: true,
@@ -188,7 +197,7 @@ async function findBookingRows(
       },
       // OWNER sees provider name per booking
       user: {
-        select: { id: true, name: true, deactivatedAt: true, role: true },
+        select: { id: true, name: true, deactivatedAt: true, role: true, organizationId: true },
       },
     },
     orderBy: [{ startTime: order }, { id: "asc" }],
@@ -196,19 +205,22 @@ async function findBookingRows(
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
   return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentExpiredAt, paymentRefId, rescheduleCount, updatedAt,
-    midtransReviewReason, overpaymentReview, expiredDepositReview, ...booking }) => {
+    midtransReviewReason, overpaymentReview, expiredDepositReview, seriesSource, ...booking }) => {
     const amountRefunded = totalReceived(receipts.flatMap(row => row.refunds));
     const upcoming = ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now();
+    const { organizationId, ...user } = booking.user;
     const { id: serviceId, userId: serviceProviderId, isVirtual, ...serviceType } = booking.serviceType;
     const canBookReturn = serviceType.isActive && serviceProviderId === booking.user.id
       && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
-    return { ...booking, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
+    return { ...booking, user, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
       amountRefunded, overpaymentReview: overpaymentReview ?? null,
       expiredDepositReview: expiredDepositReview ?? null,
       expiredDepositState: owner && !expiredDepositReview && !overpaymentReview
         ? expiredDepositState({ ...booking, paymentDueAt, paymentExpiredAt, midtransReviewReason, receipts }, amountRefunded) : null,
       canCloseOverpayment: owner && !overpaymentReview && canCloseOverpayment({ ...booking, midtransReviewReason, receipts }, amountRefunded),
       scheduleRevision: rescheduleCount, returnVisitServiceId: canBookReturn ? serviceId : null,
+      ...(canScheduleSeries && upcoming && booking.status === "CONFIRMED" && organizationId &&
+        seriesSource?.user.organizationId === organizationId && { seriesSourceId: seriesSource.id }),
       ...(canScheduleSeries && canBookReturn && !isVirtual && ["CONFIRMED", "COMPLETED"].includes(booking.status) && {
         series: { ...seriesDefaults(booking.startTime), sourceVersion: updatedAt.toISOString() },
       }),
@@ -225,7 +237,7 @@ export async function getSeriesVisitDetail(sourceId: string, visitId: string) {
   if (!scope) return null;
   const [visit] = await findBookingRows({
     ...scope, id: visitId, seriesSource: { ...scope, id: sourceId },
-  }, "asc", false);
+  }, "asc", false, prisma, undefined, true);
   return visit ?? null;
 }
 
