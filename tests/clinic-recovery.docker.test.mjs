@@ -334,6 +334,10 @@ test("payment reviews, waitlist contact ownership and weekly appointments surviv
       assert.deepEqual(final, baseline);
       assert.deepEqual(finalExpired, expired);
       assert.deepEqual(weeklyLedger(target), weekly);
+      await restored.goto(origin + "/admin/waitlist");
+      const originalDesk = restored.getByRole("region", { name: "Antrean pasien" })
+        .getByRole("listitem").filter({ hasText: contactPatient });
+      await originalDesk.getByRole("button", { name: "Telepon pasien", exact: true }).waitFor();
       // Advance only the synthetic contact's timeline. Recovery must not renew the lease.
       target.sql(`UPDATE waitlist_events SET created_at = created_at - interval '16 minutes',
         expires_at = expires_at - interval '16 minutes' WHERE entry_id = 'recovery-contact'`);
@@ -342,6 +346,11 @@ test("payment reviews, waitlist contact ownership and weekly appointments surviv
         .getByRole("listitem").filter({ hasText: contactPatient });
       await contact.getByRole("button", { name: "Ambil alih", exact: true }).click();
       await contact.getByRole("button", { name: "Telepon pasien", exact: true }).waitFor();
+      // Keep the original screen open. The production image must sync without a manual refresh.
+      const handover = Date.now();
+      await originalDesk.getByText("Ditangani Resepsionis Simulasi", { exact: true }).waitFor({ timeout: 30_000 });
+      assert.equal(await originalDesk.locator("button, a[href^='tel:']").count(), 0);
+      t.diagnostic(`Penanganan tersinkron otomatis setelah pemulihan dalam ${Date.now() - handover} ms.`);
       assert.equal(target.sql(`SELECT count(*) FROM waitlist_entries w
         JOIN waitlist_events e ON e.id = w.last_event_id AND e.entry_id = w.id
         JOIN users u ON e.actor_id = u.id WHERE w.id = 'recovery-contact' AND e.kind = 'TAKEN_OVER'

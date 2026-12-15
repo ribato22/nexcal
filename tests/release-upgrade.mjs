@@ -734,6 +734,7 @@ try {
     "2.22.0": { next: "2.22.1", migrations: [] },
     "2.22.1": { next: "2.23.0", migrations: ["20261214190000_waitlist_contact"] },
     "2.23.0": { next: "2.23.1", migrations: [] },
+    "2.23.1": { next: "2.24.0", migrations: [] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -748,7 +749,7 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const hasWaitingList = ["2.22.0", "2.22.1", "2.23.0"].includes(before.version);
+  const hasWaitingList = ["2.22.0", "2.22.1", "2.23.0", "2.23.1"].includes(before.version);
   const checkClinicOperations = before.version === "2.21.0" || hasWaitingList;
   const closedBeforeUpgrade = before.version === "2.20.1" || checkClinicOperations;
   const concurrentRefund = before.version === "2.20.0" || closedBeforeUpgrade;
@@ -907,9 +908,10 @@ try {
   env.NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT = missingCheckout?.id ?? "";
   boot();
   const after = deployment();
-  // The 2.22 patch does not change the schema. Clinics can upgrade from either image.
+  // Patch releases in these lines do not change the schema.
   const upgrade = before.version === "2.22.0" && after.version === "2.23.0"
-    ? versions["2.22.1"] : versions[before.version];
+    ? versions["2.22.1"] : before.version === "2.23.0" && after.version === "2.24.0"
+      ? versions["2.23.1"] : versions[before.version];
   assert.equal(after.version, upgrade.next);
   assert.notEqual(after.version, before.version);
   assert.equal(after.imageId, toId);

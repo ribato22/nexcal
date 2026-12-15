@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.24.0
+
+- **Daftar tunggu** memeriksa jadwal mendatang dan petugas yang menangani pasien setiap 20 detik selama tab terlihat. Saat tab kembali aktif atau koneksi pulih, daftar diperiksa lagi. Tidak ada panggilan otomatis atau penahanan slot.
+- Isian **Tambah pasien** tetap tersimpan di formulir saat daftar diperbarui. Jika jadwal atau penanganan berubah saat konfirmasi, centang persetujuan dibatalkan. Periksa kembali pilihan pasien sebelum membuat reservasi.
+- Upgrade dari v2.23.1 tidak memerlukan migrasi baru. [Panduan upgrade](https://github.com/ribato22/nexcal/blob/v2.24.0/docs/upgrades.md#upgrade-from-2231-to-2240)
+
 ## 2.23.1
 
 - Uji pemulihan mingguan memeriksa riwayat penanganan daftar tunggu, petugas dan tenggat 15 menit. Tautan ke aktivitas terakhir yang hilang atau tertukar membuat uji gagal meski jumlah pasien masih sama. Tenggat yang sudah lewat tetap sah.

@@ -59,12 +59,23 @@ async function confirmConsent(view: Page, patient: string) {
   await dialog.getByRole("checkbox").check();
 }
 
+// Hold only the read response still. Writes must still reach the real server.
+async function freezeQueue(view: Page) {
+  const endpoint = "**/api/admin/waitlist*";
+  const current = await view.request.get(new URL("/api/admin/waitlist?page=1", view.url()).href);
+  assert.equal(current.status(), 200);
+  const snapshot = (route: Route) => route.fulfill({ response: current });
+  await view.route(endpoint, snapshot);
+  return () => view.unroute(endpoint, snapshot);
+}
+
 // A second tab of the same account must ask the server again before opening the phone app.
 async function releaseWithStaleTab(owner: Page) {
   const stale = await owner.context().newPage();
   try {
     await stale.goto(owner.url());
     await contact(stale).waitFor();
+    await freezeQueue(stale);
     assert.doesNotMatch(await stale.content(), /812345678|href="tel:/);
     await action(owner, "Lepaskan").click();
     await row(owner, "Ayu Simulasi").getByRole("button", { name: "Saya hubungi" }).waitFor();
@@ -93,7 +104,7 @@ async function releaseWithStaleTab(owner: Page) {
 }
 
 test("two receptionists coordinate a single contact and hand off a cancelled slot safely",
-  { timeout: 240_000 }, async t => {
+  { timeout: 300_000 }, async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Use a migrated disposable database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   process.env.TZ = "Asia/Jakarta";
@@ -176,12 +187,52 @@ test("two receptionists coordinate a single contact and hand off a cancelled slo
   assert.equal(await button("Buat reservasi").count(), 0);
   assert.equal(await contact(page).count(), 0);
   assert.equal(await prisma.booking.count({ where: { serviceTypeId } }), 1);
-  const cancelled = await prisma.booking.update({ where: { id: original.id }, data: { status: "CANCELLED" } });
-  await button("Perbarui").click();
-  await button("Saya hubungi").waitFor();
   const phone = await login(1);
   assert.notEqual(page.context(), phone.context());
   const pages = [page, phone];
+  const syncUrl = url + "/api/admin/waitlist?page=1";
+  const guest = await browser.newContext();
+  try { assert.equal((await guest.request.get(syncUrl)).status(), 403); }
+  finally { await guest.close(); }
+  await row(phone, "Ayu Simulasi").getByText("Masih penuh").waitFor();
+  const cancelled = await prisma.booking.update({ where: { id: original.id }, data: { status: "CANCELLED" } });
+  const cancelledAt = Date.now();
+  await Promise.all(pages.map(async view => {
+    await action(view, "Saya hubungi").waitFor({ timeout: 30_000 });
+    t.diagnostic(`Slot terbuka otomatis pada lebar ${view.viewportSize()?.width} px dalam ${Date.now() - cancelledAt} ms`);
+  }));
+  const snapshot = await page.request.get(syncUrl);
+  assert.equal(snapshot.status(), 200);
+  assert.match(snapshot.headers()["cache-control"], /no-store/);
+  assert.doesNotMatch(await snapshot.text(), /812345678|tel:/);
+  // A network interruption cannot erase a draft, submit it or re-enable stale actions.
+  await button("Tambah pasien").click();
+  await dialog.getByLabel("Nama pasien").fill("Draf Uji");
+  await dialog.getByLabel("Nomor telepon").fill("081234567804");
+  await page.context().setOffline(true);
+  await dialog.getByText(/Koneksi terputus/).waitFor({ timeout: 5000 });
+  await capture(page, "waitlist-draft-offline.png");
+  await page.context().setOffline(false);
+  await dialog.getByText(/Koneksi terputus/).waitFor({ state: "hidden", timeout: 10000 });
+  assert.equal(await dialog.getByLabel("Nama pasien").inputValue(), "Draf Uji");
+  assert.equal(await dialog.getByLabel("Nomor telepon").inputValue(), "081234567804");
+  await dialog.getByLabel("Praktisi dan layanan").selectOption(serviceTypeId);
+  await prisma.serviceType.update({ where: { id: serviceTypeId }, data: { isActive: false } });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await dialog.getByText(/Layanan tidak tersedia lagi/).waitFor({ timeout: 10000 });
+  assert.equal(await dialog.getByLabel("Nama pasien").inputValue(), "Draf Uji");
+  assert.ok(await button("Masukkan ke daftar").isDisabled());
+  await prisma.serviceType.update({ where: { id: serviceTypeId }, data: { isActive: true } });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await dialog.getByText(/Layanan tidak tersedia lagi/).waitFor({ state: "hidden", timeout: 10000 });
+  await dialog.getByRole("button", { name: "Batal" }).click();
+  assert.equal(await prisma.waitlistEntry.count({ where: members }), 3);
+  await page.route("**/api/admin/waitlist*", route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.getByText(/Gagal memperbarui antrean/).waitFor({ timeout: 5000 });
+  assert.ok(await button("Saya hubungi").isDisabled());
+  await button("Coba lagi").click();
+  await page.getByText(/Gagal memperbarui antrean/).waitFor({ state: "hidden", timeout: 5000 });
   for (const view of pages) {
     await row(view, "Ayu Simulasi").getByRole("button", { name: "Saya hubungi" }).waitFor();
     assert.equal(await action(view, "Saya hubungi").count(), 1);
@@ -216,14 +267,16 @@ test("two receptionists coordinate a single contact and hand off a cancelled slo
   await action(first, "Menunggu jawaban").click();
   await action(first, "Menunggu jawaban").waitFor({ state: "hidden" });
   await row(first, "Ayu Simulasi").getByText(/Menunggu jawaban/).waitFor();
+  await observer.getByText("Menunggu jawaban", { exact: true }).waitFor({ timeout: 30_000 });
   await confirmConsent(first, "Ayu Simulasi");
   const waiting = await currentEvent();
   assert.notEqual(waiting.id, firstEvent.id);
   assert.equal(await prisma.booking.count({ where: { serviceTypeId, status: "CONFIRMED" } }), 0);
 
   // Move only this test contact's deadline instead of sleeping. The first browser still has a checked consent box.
+  const resume = await freezeQueue(first);
   await prisma.waitlistEvent.update({ where: { id: waiting.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
-  await action(other, "Perbarui").click();
+  await other.evaluate(() => window.dispatchEvent(new Event("focus")));
   await action(other, "Ambil alih").click();
   await contact(other).waitFor();
   const takeover = await currentEvent();
@@ -231,6 +284,7 @@ test("two receptionists coordinate a single contact and hand off a cancelled slo
   assert.doesNotMatch(await queue(other).innerHTML(), /812345678|href="tel:/);
   await action(first, "Simpan reservasi").click();
   await alert(first).waitFor();
+  await resume();
   assert.deepEqual(await currentEvent(), takeover);
   assert.equal(await prisma.booking.count({ where: { serviceTypeId } }), 1);
   assert.equal(await prisma.waitlistEntry.count({ where: members }), 3);
@@ -249,6 +303,25 @@ test("two receptionists coordinate a single contact and hand off a cancelled slo
   await row(other, "Bima Simulasi").getByRole("button", { name: "Telepon pasien" }).waitFor();
   assert.doesNotMatch(await queue(other).innerHTML(), /812345678|href="tel:/);
   await confirmConsent(other, "Bima Simulasi");
+  // A regular booking takes priority even if the consent box is already checked.
+  const publicVisit = await prisma.booking.create({ data: { ...appointment,
+    patientName: "Pasien lain", patientPhone: "0000000001" } });
+  const review = other.getByRole("dialog", { name: "Buat reservasi" });
+  await review.getByText(/Jadwal atau penanganan berubah/).waitFor({ timeout: 30_000 });
+  assert.equal(await review.getByRole("checkbox").isChecked(), false);
+  assert.equal(await other.getByText(/Anda menangani pasien ini/).count(), 0);
+  assert.equal(await action(other, "Simpan reservasi").isDisabled(), true);
+  assert.equal(await contact(other).count(), 0);
+  assert.deepEqual(await prisma.booking.findUnique({ where: { id: publicVisit.id } }), publicVisit);
+  assert.equal(await prisma.waitlistEntry.count({ where: members }), 2);
+  assert.equal(await prisma.paymentReceipt.count({ where: { booking: { serviceTypeId } } }), 0);
+  await capture(other, "waitlist-sync-conflict.png");
+  await prisma.booking.update({ where: { id: publicVisit.id }, data: { status: "CANCELLED" } });
+  await other.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await contact(other).waitFor();
+  assert.equal(await action(other, "Simpan reservasi").isDisabled(), true);
+  await review.getByRole("button", { name: "Batal" }).click();
+  await confirmConsent(other, "Bima Simulasi");
   await action(other, "Simpan reservasi").click();
   await other.getByText("Reservasi sudah dibuat.", { exact: true }).waitFor();
   await row(other, "Citra Simulasi").getByText("Masih penuh", { exact: true }).waitFor();
@@ -264,11 +337,11 @@ test("two receptionists coordinate a single contact and hand off a cancelled slo
   await action(other, "Keluarkan dari daftar").click();
   await other.getByText("Belum ada pasien yang menunggu.", { exact: true }).waitFor();
   assert.equal(await prisma.waitlistEntry.count({ where: members }), 0);
-  assert.equal(await prisma.booking.count({ where: { serviceTypeId } }), 2);
+  assert.equal(await prisma.booking.count({ where: { serviceTypeId } }), 3);
   const audit = await prisma.waitlistEvent.findMany({ where: members, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
   assert.deepEqual(audit.map(event => event.kind),
     ["CLAIMED", "WAITING", "TAKEN_OVER", "RELEASED", "CLAIMED", "DECLINED", "CLAIMED", "BOOKED", "REMOVED"]);
-  await first.reload();
+  await first.getByText("Belum ada pasien yang menunggu.", { exact: true }).waitFor({ timeout: 30_000 });
   for (const view of pages) {
     const history = await view.getByRole("region", { name: "Aktivitas terbaru" }).innerText();
     assert.match(history, /Pasien menolak/);
@@ -277,4 +350,9 @@ test("two receptionists coordinate a single contact and hand off a cancelled slo
   }
   await capture(page, "waitlist-history-desktop.png");
   await capture(phone, "waitlist-history-hp.png");
+  // Membership must be rechecked on every sync even with a valid login cookie.
+  await prisma.user.update({ where: { id: desks[1].id }, data: { deactivatedAt: new Date() } });
+  const forbidden = await phone.request.get(syncUrl);
+  assert.equal(forbidden.status(), 403);
+  assert.equal(await forbidden.text(), "");
 });

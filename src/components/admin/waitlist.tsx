@@ -3,10 +3,10 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
-import { addToWaitlist, bookFromWaitlist, removeFromWaitlist, resolveWaitlistPhone, updateWaitlistContact, waitlistTimes, type readWaitlist } from "@/actions/waitlist";
+import { addToWaitlist, bookFromWaitlist, removeFromWaitlist, resolveWaitlistPhone, updateWaitlistContact, waitlistTimes } from "@/actions/waitlist";
+import { useWaitlistSync, type Queue } from "./use-waitlist-sync";
 import { OperationsDialog } from "./operations-dialog";
 
-type Queue = NonNullable<Awaited<ReturnType<typeof readWaitlist>>>;
 type Entry = Queue["entries"][number];
 type Choice = { kind: "add" } | { kind: "remove" | "book" | "decline"; entry: Entry };
 type ContactAction = "claim" | "wait" | "release";
@@ -27,20 +27,24 @@ const submitted = {
 const disconnected = "Koneksi terputus. Perbarui daftar sebelum mencoba lagi.";
 const expired = "Waktu penanganan habis. Periksa daftar terbaru sebelum menghubungi pasien.";
 
-export function Waitlist({ data }: { data: Queue }) {
+export function Waitlist({ data: initial }: { data: Queue }) {
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
+  const { data, syncError, retry } = useWaitlistSync(initial, refreshing);
+  const offline = !!syncError;
   const [choice, setChoice] = useState<Choice | null>(null);
-  const [notice, setNotice] = useState({ message: "", failed: false });
+  const [notice, setNotice] = useState({ message: "", failed: false, handling: "" });
   const [expiredThrough, setExpiredThrough] = useState(0);
   const clockOffset = useRef(0);
   const calling = useRef(false);
   const serverTime = useCallback(() => Date.now() + clockOffset.current, []);
   const { entries, page, pageCount, past, total } = data;
   const href = (number: number) => "/admin/waitlist?page=" + number + (past ? "&past=1" : "");
-  function refresh(message = "", failed = false) {
+  const relevant = !notice.handling || entries.some(entry => entry.id === notice.handling &&
+    entry.state === "available" && entry.contact?.mine && entry.contact.expiresAt > expiredThrough);
+  function refresh(message = "", failed = false, handling = "") {
     setChoice(null);
-    setNotice({ message, failed });
+    setNotice({ message, failed, handling });
     startRefresh(() => router.refresh());
   }
 
@@ -48,7 +52,7 @@ export function Waitlist({ data }: { data: Queue }) {
     startRefresh(async () => {
       try {
         const result = await updateWaitlistContact({ entryId: entry.id, revision: entry.revision, action });
-        if (result.success) refresh(submitted[action]);
+        if (result.success) refresh(submitted[action], false, action === "release" ? "" : entry.id);
         else refresh(result.error, true);
       } catch {
         refresh(disconnected, true);
@@ -57,7 +61,7 @@ export function Waitlist({ data }: { data: Queue }) {
   }
 
   function callPatient(entry: Entry, trigger: HTMLButtonElement) {
-    if (calling.current || refreshing || !entry.contact?.mine || entry.state !== "available") return;
+    if (calling.current || refreshing || offline || !entry.contact?.mine || entry.state !== "available") return;
     const { expiresAt } = entry.contact;
     if (serverTime() >= expiresAt) return refresh(expired, true);
     calling.current = true;
@@ -91,8 +95,8 @@ export function Waitlist({ data }: { data: Queue }) {
       setExpiredThrough(now);
       setChoice(current => current && current.kind !== "add" && current.entry.contact &&
         current.entry.contact.expiresAt <= now ? null : current);
-      setNotice({ message: expired, failed: true });
-      startRefresh(() => router.refresh());
+      setNotice({ message: expired, failed: true, handling: "" });
+      if (!document.hidden && navigator.onLine) startRefresh(() => router.refresh());
     }
     const timer = window.setTimeout(checkExpiry, Math.max(0, next - serverTime()));
     document.addEventListener("visibilitychange", checkExpiry);
@@ -113,14 +117,15 @@ export function Waitlist({ data }: { data: Queue }) {
         <p>Pilih “Saya hubungi” sebelum menelepon pasien. Jadwal tetap terbuka sampai reservasi disimpan.</p>
       </div>
       <div className="waitlist-actions">
-        <button className="ops-detail-trigger" disabled={refreshing} onClick={() => refresh()}>
-          {refreshing ? "Memeriksa…" : "Perbarui"}
+        <button className="ops-detail-trigger" disabled={refreshing} onClick={offline ? retry : () => refresh()}>
+          {refreshing ? "Memeriksa…" : offline ? "Coba lagi" : "Perbarui"}
         </button>
-        {!past && <button className="ops-primary" disabled={refreshing || !data.services.length}
+        {!past && <button className="ops-primary" disabled={refreshing || offline || !data.services.length}
           onClick={() => setChoice({ kind: "add" })}>Tambah pasien</button>}
       </div>
     </header>
-    {notice.message && <p className={notice.failed ? "ops-notice danger" : "ops-notice"}
+    {offline && <p role="alert" className="ops-notice danger">{syncError}</p>}
+    {!offline && relevant && notice.message && <p className={notice.failed ? "ops-notice danger" : "ops-notice"}
       role={notice.failed ? "alert" : "status"}>{notice.message}</p>}
     {!past && !data.services.length && <p className="ops-notice">Belum ada layanan tatap muka yang aktif.</p>}
     <section className="ops-sheet" aria-label="Antrean pasien" aria-busy={refreshing}>
@@ -134,7 +139,7 @@ export function Waitlist({ data }: { data: Queue }) {
         <strong>{past ? "Tidak ada jadwal yang lewat." : "Belum ada pasien yang menunggu."}</strong>
         {!past && <p>Pasien bisa masuk daftar tunggu saat jam pilihannya penuh.</p>}
       </div> : <ol>
-        {entries.map(entry => <WaitlistRow key={entry.id} entry={entry} refreshing={refreshing} onCall={callPatient}
+        {entries.map(entry => <WaitlistRow key={entry.id} entry={entry} refreshing={refreshing || offline} onCall={callPatient}
           expiredThrough={expiredThrough} onContact={contact} onChoose={setChoice} />)}
       </ol>}
       {pageCount > 1 && <nav className="ops-booking-pages" aria-label="Halaman daftar tunggu">
@@ -152,7 +157,7 @@ export function Waitlist({ data }: { data: Queue }) {
           <div>Jadwal {event.slot}<span>{event.serviceName}</span></div>
         </li>)}</ol>}
     </section>
-    {choice && <WaitlistDialog choice={choice} data={data} onCancel={() => setChoice(null)}
+    {choice && <WaitlistDialog choice={choice} data={data} syncError={syncError} onCancel={() => setChoice(null)}
       onStale={message => refresh(message, true)}
       onSaved={() => refresh(submitted[choice.kind])} />}
   </div>;
@@ -210,13 +215,30 @@ function WaitlistRow({ entry, refreshing, expiredThrough, onCall, onContact, onC
   </li>;
 }
 
-function WaitlistDialog({ data, choice, onCancel, onSaved, onStale }: {
-  data: Queue; choice: Choice; onCancel: () => void; onSaved: () => void; onStale: (message: string) => void;
+function selectionChanged(choice: Choice, queue: Queue) {
+  if (choice.kind === "add") return false;
+  const old = choice.entry;
+  const current = queue.entries.find(row => row.id === old.id);
+  if (!current || current.revision !== old.revision) return true;
+  if (choice.kind === "remove") return !!current.contact;
+  if (!current.contact?.mine || current.state !== "available") return true;
+  return current.price !== old.price || current.providerId !== old.providerId ||
+    current.serviceName !== old.serviceName || current.providerName !== old.providerName ||
+    current.duration !== old.duration || current.time !== old.time || current.date !== old.date;
+}
+
+function WaitlistDialog({ data, choice, syncError, onCancel, onSaved, onStale }: {
+  data: Queue; choice: Choice; syncError: string; onCancel: () => void; onSaved: () => void; onStale: (message: string) => void;
 }) {
+  const offline = !!syncError;
   const [saving, startSaving] = useTransition();
   const [error, setError] = useState("");
   const [agreed, setAgreed] = useState(false);
+  // A slot becoming free again must never revive a previously checked consent.
+  const [stale, setStale] = useState(false);
+  if (!stale && selectionChanged(choice, data)) setStale(true);
   const [serviceId, setServiceId] = useState("");
+  const missingService = !!serviceId && !data.services.some(service => service.id === serviceId);
   const [date, setDate] = useState(data.today);
   const [time, setTime] = useState("");
   const [slots, setSlots] = useState<Awaited<ReturnType<typeof waitlistTimes>> | null>(null);
@@ -237,7 +259,7 @@ function WaitlistDialog({ data, choice, onCancel, onSaved, onStale }: {
     setSlots(null);
     setError("");
   }
-  const times = slots?.success ? slots.times : [];
+  const times = !missingService && slots?.success ? slots.times : [];
   const loading = serviceId && date && !slots;
   const title = headings[choice.kind];
   return <OperationsDialog label={title} onClose={onCancel}>
@@ -246,6 +268,7 @@ function WaitlistDialog({ data, choice, onCancel, onSaved, onStale }: {
       <section>
         <form onSubmit={event => {
           event.preventDefault();
+          if (stale || offline || saving || missingService) return;
           const form = new FormData(event.currentTarget);
           setError("");
           startSaving(async () => {
@@ -307,16 +330,19 @@ function WaitlistDialog({ data, choice, onCancel, onSaved, onStale }: {
           {entry && choice.kind === "book" && <>
             <strong className="ops-transfer-payment">{entry.price > 0 ? "Bayar di kasir Rp" + entry.price.toLocaleString("id-ID") : "Gratis"}</strong>
             <label className="ops-transfer-consent">
-              <input type="checkbox" checked={agreed} required disabled={saving} onChange={event => setAgreed(event.target.checked)} />
+              <input type="checkbox" checked={!stale && agreed} required disabled={saving || offline || stale} onChange={event => setAgreed(event.target.checked)} />
               Pasien menyetujui jadwal dan biaya ini.
             </label>
           </>}
           {choice.kind === "remove" && <p>Pasien akan kehilangan urutan antrean. Reservasi lain tetap berlaku.</p>}
           {choice.kind === "decline" && <p>Catat hanya jika pasien sudah menolak jam ini. Pasien akan keluar dari antrean ini dan giliran beralih ke pasien berikutnya.</p>}
-          {error && <p role="alert" className="ops-notice danger">{error}</p>}
+          {(offline || stale || missingService || error) && <p role="alert" className="ops-notice danger">
+            {syncError || (stale ? "Jadwal atau penanganan berubah. Tutup formulir dan periksa antrean terbaru."
+              : missingService ? "Layanan tidak tersedia lagi. Pilih layanan lain." : error)}
+          </p>}
           <div className="waitlist-actions">
             <button type="button" className="ops-detail-trigger" onClick={onCancel} disabled={saving}>Batal</button>
-            <button type="submit" className="ops-primary" disabled={saving || (choice.kind === "add" && !time) || (choice.kind === "book" && !agreed)}>
+            <button type="submit" className="ops-primary" disabled={saving || offline || stale || missingService || (choice.kind === "add" && !time) || (choice.kind === "book" && !agreed)}>
               {saving ? "Menyimpan…" : submitLabels[choice.kind]}
             </button>
           </div>
