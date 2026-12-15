@@ -1,5 +1,12 @@
 # NexCal changelog
 
+## 2.27.0
+
+- Pemilik dan resepsionis dapat meninjau jadwal seri, mencetaknya, menyalin teks, atau membagikannya melalui perangkat. Ringkasan tidak menyertakan kontak pasien, tautan pribadi, atau catatan internal.
+- NexCal memeriksa ulang jadwal sebelum dicetak, disalin, atau dibagikan. Jika jadwal berubah, periksa versi terbaru sebelum melanjutkan.
+- Pratinjau menutupi daftar reservasi lain dan membatasi cetakan ke jadwal pasien yang dipilih, termasuk pada browser tanpa dukungan CSS `:has()`.
+- Upgrade dari v2.26.0 tidak memerlukan migrasi basis data. [Panduan upgrade dan rollback](https://github.com/ribato22/nexcal/blob/v2.27.0/docs/upgrades.md#upgrade-from-2260-to-2270)
+
 ## 2.26.0
 
 - Saat membuat kunjungan mingguan, petugas dapat mencatat persetujuan pengingat WhatsApp secara terpisah. Pilihan ini awalnya kosong. Hanya kunjungan terpilih yang memenuhi batas waktu pengingat yang disertakan.

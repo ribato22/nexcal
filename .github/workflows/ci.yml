@@ -178,9 +178,9 @@ jobs:
         run: node --test tests/clinic-recovery.docker.test.mjs
       - name: Upgrade a clinic and restore its series history from a backup
         env:
-          PREVIOUS_VERSION: '2.25.1'
-          PREVIOUS_REVISION: 5ccb06cee714eff89a2309c5df34699fb9913823
-          PREVIOUS_ARCHIVE_SHA256: a02e3bba101f980e1922ebf966cad707e72cf46acd16de3f1c459971de3886d8
+          PREVIOUS_VERSION: '2.26.0'
+          PREVIOUS_REVISION: d69d6fc7f1b5ede9c6863834e81293e326e28355
+          PREVIOUS_ARCHIVE_SHA256: 632cad315ed15df594109d44ccfad83ab1b158046b42fc36626c06245e8ad282
         shell: bash
         run: |
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"
