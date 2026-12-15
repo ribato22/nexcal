@@ -44,6 +44,7 @@ export interface BookingWithService {
   returnVisitServiceId: string | null;
   series?: { firstDate: string; earliest: string; sourceVersion: string };
   seriesSourceId?: string;
+  seriesSummaryIds?: string[];
   id: string;
   scheduleRevision: number;
   status: string;
@@ -159,6 +160,7 @@ async function findBookingRows(
       id: true,
       rescheduleCount: true,
       seriesSource: { select: { id: true, user: { select: { organizationId: true } } } },
+      _count: canScheduleSeries && { select: { seriesVisits: true } },
       seriesChanges: canScheduleSeries && {
         orderBy: [{ agreedAt: "desc" }, { id: "desc" }],
         select: { agreedAt: true, actorName: true, fromStart: true, toStart: true, reason: true },
@@ -205,10 +207,16 @@ async function findBookingRows(
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
   return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentExpiredAt, paymentRefId, rescheduleCount, updatedAt,
-    midtransReviewReason, overpaymentReview, expiredDepositReview, seriesSource, ...booking }) => {
+    midtransReviewReason, overpaymentReview, expiredDepositReview, seriesSource, _count, ...booking }) => {
     const amountRefunded = totalReceived(receipts.flatMap(row => row.refunds));
     const upcoming = ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now();
     const { organizationId, ...user } = booking.user;
+    // A follow-up can itself be the starting point of a separate series.
+    const seriesSummaryIds: string[] = [];
+    if (canScheduleSeries && organizationId) {
+      if (seriesSource?.user.organizationId === organizationId) seriesSummaryIds.push(seriesSource.id);
+      if (_count?.seriesVisits) seriesSummaryIds.push(booking.id);
+    }
     const { id: serviceId, userId: serviceProviderId, isVirtual, ...serviceType } = booking.serviceType;
     const canBookReturn = serviceType.isActive && serviceProviderId === booking.user.id
       && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
@@ -219,6 +227,7 @@ async function findBookingRows(
         ? expiredDepositState({ ...booking, paymentDueAt, paymentExpiredAt, midtransReviewReason, receipts }, amountRefunded) : null,
       canCloseOverpayment: owner && !overpaymentReview && canCloseOverpayment({ ...booking, midtransReviewReason, receipts }, amountRefunded),
       scheduleRevision: rescheduleCount, returnVisitServiceId: canBookReturn ? serviceId : null,
+      ...(seriesSummaryIds.length > 0 && { seriesSummaryIds }),
       ...(canScheduleSeries && upcoming && booking.status === "CONFIRMED" && organizationId &&
         seriesSource?.user.organizationId === organizationId && { seriesSourceId: seriesSource.id }),
       ...(canScheduleSeries && canBookReturn && !isVirtual && ["CONFIRMED", "COMPLETED"].includes(booking.status) && {

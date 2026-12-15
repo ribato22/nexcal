@@ -1,0 +1,103 @@
+.ops-dialog:has(> .series-summary) {
+  width: min(43rem, calc(100% - 1.25rem));
+  overflow: hidden;
+}
+/* Staff may turn this screen toward the patient. Hide every other booking behind it. */
+.ops-dialog:has(> .series-summary)::backdrop { background: var(--nc-canvas, Canvas); }
+.ops-dialog > .series-summary {
+  --gutter: clamp(1rem, 4vw, 1.7rem);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(90dvh - 2px);
+  overflow-wrap: anywhere;
+}
+.series-summary .ops-detail-close {
+  position: absolute;
+  top: .45rem;
+  right: .6rem;
+  background: var(--nc-surface);
+}
+.series-summary .ops-detail-close:hover { background: var(--nc-soft); }
+.series-summary-sheet {
+  padding: 1.15rem var(--gutter) 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: .91rem;
+}
+.series-summary-sheet > :is(h2, p) { padding-right: 2.5rem; }
+:is(.series-summary-sheet, .series-summary-print) h2 {
+  margin: .3rem 0;
+  font-size: 1.35em;
+  font-weight: 650;
+  line-height: 1.25;
+}
+.series-summary-sheet p, .series-summary footer p {
+  font-size: .85rem;
+  line-height: 1.5;
+  color: var(--nc-muted);
+}
+:is(.series-summary-sheet, .series-summary-print) > p:first-child { font-weight: 650; color: var(--nc-accent); }
+:is(.series-summary-sheet, .series-summary-print) ol { margin-top: 1rem; }
+.series-summary-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: .45rem 1rem;
+  border-top: 1px solid var(--nc-line);
+  padding: .85rem 0;
+  break-inside: avoid;
+}
+.series-summary-entry > div + div { text-align: right; }
+.series-summary footer {
+  border-top: 1px solid var(--nc-line);
+  padding: .75rem var(--gutter) 1rem;
+}
+.series-summary footer div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  justify-content: end;
+  margin-top: .6rem;
+}
+.series-summary footer button {
+  min-height: 44px;
+  padding: .45rem .85rem;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.series-summary footer button:not(.ops-primary), .series-summary textarea {
+  border-radius: 9px;
+  border: 1px solid var(--nc-control-line);
+}
+.series-summary footer button:disabled { opacity: .6; }
+.series-summary textarea { width: 100%; margin-top: .5rem; padding: .4rem; }
+.series-summary-print { display: none; }
+
+@media screen and (max-width: 36rem) {
+  .series-summary-entry { grid-template-columns: minmax(0, 1fr); }
+  .series-summary-entry > div + div {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: .25rem .75rem;
+    text-align: left;
+    font-size: .85rem;
+  }
+  .series-summary footer button { flex: 1 1 auto; }
+  .series-summary footer .ops-primary { flex-grow: 2; }
+}
+
+/* Keep the admin table and every other patient out of print and PDF output.
+   Use normal flow so a long schedule can span multiple pages. */
+@media print {
+  body:has(> .series-summary-print) { background: white; color: black; }
+  body:has(> .series-summary-print) > :not(.series-summary-print) { display: none !important; }
+  .series-summary-print {
+    display: block;
+    --nc-accent: black;
+    --nc-danger: black;
+    --nc-line: #aaa;
+    font-size: 10pt;
+    overflow-wrap: anywhere;
+  }
+  .series-summary-entry { padding: 6pt 0; }
+}
