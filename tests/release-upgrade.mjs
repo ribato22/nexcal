@@ -159,6 +159,35 @@ function restoreFixtureBackup(expected) {
   } finally { rmSync(backups, { recursive: true, force: true }); }
 }
 
+async function prepareWhatsAppHandoff(page, ownerId) {
+  // The failed reminder enters the ordinary follow-up queue without sending a message.
+  sql(`INSERT INTO booking_reminders (booking_id, status, scheduled_for, next_attempt_at, failure_reason)
+    VALUES ('${bookingId}', 'FAILED', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'restore_review')`);
+  const url = origin + "/admin/notifications?filter=reminder";
+  await page.goto(url);
+  const issue = page.getByRole("article").filter({ has: page.getByRole("heading", { name: patient, exact: true }) });
+  const action = name => issue.getByRole("button", { name, exact: true });
+  await action("Saya tangani").click();
+  await action("Tinjau").click();
+  await action("Serahkan ke antrean").click();
+  await action("Saya tangani").click();
+  await action("Tinjau").waitFor();
+  const read = () => JSON.parse(sql(`SELECT json_agg(e ORDER BY e.id)
+    FROM whatsapp_handling_events e JOIN whatsapp_follow_ups f ON f.id = e.follow_up_id
+    WHERE f.booking_id = '${bookingId}' AND f.kind = 'reminder' AND f.reviewed_at IS NULL`));
+  const history = read();
+  assert.deepEqual(history.map(event => event.action), ["claim", "release", "claim"]);
+  assert.ok(history.every(event => event.actor_id === ownerId));
+  return async () => {
+    assert.deepEqual(read(), history);
+    await page.goto(url);
+    await action("Tinjau").waitFor();
+    await issue.getByText("Riwayat penanganan", { exact: true }).click();
+    assert.equal(await issue.getByRole("listitem").count(), history.length);
+    console.log(JSON.stringify({ phase: "recovered-handoff", events: history.length, sameOwner: true, open: true }));
+  };
+}
+
 async function verifyUpgradedSeriesBackup(baseline, boot) {
   const visits = weeklyVisits();
   const history = seriesAudit();
@@ -862,6 +891,7 @@ try {
     "2.27.0": { next: "2.27.1", migrations: ["20261215170000_whatsapp_restore_guard"] },
     "2.27.1": { next: "2.28.0", migrations: ["20261215173000_whatsapp_follow_ups"] },
     "2.28.0": { next: "2.28.1", migrations: [] },
+    "2.28.1": { next: "2.29.0", migrations: ["20261215210000_whatsapp_handling"] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -876,7 +906,7 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkSeriesManagement = ["2.24.0", "2.25.0", "2.25.1", "2.26.0", "2.27.0", "2.27.1", "2.28.0"].includes(before.version);
+  const checkSeriesManagement = ["2.24.0", "2.25.0", "2.25.1", "2.26.0", "2.27.0", "2.27.1", "2.28.0", "2.28.1"].includes(before.version);
   const hasWaitingList = checkSeriesManagement || ["2.22.0", "2.22.1", "2.23.0", "2.23.1"].includes(before.version);
   const checkClinicOperations = before.version === "2.21.0" || hasWaitingList;
   const closedBeforeUpgrade = before.version === "2.20.1" || checkClinicOperations;
@@ -1065,11 +1095,14 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
-  if (["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
+  if (["2.27.1", "2.28.0", "2.28.1", "2.29.0"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
     assert.equal(sql("SELECT count(*) FROM whatsapp_restored_pending"), "0", "A live upgrade must keep pending messages active");
   }
-  if (["2.28.0", "2.28.1"].includes(after.version)) {
+  if (after.version === "2.29.0") {
+    assert.equal(sql("SELECT count(*) FROM whatsapp_handling_events"), "0", "Upgrades must not assign a case to a staff member");
+  }
+  if (["2.28.0", "2.28.1", "2.29.0"].includes(after.version)) {
     const issues = sql("SELECT count(*) FROM whatsapp_follow_ups WHERE reviewed_at IS NULL");
     assert.equal(issues, sql(`SELECT (SELECT count(*) FROM booking_reminders WHERE status = 'FAILED') +
       (SELECT count(*) FROM booking_lifecycle_jobs WHERE channel = 'whatsapp' AND kind <> 'skip'
@@ -1287,7 +1320,11 @@ try {
     console.log(JSON.stringify({ phase: "refund-method", gross: baseline.gross, receipts: baseline.receipts.length,
       legacyRefund: entries[0].amount, method: entries[0].method, cashRefund: entries[1].amount, net: baseline.gross - 75000 }));
   }
-  if (checkSeriesManagement) await verifyUpgradedSeriesBackup(baseline, boot);
+  if (checkSeriesManagement) {
+    const checkHandoff = after.version === "2.29.0" && await prepareWhatsAppHandoff(reportPage, originalOwner.id);
+    await verifyUpgradedSeriesBackup(baseline, boot);
+    if (checkHandoff) await checkHandoff();
+  }
 } finally {
   try { await browser?.close(); }
   finally {

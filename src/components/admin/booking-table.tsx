@@ -15,6 +15,7 @@ import { BookingSeriesDialog } from "./booking-series-dialog";
 import { SeriesManagementDialog } from "./series-management-dialog";
 import { SeriesSummaryButton } from "./series-summary";
 import { MidtransCheckoutLink } from "./midtrans-checkout-link";
+import { eventLabels, notificationLabel } from "./notification-labels";
 import type { CashierMethod } from "@prisma/client";
 import type { VisitDayFilter } from "@/actions/admin-bookings";
 
@@ -288,6 +289,14 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
           {transfer.patientAgreed && <p>Persetujuan pasien tercatat.</p>}
           {transfer.previousCalendarNeedsReview && <p>Periksa acara pada kalender praktisi sebelumnya.</p>}
         </li>)}</ul></section>}
+      {booking.whatsappHandlingEvents && booking.whatsappHandlingEvents.length > 0 &&
+        <section><details>
+          <summary className="ops-detail-trigger">Penanganan WhatsApp sebelumnya</summary>
+          <ul className="ops-transfer-history">{booking.whatsappHandlingEvents.map(event => <li key={event.id}>
+            <strong>{event.actorName} {eventLabels[event.action]}</strong>
+            <p>{notificationLabel(event.kind)} · {reminderTimestamp(event.at, timeZone)}</p>
+          </li>)}</ul>
+        </details></section>}
       <section><h3>Pengingat WhatsApp</h3><WhatsAppReminder booking={booking} timeZone={timeZone} />
         {reminder?.lastSentAt && reminder.lastSentFor && +reminder.lastSentFor !== +booking.startTime &&
           <p className="ops-reminder-history">Pengingat sudah terkirim untuk jadwal sebelumnya ({reminderTimestamp(reminder.lastSentFor, timeZone)}).</p>}
@@ -317,8 +326,8 @@ function BookingStatus({ booking }: { booking: BookingWithService }) {
       if (job.state === "pending") return <small key={job.channel}>{channel} dalam antrean</small>;
       return <div key={job.channel}>
         <small>{integrationMessages[job.reason ?? ""] ?? `${channel} perlu diperiksa.`}</small>
-        {job.state === "failed" && <button type="button" disabled={working} onClick={() => start(async () => {
-          const ok = await retryDeliveryAction(booking.id, job.channel, job.followUpId);
+        {job.handledBy ? <small>Terakhir ditangani {job.handledBy}.</small> : job.state === "failed" && <button type="button" disabled={working} onClick={() => start(async () => {
+          const ok = await retryDeliveryAction(booking.id, job.channel, job.followUpId, job.followUpRevision);
           setFeedback(ok ? `${channel} dijadwalkan ulang.` : "Status berubah. Periksa kembali daftar reservasi.");
         })}>Coba lagi {channel}</button>}
       </div>;

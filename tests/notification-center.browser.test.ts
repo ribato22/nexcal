@@ -7,11 +7,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { hash } from "bcryptjs";
 import { addDays, addMinutes, setHours, startOfDay, subDays } from "date-fns";
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Page, type Route } from "playwright-core";
 import { toDatabaseDate } from "../src/lib/booking-date";
 import { ignoreDevReloads } from "./fixtures/dev-reloads";
 
-test("two operators cannot overwrite the same WhatsApp review or retry an uncertain delivery", { timeout: 180_000 }, async t => {
+test("two receptionists coordinate WhatsApp reviews across a disconnection, takeover and handoff", { timeout: 240_000 }, async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a migrated, disposable PostgreSQL database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   process.env.TZ = "Asia/Jakarta";
@@ -27,7 +27,7 @@ test("two operators cannot overwrite the same WhatsApp review or retry an uncert
   });
   const password = randomUUID();
   const member = { organizationId: clinic.id, hashedPassword: await hash(password, 4) };
-  const owner = await prisma.user.create({ data: { ...member, role: "OWNER", name: "Sari Pemilik", email: randomUUID() + "@example.invalid" } });
+  const morning = await prisma.user.create({ data: { ...member, role: "RECEPTIONIST", name: "Sari Resepsionis", email: randomUUID() + "@example.invalid" } });
   const desk = await prisma.user.create({ data: { ...member, role: "RECEPTIONIST", name: "Rani Resepsionis", email: randomUUID() + "@example.invalid" } });
   const doctor = await prisma.user.create({ data: { ...member, role: "STAFF", name: "Dr. Intan", email: randomUUID() + "@example.invalid",
     serviceTypes: { create: { name: "Konsultasi", duration: 30 } } }, include: { serviceTypes: true } });
@@ -80,37 +80,144 @@ test("two operators cannot overwrite the same WhatsApp review or retry an uncert
     assert.ok(!(await page.getByRole("main").innerText()).includes(visit.patientNotes!));
     if (evidence) await page.screenshot({ path: join(evidence, phone ? "notifications-phone.png" : "notifications-desktop.png"),
       animations: "disabled", style: "nextjs-portal { display: none }" });
-    await reminder(page).getByRole("button", { name: "Tinjau", exact: true }).click();
-    await page.getByRole("radio", { name: "Ditangani di luar NexCal" }).waitFor();
-    if (evidence) await page.screenshot({ path: join(evidence, phone ? "review-phone.png" : "review-desktop.png"),
-      animations: "disabled", style: "nextjs-portal { display: none }" });
+    assert.equal(await reminder(page).getByRole("button", { name: "Saya tangani" }).count(), 1);
+    assert.equal(await reminder(page).getByRole("button", { name: "Tinjau" }).count(), 0);
     return page;
   }
 
-  const desktop = await openQueue(owner.email, false);
+  const desktop = await openQueue(morning.email, false);
   const mobile = await openQueue(desk.email, true);
-  const save = (page: Page) => page.getByRole("button", { name: "Simpan hasil" });
-  await mobile.getByRole("radio", { name: "Tidak perlu dikirim" }).check();
-  await desktop.getByRole("radio", { name: "Sudah diterima MultiWA" }).check();
-  await save(desktop).click();
-  await reminder(desktop).waitFor({ state: "hidden" });
-  await message(desktop).waitFor();
-  await save(mobile).click();
-  await mobile.getByText(/sudah ditinjau atau berubah/i).waitFor();
-  await mobile.getByRole("link", { name: /Riwayat/ }).click();
-  await reminder(mobile).getByText(/Sudah diterima MultiWA/).waitFor();
-  const history = await reminder(mobile).innerText();
-  assert.ok(history.includes(owner.name));
+  const views = [desktop, mobile];
+  const staff = [morning, desk];
+  const button = (page: Page, name: string) => reminder(page).getByRole("button", { name, exact: true });
+  const assigned = (page: Page) => button(page, "Tinjau");
+  const save = (page: Page) => button(page, "Simpan hasil");
+  const refresh = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const capture = async (page: Page, name: string) => {
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (evidence) await page.screenshot({ path: join(evidence, name + (page === mobile ? "-phone.png" : "-desktop.png")),
+      fullPage: true, animations: "disabled", style: "nextjs-portal { display: none }" });
+  };
+
+  // Release both simultaneous clicks only when the two writes have reached the network.
+  const action = "**/admin/notifications*";
+  const gates = views.map(() => Promise.withResolvers<Route>());
+  const handlers = gates.map(gate => (route: Route) => {
+    if (route.request().method() !== "POST" || !route.request().headers()["next-action"]) return route.continue();
+    gate.resolve(route);
+  });
+  await Promise.all(views.map((page, i) => page.route(action, handlers[i])));
+  const timeout = setTimeout(() => gates.forEach(gate => gate.reject(Error("Both claims must arrive"))), 30_000);
+  try {
+    await Promise.all([
+      Promise.all(gates.map(gate => gate.promise)).then(routes => Promise.all(routes.map(route => route.continue()))),
+      ...views.map(page => button(page, "Saya tangani").click()),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+    await Promise.all(views.map((page, i) => page.unroute(action, handlers[i])));
+  }
+  await Promise.all(views.map(page => reminder(page).getByText(/Ditangani /).first().waitFor()));
+  const outcomes = await Promise.all(views.map(page => assigned(page).count()));
+  assert.deepEqual([...outcomes].sort(), [0, 1]);
+  const winner = outcomes.indexOf(1);
+  const [first, other] = [views[winner], views[1 - winner]];
+  assert.match(await reminder(other).innerText(), new RegExp(staff[winner].name));
+  await capture(other, "observer");
+  assert.equal(await button(other, "Ambil alih").count(), 0);
+  assert.equal(await message(other).getByRole("button", { name: "Saya tangani" }).count(), 1);
+
+  await assigned(first).click();
+  const draft = first.getByRole("radio", { name: "Tidak perlu dikirim" });
+  await draft.check();
+  await capture(first, "review");
+  await first.context().setOffline(true);
+  await first.getByText(/Koneksi terputus/).waitFor();
+  assert.ok(await save(first).isDisabled());
+  await first.context().setOffline(false);
+  await first.getByText(/Koneksi terputus/).waitFor({ state: "hidden" });
+  assert.ok(await draft.isChecked());
+  assert.ok(await save(first).isEnabled());
+
+  // Freeze only background reads. The stale decision must go to the real action.
+  const syncUrl = url + "/api/admin/notifications";
+  const frozen = await first.request.get(syncUrl);
+  assert.equal(frozen.status(), 200);
+  assert.match(frozen.headers()["cache-control"], /no-store/);
+  assert.doesNotMatch(await frozen.text(), /080000000000|Catatan privat/);
+  const endpoint = "**/api/admin/notifications*";
+  await first.route(endpoint, route => route.fulfill({ response: frozen }));
+  const followUp = await prisma.whatsAppFollowUp.findFirstOrThrow({ where: { bookingId, kind: "reminder" } });
+  const expiresAt = new Date(Date.now() - 1000);
+  const expired = await prisma.whatsAppHandlingEvent.updateMany({
+    where: { followUpId: followUp.id, expiresAt: { not: null } }, data: { expiresAt },
+  });
+  assert.equal(expired.count, 1);
+  await refresh(other);
+  await button(other, "Ambil alih").click();
+  await assigned(other).click();
+  await capture(other, "review");
+  await save(first).click();
+  await first.getByText(/sudah ditinjau atau berubah/i).waitFor();
+  await first.unroute(endpoint);
+  await refresh(first);
+  await reminder(first).getByText(new RegExp(staff[1 - winner].name)).first().waitFor();
+  assert.equal(await save(first).count(), 0);
+  assert.equal((await prisma.whatsAppFollowUp.findUniqueOrThrow({ where: { id: followUp.id } })).reviewedAt, null);
+
+  await button(other, "Serahkan ke antrean").click();
+  await button(other, "Saya tangani").waitFor();
+  // Watch the original tab update without a reload or a foreground event.
+  await button(first, "Saya tangani").waitFor({ timeout: 35_000 });
+  await button(first, "Saya tangani").click();
+  await assigned(first).click();
+  await first.getByRole("radio", { name: "Sudah diterima MultiWA" }).check();
+  await save(first).click();
+  await reminder(first).waitFor({ state: "hidden" });
+  await refresh(other);
+  await reminder(other).waitFor({ state: "hidden" });
+  for (const page of views) {
+    await page.getByRole("link", { name: /Riwayat/ }).click();
+    await reminder(page).getByText(/Sudah diterima MultiWA/).waitFor();
+    await reminder(page).getByText(/Riwayat penanganan/).click();
+    await capture(page, "handoff");
+  }
+  const history = await reminder(other).innerText();
+  assert.ok(history.includes(staff[winner].name) && history.includes(staff[1 - winner].name));
+  assert.match(history, /mengambil alih/i);
+  assert.match(history, /menyerahkan/i);
   assert.doesNotMatch(history, /Tidak perlu dikirim/);
-  assert.equal(await message(mobile).count(), 0);
-  await mobile.getByRole("link", { name: "Perlu ditinjau" }).click();
-  await message(mobile).waitFor();
-  await mobile.getByRole("link", { name: "Pengingat", exact: true }).click();
-  await mobile.getByText("Tidak ada notifikasi yang perlu ditinjau").waitFor();
-  await mobile.getByRole("link", { name: "Reservasi", exact: true }).and(mobile.locator("main a")).click();
-  await message(mobile).waitFor();
+  const saved = await prisma.whatsAppFollowUp.findUniqueOrThrow({ where: { id: followUp.id },
+    include: { handlingEvents: { orderBy: { id: "asc" } } } });
+  assert.deepEqual([saved.outcome, saved.actorId], ["verified", staff[winner].id]);
+  assert.deepEqual(saved.handlingEvents.map(event => [event.action, event.actorId]), [
+    ["claim", staff[winner].id], ["takeover", staff[1 - winner].id],
+    ["release", staff[1 - winner].id], ["claim", staff[winner].id],
+  ]);
+  assert.equal(await message(other).count(), 0);
+  await other.getByRole("link", { name: "Perlu ditinjau" }).click();
+  await message(other).waitFor();
+  await other.getByRole("link", { name: "Pengingat", exact: true }).click();
+  await other.getByText("Tidak ada notifikasi yang perlu ditinjau").waitFor();
+  await other.getByRole("link", { name: "Reservasi", exact: true }).and(other.locator("main a")).click();
+  await message(other).waitFor();
   const raw = await prisma.bookingReminder.findUniqueOrThrow({ where: { bookingId } });
   assert.deepEqual([raw.status, raw.failureReason, raw.attempts, raw.sentAt], ["FAILED", "restore_review", 0, null]);
   const queued = await prisma.bookingLifecycleJob.findUniqueOrThrow({ where: { bookingId_channel: { bookingId, channel: "whatsapp" } } });
   assert.deepEqual([queued.state, queued.reason, queued.attempts], ["attention", "delivery_unknown", 1]);
+  // Once a new delivery revision supersedes this incident its history belongs to the visit.
+  await message(other).getByRole("button", { name: "Saya tangani" }).click();
+  await message(other).getByRole("button", { name: "Tinjau" }).waitFor();
+  await prisma.bookingLifecycleJob.update({ where: { bookingId_channel: { bookingId, channel: "whatsapp" } },
+    data: { revision: { increment: 1 }, state: "pending" } });
+  await other.goto(url + "/admin/bookings");
+  await other.getByRole("button", { name: "Detail reservasi Ayu Simulasi" }).click();
+  const detail = other.getByRole("dialog", { name: "Detail reservasi" });
+  await detail.getByText("Penanganan WhatsApp sebelumnya", { exact: true }).click();
+  await detail.getByText(staff[1 - winner].name + " mulai menangani", { exact: true }).waitFor();
+  await capture(other, "visit-history");
+  await prisma.user.update({ where: { id: staff[1 - winner].id }, data: { deactivatedAt: new Date() } });
+  const forbidden = await other.request.get(syncUrl);
+  assert.equal(forbidden.status(), 403);
+  assert.equal(await forbidden.text(), "");
 });

@@ -3,24 +3,12 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
+import { addMinutes } from "date-fns";
 import { auth } from "@/lib/auth";
+import { handlingMinutes, handlingState, notificationFields } from "@/lib/notification-handling";
 import { pageWindow } from "@/lib/pagination";
 import { prisma } from "@/lib/prisma";
 import { getDeskBookingFilter } from "@/lib/rbac";
-
-const summary = {
-  id: true, kind: true, reason: true, openedAt: true, reviewedAt: true, actorName: true, outcome: true,
-  reviewedVisitAt: true, reviewedPractitioner: true,
-  booking: { select: { patientName: true, startTime: true, status: true, rescheduleCount: true, updatedAt: true,
-    user: { select: { name: true } } } },
-} satisfies Prisma.WhatsAppFollowUpSelect;
-
-function revision(row: Prisma.WhatsAppFollowUpGetPayload<{ select: typeof summary }>, actorId: string) {
-  const b = row.booking;
-  return createHash("sha256").update(JSON.stringify([
-    actorId, row.id, row.kind, row.reason, b.rescheduleCount, +b.startTime, +b.updatedAt, b.status, b.patientName, b.user.name,
-  ])).digest("hex");
-}
 
 export async function readNotifications(options: { filter?: string; history?: boolean; page?: number } = {}) {
   const [booking, session] = await Promise.all([getDeskBookingFilter(), auth()]);
@@ -36,32 +24,47 @@ export async function readNotifications(options: { filter?: string; history?: bo
     const total = await tx.whatsAppFollowUp.count({ where });
     const { page, pageCount, take, skip } = pageWindow(total, options.page ?? 1);
     const results = await tx.whatsAppFollowUp.findMany({
-      where, take, skip, select: summary,
+      where, take, skip,
+      select: {
+        ...notificationFields, actorName: true, outcome: true, reviewedVisitAt: true, reviewedPractitioner: true,
+        handlingEvents: { select: notificationFields.handlingEvents.select, orderBy: { id: "desc" } },
+      },
       orderBy: history ? [{ reviewedAt: "desc" }, { id: "desc" }] :
         [{ booking: { startTime: "asc" } }, { openedAt: "asc" }, { id: "asc" }],
     });
+    const serverNow = new Date();
+    const viewer = createHash("sha256").update(actorId).digest("hex");
     const rows = results.map(row => ({
-      id: row.id, kind: row.kind, reason: row.reason, revision: revision(row, actorId),
+      id: row.id, kind: row.kind, reason: row.reason, ...handlingState(row, actorId, serverNow),
+      events: row.handlingEvents.map(e => ({ id: String(e.id), action: e.action, actor: e.actorName, at: e.at })).reverse(),
       patient: row.booking.patientName, practitioner: row.reviewedPractitioner ?? row.booking.user.name,
       startTime: row.reviewedVisitAt ?? row.booking.startTime,
       status: row.booking.status, reviewedAt: row.reviewedAt, actor: row.actorName, outcome: row.outcome,
     }));
-    return { rows, total, history, filter, page, pageCount, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+    return { rows, total, history, filter, page, pageCount, viewer, serverNow, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 }
 
-const decision = z.object({
-  id: z.string().uuid(), revision: z.string().min(1).max(200),
-  outcome: z.enum(["verified", "manual", "skip"]),
-});
+const incident = z.object({ id: z.string().uuid(), revision: z.string().length(64) });
+const handling = incident.extend({ action: z.enum(["claim", "release", "takeover"]) });
+const decision = incident.extend({ outcome: z.enum(["verified", "manual", "skip"]) });
+
+export async function handleNotification(input: unknown) {
+  const parsed = handling.safeParse(input);
+  return parsed.success && updateNotification(parsed.data);
+}
 
 export async function reviewNotification(input: unknown) {
-  const actorId = (await auth())?.user?.id;
   const parsed = decision.safeParse(input);
-  if (!actorId || !parsed.success) return false;
-  const { id, revision: expected, outcome } = parsed.data;
+  return parsed.success && updateNotification(parsed.data);
+}
+
+async function updateNotification(input: z.infer<typeof handling> | z.infer<typeof decision>) {
+  const actorId = (await auth())?.user?.id;
+  if (!actorId) return false;
+  const { id } = input;
   return prisma.$transaction(async tx => {
-    // Keep ownership and the displayed visit stable until this decision commits.
+    // Lock the visit before the incident, in the same order as a retry or schedule change.
     const [actor] = await tx.$queryRaw<{ name: string }[]>`
       SELECT actor.name FROM whatsapp_follow_ups f
       JOIN bookings b ON b.id = f.booking_id
@@ -72,13 +75,30 @@ export async function reviewNotification(input: unknown) {
          (actor.role = 'OWNER' AND actor.organization_id IS NULL AND actor.id = b.user_id))
       WHERE f.id = ${id}::uuid AND f.reviewed_at IS NULL FOR SHARE OF actor, provider, b`;
     if (!actor) return false;
-    const row = await tx.whatsAppFollowUp.findUnique({ where: { id }, select: summary });
-    if (!row || row.reviewedAt || revision(row, actorId) !== expected) return false;
-    const saved = await tx.whatsAppFollowUp.updateMany({
-      where: { id, reviewedAt: null, reason: row.reason },
-      data: { reviewedAt: new Date(), actorId, actorName: actor.name, outcome,
+    await tx.$queryRaw`SELECT id FROM whatsapp_follow_ups WHERE id = ${id}::uuid FOR UPDATE`;
+    // Read the latest event after the lock. Two operators can open the same case,
+    // but only the first can append a claim for that revision.
+    const row = await tx.whatsAppFollowUp.findUnique({ where: { id }, select: notificationFields });
+    if (!row || row.reviewedAt) return false;
+    const now = new Date();
+    const { handler, revision } = handlingState(row, actorId, now);
+    if (revision !== input.revision) return false;
+    const mine = handler?.mine && !handler.expired;
+    if ("action" in input) {
+      const { action } = input;
+      if (action === "claim" ? !!handler : action === "takeover" ? !handler?.expired : !mine) return false;
+      await tx.whatsAppHandlingEvent.create({ data: {
+        followUpId: id, bookingId: row.bookingId, kind: row.kind, actorId, actorName: actor.name,
+        action, at: now, expiresAt: action === "release" ? null : addMinutes(now, handlingMinutes),
+      } });
+      return true;
+    }
+    if (!mine) return false;
+    await tx.whatsAppFollowUp.update({
+      where: { id },
+      data: { reviewedAt: now, actorId, actorName: actor.name, outcome: input.outcome,
         reviewedVisitAt: row.booking.startTime, reviewedPractitioner: row.booking.user.name },
     });
-    return saved.count === 1;
+    return true;
   });
 }
