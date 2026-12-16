@@ -24,26 +24,35 @@ const contact = (view: Page) => queue(view).getByRole("button", { name: "Telepon
 const alert = (view: Page) => view.getByRole("alert").filter({ hasText: /antrean|petugas|penanganan/i });
 const action = (view: Page, name: string) => view.getByRole("button", { name, exact: true });
 
-// Let both users submit the same contact decision before either server action can update the list.
-async function raceContact(pages: Page[]) {
-  const pattern = "**/admin/waitlist*";
+const waitlistPage = (url: URL) => url.pathname === "/admin/waitlist";
+
+// Keep each server action in flight until every click and any intervening change have finished.
+async function submitWaitlistActions<T>(pages: Page[], button: string, beforeSend?: () => Promise<T>) {
   const requests = pages.map(() => Promise.withResolvers<Route>());
   const gates = requests.map(({ resolve }) => (route: Route) => {
     const request = route.request();
     if (request.method() !== "POST" || !request.headers()["next-action"]) return route.continue();
     resolve(route);
   });
-  await Promise.all(pages.map((view, i) => view.route(pattern, gates[i])));
-  const timeout = setTimeout(() => requests.forEach(r => r.reject(Error("Both contact requests must arrive"))), 30_000);
+  await Promise.all(pages.map((view, i) => view.route(waitlistPage, gates[i])));
+  const timeout = setTimeout(() => requests.forEach(r => r.reject(Error("Expected a server action for " + button))), 30_000);
   try {
-    await Promise.all([
-      Promise.all(requests.map(r => r.promise)).then(routes => Promise.all(routes.map(route => route.continue()))),
-      ...pages.map(view => action(view, "Saya hubungi").click()),
+    const [routes] = await Promise.all([
+      Promise.all(requests.map(r => r.promise)),
+      ...pages.map(view => action(view, button).click()),
     ]);
+    const result = await beforeSend?.();
+    await Promise.all(routes.map(route => route.continue()));
+    return result;
   } finally {
     clearTimeout(timeout);
-    await Promise.all(pages.map((view, i) => view.unroute(pattern, gates[i])));
+    await Promise.all(pages.map((view, i) => view.unroute(waitlistPage, gates[i])));
   }
+}
+
+// Let both users submit the same contact decision before either server action can update the list.
+async function raceContact(pages: Page[]) {
+  await submitWaitlistActions(pages, "Saya hubungi");
   await Promise.all(pages.map(view => contact(view).or(alert(view)).first().waitFor()));
   const results = await Promise.all(pages.map(view => contact(view).count()));
   assert.deepEqual([...results].sort(), [0, 1], "Only one receptionist can call the first patient");
@@ -64,9 +73,7 @@ async function freezeQueue(view: Page) {
   const endpoint = "**/api/admin/waitlist*";
   const current = await view.request.get(new URL("/api/admin/waitlist?page=1", view.url()).href);
   assert.equal(current.status(), 200);
-  const snapshot = (route: Route) => route.fulfill({ response: current });
-  await view.route(endpoint, snapshot);
-  return () => view.unroute(endpoint, snapshot);
+  await view.route(endpoint, route => route.fulfill({ response: current }));
 }
 
 // A second tab of the same account must ask the server again before opening the phone app.
@@ -82,7 +89,7 @@ async function releaseWithStaleTab(owner: Page) {
 
     // Stop even a regressed server from passing a dialable number to the browser.
     let responseText = "";
-    await stale.route("**/admin/waitlist*", async route => {
+    await stale.route(waitlistPage, async route => {
       if (route.request().method() !== "POST") return route.continue();
       const response = await route.fetch();
       responseText = await response.text();
@@ -273,18 +280,19 @@ test("two receptionists coordinate a single contact and hand off a cancelled slo
   assert.notEqual(waiting.id, firstEvent.id);
   assert.equal(await prisma.booking.count({ where: { serviceTypeId, status: "CONFIRMED" } }), 0);
 
-  // Move only this test contact's deadline instead of sleeping. The first browser still has a checked consent box.
-  const resume = await freezeQueue(first);
-  await prisma.waitlistEvent.update({ where: { id: waiting.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
-  await other.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await action(other, "Ambil alih").click();
-  await contact(other).waitFor();
-  const takeover = await currentEvent();
-  assert.deepEqual([takeover.kind, takeover.actorId], ["TAKEN_OVER", desks[1 - winner].id]);
-  assert.doesNotMatch(await queue(other).innerHTML(), /812345678|href="tel:/);
-  await action(first, "Simpan reservasi").click();
-  await alert(first).waitFor();
-  await resume();
+  // Submit before a poll can disable the button. Deliver the old revision only after takeover.
+  const takeover = await submitWaitlistActions([first], "Simpan reservasi", async () => {
+    await prisma.waitlistEvent.update({ where: { id: waiting.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    await other.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await action(other, "Ambil alih").click();
+    await contact(other).waitFor();
+    const event = await currentEvent();
+    assert.deepEqual([event.kind, event.actorId], ["TAKEN_OVER", desks[1 - winner].id]);
+    assert.doesNotMatch(await queue(other).innerHTML(), /812345678|href="tel:/);
+    return event;
+  });
+  await first.getByRole("alert").filter({ hasText: "Penanganan antrean sudah berubah." }).waitFor();
+  await first.getByRole("dialog").waitFor({ state: "hidden" });
   assert.deepEqual(await currentEvent(), takeover);
   assert.equal(await prisma.booking.count({ where: { serviceTypeId } }), 1);
   assert.equal(await prisma.waitlistEntry.count({ where: members }), 3);
