@@ -74,4 +74,77 @@ test("only a current clinic owner can reconcile a booking against its merchant",
   assert.equal(provider.mock.callCount(), 2);
   assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: visit.id } }), 0);
   assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: visit.id } })).status, "PENDING");
+
+  await t.test("only the owner can resolve an expired recovery check without manufacturing a receipt or a desk request", async () => {
+    await prisma.user.update({ where: { id: owner.id }, data: { role: "OWNER" } });
+    const { closeMidtransRecoveryAction } = await import("../src/actions/admin-bookings");
+    assert.equal(typeof closeMidtransRecoveryAction, "function");
+    const { ownerPaymentReviewFilter, releaseExpiredSlot } = await import("../src/lib/payment/deposit-hold");
+    const due = new Date(Date.now() - 30 * 3600000);
+    const deadline = due.toISOString();
+    const note = "Sudah cocokkan mutasi dan transaksi di Midtrans.";
+    const { id } = visit;
+    const close = (reason = note, window = deadline) => closeMidtransRecoveryAction(id, window, reason);
+    const count = () => prisma.booking.count({ where: { id, ...ownerPaymentReviewFilter } });
+    const key = { bookingId_attempt: { bookingId: id, attempt: 3 } };
+    const read = () => prisma.midtransRecoveryCheck.findUniqueOrThrow({ where: key });
+    await prisma.booking.update({ where: { id }, data: {
+      ...releaseExpiredSlot(), paymentStatus: "FAILED", paymentDueAt: due, paymentRefId: "private-checkout",
+      midtransRecoveryChecks: { create: [1, 2, 3].map(attempt => ({
+        attempt, scheduledFor: due, finishedAt: new Date(), outcome: "NOT_FOUND", needsReview: attempt === 3,
+      })) },
+    } });
+    const before = await prisma.booking.findUniqueOrThrow({ where: { id } });
+    const calls = provider.mock.callCount();
+    for (actorId of [null, desk.id, practitioner.id, outsider.id]) assert.equal((await close()).success, false);
+    actorId = owner.id;
+    for (const reason of [" ", "x".repeat(501)]) assert.equal((await close(reason)).success, false);
+    assert.equal((await close(note, start.toISOString())).success, false);
+    for (const outcome of ["PENDING", "REVIEW", "REFUND_NOTICE", "IGNORED", "REJECTED", "CHECKING", "PAID"]) {
+      await prisma.midtransRecoveryCheck.update({ where: key, data: { outcome } });
+      assert.equal((await close()).success, false);
+    }
+    await prisma.midtransRecoveryCheck.update({ where: key, data: { outcome: "NOT_FOUND" } });
+    await prisma.booking.update({ where: { id }, data: { midtransNextCheckAt: start } });
+    assert.equal((await close()).success, false);
+    await prisma.booking.update({ where: { id }, data: { midtransNextCheckAt: null } });
+    assert.equal(provider.mock.callCount(), calls);
+
+    for (const transaction_status of ["pending", "chargeback", "refund", "unknown", "unavailable"]) {
+      provider.mock.mockImplementationOnce(async () => transaction_status === "unavailable"
+        ? new Response(null, { status: 503 })
+        : Response.json({ order_id: "NEXCAL-" + id, currency: "IDR", gross_amount: "175000.00",
+          transaction_status, status_code: "200", payment_type: "bank_transfer" }));
+      assert.equal((await close()).success, false);
+      assert.equal(await count(), 1);
+      assert.equal((await read()).reviewedAt, null);
+    }
+    // Do not hold a database lock while waiting for Midtrans. A revoked owner cannot finish the write.
+    provider.mock.mockImplementationOnce(async () => {
+      await prisma.user.update({ where: { id: owner.id }, data: { role: "STAFF" } });
+      return new Response(null, { status: 404 });
+    });
+    assert.equal((await close()).success, false);
+    await prisma.user.update({ where: { id: owner.id }, data: { role: "OWNER" } });
+    assert.equal((await read()).needsReview, true);
+    const notes = [note, "Hasil pemeriksaan kedua tidak menemukan DP."];
+    const decisions = await Promise.all(notes.map(reason => close(reason)));
+    assert.equal(decisions.filter(d => d.success).length, 1);
+    const first = decisions.find(d => d.success);
+    assert.ok(first?.success);
+    const saved = await read();
+    assert.deepEqual([saved.outcome, saved.needsReview, saved.reviewedById, saved.reviewedByName, saved.reviewNote],
+      ["NOT_FOUND", false, owner.id, owner.name, notes[decisions.indexOf(first)]]);
+    assert.ok(saved.reviewedAt);
+    assert.equal(first.booking.midtransRecoveryReview?.noReceiptDecision?.note, saved.reviewNote);
+    assert.equal(first.booking.midtransRecoveryReview?.deadline, undefined);
+    assert.ok(!JSON.stringify(first.booking).includes("private-checkout"));
+    assert.equal(await count(), 0);
+    assert.equal(await prisma.depositReviewRequest.count({ where: { bookingId: id } }), 0);
+    assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: id } }), 0);
+    const current = await prisma.booking.findUniqueOrThrow({ where: { id } });
+    assert.deepEqual({ ...current, updatedAt: before.updatedAt }, before);
+    assert.equal((await close("Catatan pengganti")).success, false);
+    assert.deepEqual(await read(), saved);
+  });
 });

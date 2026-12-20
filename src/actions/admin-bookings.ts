@@ -18,7 +18,7 @@ import { openDepositRequest, ownerPaymentReviewFilter, pastDepositDeadline, paym
 import { checkoutOptions, missingMidtransCheckoutFilter, openBookingCheckout, ownerMidtransBookingFilter } from "@/lib/payment/booking-checkout";
 import { CalendarFeedError } from "@/lib/calendar-feed";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
-import { canCloseOverpayment, closeExpiredDeposit, closeOverpayment, closeUnpaidDeposit, expiredDepositState, reviewReceipts } from "@/lib/payment/overpayment";
+import { canCloseOverpayment, closeExpiredDeposit, closeMidtransRecovery, closeOverpayment, closeUnpaidDeposit, expiredDepositState, recoveryDeadline, recoveryHistory, reviewReceipts } from "@/lib/payment/overpayment";
 import { applyMidtransStatus, PaymentActionError, recordCashBalance, recordMidtransPayment, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
 // ============================================================
@@ -49,6 +49,10 @@ export interface BookingWithService {
   };
   canRetryMidtransCheckout?: boolean;
   hasActiveMidtransCheckout?: boolean;
+  midtransRecoveryReview?: {
+    deadline?: string;
+    noReceiptDecision?: { reviewedByName: string; reviewedAt: Date; note: string };
+  };
   midtransRecoveryChecks?: {
     attempt: number; scheduledFor: Date; startedAt: Date; outcome: string; needsReview: boolean;
   }[];
@@ -229,10 +233,8 @@ async function findBookingRows(
           } } },
       },
       midtransReviewReason: true,
-      midtransRecoveryChecks: owner && {
-        orderBy: { attempt: "asc" },
-        select: { attempt: true, scheduledFor: true, startedAt: true, outcome: true, needsReview: true },
-      },
+      midtransNextCheckAt: owner,
+      midtransRecoveryChecks: owner && recoveryHistory,
       overpaymentReview: owner && { select: { reviewedAt: true, reviewedByName: true, note: true } },
       expiredDepositReview: owner && { select: { reviewedAt: true, reviewedByName: true, note: true } },
       transfers: { orderBy: [{ recordedAt: "desc" }, { requestId: "desc" }],
@@ -251,6 +253,7 @@ async function findBookingRows(
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
   return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentExpiredAt, paymentRefId, rescheduleCount, updatedAt,
+    midtransRecoveryChecks, midtransNextCheckAt,
     midtransReviewReason, overpaymentReview, expiredDepositReview, depositReviewRequest, seriesSource, _count, whatsappFollowUps, ...booking }) => {
     const amountRefunded = totalReceived(receipts.flatMap(row => row.refunds));
     const { organizationId, ...user } = booking.user;
@@ -263,6 +266,10 @@ async function findBookingRows(
     const expired = request && openDepositRequest({ ...booking, paymentDueAt, paymentExpiredAt, midtransReviewReason },
       receipts.length, now, request.decisions);
     const decision = owner && request?.decisions[0];
+    const last = owner ? midtransRecoveryChecks.at(-1) : undefined;
+    const deadline = owner && !depositReviewRequest && last?.needsReview
+      ? recoveryDeadline({ ...booking, paymentDueAt, paymentExpiredAt, midtransReviewReason, paymentRefId,
+          midtransNextCheckAt, midtransRecoveryChecks }, receipts.length, now) : undefined;
     // A follow-up can itself be the starting point of a separate series.
     const seriesSummaryIds: string[] = [];
     if (canScheduleSeries && organizationId) {
@@ -275,6 +282,14 @@ async function findBookingRows(
     return { ...booking, user, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
       ...(released && { status: "CANCELLED", paymentStatus: "FAILED", cancelReason: paymentExpiredReason }),
       canRequestDepositReview: access === "DESK" && !!organizationId && pending && !depositReviewRequest,
+      ...(owner && { midtransRecoveryChecks: midtransRecoveryChecks.map(
+        ({ attempt, scheduledFor, startedAt, outcome, needsReview }) => ({ attempt, scheduledFor, startedAt, outcome, needsReview })) }),
+      ...(deadline && { midtransRecoveryReview: { deadline: deadline.toISOString() } }),
+      ...(last?.reviewedAt && last.reviewedByName !== null && last.reviewNote !== null && {
+        midtransRecoveryReview: { noReceiptDecision: {
+          reviewedAt: last.reviewedAt, reviewedByName: last.reviewedByName, note: last.reviewNote,
+        } },
+      }),
       ...(request && { depositReviewRequest: {
         requestedByName: request.requestedByName, requestedAt: request.requestedAt,
         ...(owner && expired === "expired" && { deadline: (paymentDueAt ?? paymentExpiredAt)?.toISOString() }),
@@ -574,6 +589,10 @@ export async function closeOverpaymentAction(bookingId: string, note: string) {
 
 export async function closeExpiredDepositAction(bookingId: string, note: string) {
   return closeReviewAction(bookingId, note, closeExpiredDeposit);
+}
+
+export async function closeMidtransRecoveryAction(bookingId: string, deadline: string, note: string) {
+  return closeReviewAction(bookingId, note, (id, actor, reason) => closeMidtransRecovery(id, actor, reason, deadline));
 }
 
 export async function closeUnpaidDepositAction(bookingId: string, deadline: string, note: string) {

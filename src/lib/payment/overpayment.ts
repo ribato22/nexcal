@@ -1,8 +1,10 @@
 import { z } from "zod";
-import { authorizedBookingUsers } from "@/lib/booking-authorization";
+import { authorizedBookingUsers, lockBookingForStaff } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
 import { expiredRequestState, hasExpiredDeposit, type DepositReviewBooking } from "./deposit-hold";
-import { hasFullCashierPayment, PaymentActionError, totalReceived } from "./receipts";
+import { hasFullCashierPayment, PaymentActionError, postMidtransPayment, totalReceived } from "./receipts";
+import { ownerMidtransBookingFilter } from "./booking-checkout";
+import { MidtransProvider } from "./midtrans";
 
 const reviewInput = z.object({
   bookingId: z.string().min(1).max(128),
@@ -39,6 +41,85 @@ export function closeOverpayment(bookingId: string, actorId: string, note: strin
 
 export function closeExpiredDeposit(bookingId: string, actorId: string, note: string) {
   return closeReview("EXPIRED_DEPOSIT", bookingId, actorId, note);
+}
+
+export const recoveryHistory = {
+  orderBy: { attempt: "asc" },
+  select: {
+    attempt: true, scheduledFor: true, startedAt: true, finishedAt: true, outcome: true, needsReview: true,
+    reviewedAt: true, reviewedByName: true, reviewNote: true,
+  },
+} as const;
+
+const recoveryVisit = {
+  status: true, paymentGateway: true, paymentStatus: true, paymentDueAt: true, paymentExpiredAt: true,
+  cancelReason: true, legacyPaymentReview: true, dpAmount: true, totalPrice: true, midtransReviewReason: true,
+  midtransNextCheckAt: true, paymentRefId: true, user: { select: { organizationId: true } },
+  _count: { select: { receipts: true } }, depositReviewRequest: { select: { bookingId: true } },
+  midtransRecoveryChecks: recoveryHistory,
+} as const;
+
+// The existing desk-request workflow stays independent. A missing order is
+// never enough to dismiss a pending payment, disputed charge or active retry.
+export function recoveryDeadline(visit: Parameters<typeof expiredRequestState>[0] & {
+  paymentRefId: string | null; midtransNextCheckAt: Date | null;
+  midtransRecoveryChecks: { attempt: number; outcome: string; finishedAt: Date | null; needsReview: boolean }[];
+}, receiptCount: number, now: Date) {
+  const [first, second, last] = visit.midtransRecoveryChecks;
+  if (!visit.paymentRefId || visit.midtransNextCheckAt || !visit.paymentDueAt ||
+      +visit.paymentDueAt > +now - 24 * 3600000 || expiredRequestState(visit, receiptCount, now) !== "expired" ||
+      last?.attempt !== 3 || !last.finishedAt || !last.needsReview || last.outcome !== "NOT_FOUND") return;
+  if ([first, second].some((c, i) => c.attempt !== i + 1 || !c.finishedAt || c.needsReview ||
+      !["NOT_FOUND", "UNAVAILABLE", "INTERRUPTED"].includes(c.outcome))) return;
+  return visit.paymentDueAt;
+}
+
+export async function closeMidtransRecovery(bookingId: string, actorId: string, note: string, deadline: string) {
+  const input = reviewInput.safeParse({ bookingId, note });
+  if (!input.success) throw new PaymentActionError("Isi catatan pemeriksaan sepanjang 1–500 karakter.");
+  const changed = "Status pemeriksaan berubah. Muat ulang detail reservasi.";
+  const visit = await prisma.booking.findFirst({
+    where: ownerMidtransBookingFilter(bookingId, actorId), select: recoveryVisit,
+  });
+  if (!visit || visit.depositReviewRequest || !deadline ||
+      recoveryDeadline(visit, visit._count.receipts, new Date())?.toISOString() !== deadline) {
+    throw new PaymentActionError(changed);
+  }
+
+  // Never wait on the provider while holding the payment lock. A fresh lookup
+  // must confirm the missing order independently of the owner's bank check.
+  const { organizationId } = visit.user;
+  const result = await new MidtransProvider(organizationId).checkStatus(bookingId, visit.dpAmount);
+  if (result.status !== "NOT_FOUND" && result.status !== "PAID") {
+    throw new PaymentActionError("Kasus tetap terbuka. Cek status Midtrans dan cocokkan transaksi sebelum menutup.");
+  }
+
+  await prisma.$transaction(async tx => {
+    if (!await lockBookingForStaff(tx, bookingId, actorId, organizationId)) throw new PaymentActionError(changed);
+    const current = await tx.booking.findUniqueOrThrow({ where: { id: bookingId }, select: recoveryVisit });
+    if (current.paymentGateway !== "MIDTRANS" || current.paymentDueAt?.toISOString() !== deadline ||
+        current.paymentRefId !== visit.paymentRefId || current.dpAmount !== visit.dpAmount ||
+        current.totalPrice !== visit.totalPrice ||
+        current.midtransRecoveryChecks[2]?.finishedAt?.getTime() !== visit.midtransRecoveryChecks[2].finishedAt?.getTime()) {
+      throw new PaymentActionError(changed);
+    }
+    // A second tab can close the review while this lookup is in flight.
+    // Its decision must never suppress a verified payment for the same order.
+    if (result.status === "PAID") {
+      await postMidtransPayment(tx, bookingId, result.amount, result.receivedAt, { ownerId: actorId, organizationId });
+      return;
+    }
+    const due = recoveryDeadline(current, current._count.receipts, new Date());
+    if (!due || current.depositReviewRequest) throw new PaymentActionError(changed);
+    const owner = await tx.user.findUniqueOrThrow({ where: { id: actorId }, select: { name: true } });
+    await tx.midtransRecoveryCheck.update({
+      where: { bookingId_attempt: { bookingId, attempt: 3 } },
+      data: { needsReview: false, reviewDeadline: due, reviewedAt: new Date(),
+        reviewedById: actorId, reviewedByName: owner.name, reviewNote: input.data.note },
+    });
+  }, { isolationLevel: "ReadCommitted" });
+  // A confirmed payment must commit before reporting that zero-receipt closure lost the race.
+  if (result.status === "PAID") throw new PaymentActionError("DP tercatat. Muat ulang detail untuk meninjau penerimaan.");
 }
 
 export async function closeUnpaidDeposit(bookingId: string, actorId: string, note: string, deadline: string) {

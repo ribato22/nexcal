@@ -9,6 +9,14 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.35.1 to 2.36.0
+
+Keep the PostgreSQL volume and payment settings. If upgrading directly from 2.35.0, follow the [backup tool instructions](#upgrade-from-2350-to-2351) below as well.
+
+1. Update `scripts/midtrans-history.sql` on the recovery host first and the clinic backup host second. The new comparison accepts existing 2.35.1 proofs. An older comparison cannot verify a new owner decision.
+2. Stop the old app and [start the target release](#start-the-target-release). Migration `20261220150000_midtrans_no_receipt_decision` adds nullable decision fields to the last automatic check. It preserves existing attempts and leaves unresolved cases open.
+3. Check **Dashboard → Tinjau pembayaran** as the owner. A deposit that is still missing needs a manual check of the transaction and bank statement. Only then use **Tutup tanpa penerimaan**. Run a new backup and a restore drill with `--require-midtrans-history`.
+
 ## Upgrade from 2.35.0 to 2.35.1
 
 This patch needs no database migration. Keep the existing volume and clinic settings. If you monitor backups, [upgrade the readers before the writers](backup-and-restore.md#back-up-the-running-clinic). Older transfer tools reject unfamiliar manifest entries and older report readers reject new fields.
@@ -520,13 +528,13 @@ If you use `-p` or `--env-file`, pass those options as well. The check returns z
 
 ## Start the target release
 
-These Bash commands install v2.35.1 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.36.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.35.1 checkout defaults to `ghcr.io/ribato22/nexcal:2.35.1`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.36.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.36.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.35.1
-git switch --detach v2.35.1
+git fetch origin tag v2.36.0
+git switch --detach v2.36.0
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait
@@ -543,6 +551,8 @@ Open the saved booking in **Laporan penerimaan** and repeat the CSV download for
 After staff verify the records, reopen the proxy and inspect any Midtrans notifications received during maintenance.
 
 ## Roll back
+
+For v2.36.0, retain the database, new columns and updated verification scripts if returning to v2.35.1. Check the saved decisions before rolling back. The older application cannot display these notes.
 
 For v2.35.1, keep the newer backup and transfer scripts when returning to the v2.35.0 application. Monitor the recovery host directly while the older dashboard cannot read the new report format. Keep the database and proof files.
 

@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.36.0
+
+- Pemilik kini bisa memilih **Tutup tanpa penerimaan** untuk DP kedaluwarsa yang tidak ditemukan setelah pemeriksaan otomatis, meski resepsionis tidak membuat permintaan. Periksa transaksi dan mutasi terlebih dahulu. NexCal mewajibkan catatan dan mengecek ulang pesanan sebelum menyimpan keputusan.
+- Dua tab hanya bisa mencatat satu keputusan. Jika DP terverifikasi kemudian, tinjauan penerimaan muncul kembali tanpa menghapus keputusan awal atau mengambil slot pasien lain.
+- Satu migrasi menambahkan riwayat keputusan pada pemeriksaan terakhir. [Perbarui pemeriksa cadangan dan aplikasi](https://github.com/ribato22/nexcal/blob/v2.36.0/docs/upgrades.md#upgrade-from-2351-to-2360) agar uji pemulihan juga memeriksa catatan pemilik.
+
 ## 2.35.1
 
 - Uji pemulihan mingguan kini membandingkan riwayat pemeriksaan Midtrans dan jadwal percobaan berikutnya dengan cadangan asal. Perubahan hasil, waktu atau tanda perlu ditinjau membuat uji gagal meskipun jumlah catatan tetap sama.

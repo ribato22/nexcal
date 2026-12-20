@@ -312,6 +312,8 @@ Tanpa pembanding pun, uji gagal jika riwayat penutupan hilang dari pembayaran ke
 
 ### Periksa riwayat Midtrans
 
+Mulai v2.36.0, pemeriksaan juga mencakup keputusan pemilik saat menutup kasus tanpa penerimaan, termasuk batas pembayaran, identitas pemeriksa, waktu dan catatan. Perbarui `midtrans-history.sql` di server pemulihan lalu di server klinik sebelum memakai fitur ini. Bukti v2.35.1 tetap berlaku untuk cadangan lama. Berkas bukti tidak memuat nama atau isi catatan.
+
 Mulai v2.35.1, skrip membuat `midtrans-history.v1` dari snapshot yang sama dengan arsip PostgreSQL pada skema v2.35.0 atau lebih baru. Berkas ini hanya memuat jumlah percobaan dan satu sidik jari SHA-256. Pemeriksaan mencakup waktu, urutan, hasil, penanda tinjauan, rincian tagihan dan kuitansi terkait, serta jadwal pemeriksaan yang masih menunggu, termasuk yang belum pernah dijalankan.
 
 ```sh

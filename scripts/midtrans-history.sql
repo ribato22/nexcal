@@ -13,6 +13,18 @@ SELECT to_regclass('public.midtrans_recovery_checks') IS NOT NULL AS has_checks,
     )::text, 'UTF8')) AS digest
     FROM public.midtrans_recovery_checks
     UNION ALL
+    -- Keep the v2.35.1 proof byte-for-byte for archives without decisions.
+    -- JSON field access also works before the decision columns existed.
+    SELECT false, sha256(convert_to(json_build_array(
+      'decision', booking_id, attempt, review->>'review_deadline', review->>'reviewed_at',
+      review->>'reviewed_by_id', review->>'reviewed_by_name', review->>'review_note'
+    )::text, 'UTF8'))
+    FROM (
+      SELECT c.booking_id, c.attempt, to_jsonb(c) AS review
+      FROM public.midtrans_recovery_checks c WHERE c.attempt = 3
+    ) AS decisions
+    WHERE review->>'reviewed_at' IS NOT NULL
+    UNION ALL
     -- A lost retry can strand an order before its first attempt. Also cover
     -- completed checks so a previously closed schedule cannot silently reopen.
     SELECT false, sha256(convert_to(json_build_array(

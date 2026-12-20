@@ -10,6 +10,7 @@ globalThis.fetch = async (input, options) => {
   const danaOrder = "NEXCAL-" + danaBooking;
   const danaTransaction = "DANA-STATUS-FIXTURE";
   const isLookup = id => url.href === "https://api.sandbox.midtrans.com/v2/" + id + "/status";
+  const unreceived = isLookup("NEXCAL-upgrade-no-receipt") && !isLookup(order);
   const missingBooking = process.env.NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT;
   const missingOrder = missingBooking && isLookup("NEXCAL-" + missingBooking);
   const lateBooking = process.env.NEXCAL_TEST_MIDTRANS_OVERPAYMENT;
@@ -19,7 +20,7 @@ globalThis.fetch = async (input, options) => {
   const checkout = process.env.NEXCAL_TEST_MIDTRANS_CHECKOUT === "1" &&
     url.href === "https://app.sandbox.midtrans.com/snap/v1/transactions" &&
     (options?.method ?? input.method) === "POST";
-  if (!checkout && !missingOrder && !lateOrder && !seriesOrder && !isLookup(order) && !(danaBooking && (isLookup(danaOrder) || isLookup(danaTransaction)))) {
+  if (!checkout && !missingOrder && !lateOrder && !seriesOrder && !unreceived && !isLookup(order) && !(danaBooking && (isLookup(danaOrder) || isLookup(danaTransaction)))) {
     throw Error("External fetch disabled in upgrade rehearsal");
   }
   const headers = new Headers(options?.headers ?? input.headers);
@@ -37,7 +38,7 @@ globalThis.fetch = async (input, options) => {
     if (item.id === missingBooking) recoveredBooking = item.id;
     return Response.json({ token, redirect_url: "https://app.sandbox.midtrans.com/snap/v4/redirection/" + token });
   }
-  if ((missingOrder && recoveredBooking !== missingBooking) || isLookup(danaOrder)) {
+  if (unreceived || (missingOrder && recoveredBooking !== missingBooking) || isLookup(danaOrder)) {
     return Response.json({ status_code: "404" }, { status: 404 });
   }
   const transferOrder = missingOrder ? "NEXCAL-" + missingBooking : lateOrder ? "NEXCAL-" + lateBooking
