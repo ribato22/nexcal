@@ -103,6 +103,7 @@ model User {
   whatsappHandlingEvents WhatsAppHandlingEvent[]
   depositReviewRequests  DepositReviewRequest[]
   depositDecisions       DepositRequestDecision[]
+  midtransRecoveryDecisions MidtransRecoveryCheck[]
 
   @@map("users")
 }
@@ -311,8 +312,17 @@ model MidtransRecoveryCheck {
   finishedAt   DateTime? @map("finished_at") @db.Timestamptz(3)
   outcome      String    @default("CHECKING")
   needsReview  Boolean   @default(false) @map("needs_review")
+  // A documented no-receipt decision belongs to the final attempt. Keep the
+  // original lookup outcome even when a later verified payment arrives.
+  reviewDeadline DateTime? @map("review_deadline") @db.Timestamptz(3)
+  reviewedAt     DateTime? @map("reviewed_at") @db.Timestamptz(3)
+  reviewedById   String?   @map("reviewed_by_id")
+  reviewedBy     User?     @relation(fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedByName String?   @map("reviewed_by_name")
+  reviewNote     String?   @map("review_note")
 
   @@id([bookingId, attempt])
+  @@index([reviewedById])
   @@map("midtrans_recovery_checks")
 }
 

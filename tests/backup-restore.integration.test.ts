@@ -471,13 +471,27 @@ test("weekly restore detects missing or edited Midtrans checks, deposit reviews 
     const takeover = await db.whatsAppHandlingEvent.create({ data: {
       ...task, actorId: owner.id, actorName: owner.name, action: "takeover", at: at(34), expiresAt: at(49),
     } });
+    // A review opened by the recovery worker can have no receptionist request.
+    const decision = {
+      reviewedAt: at(1830), reviewedById: owner.id, reviewedByName: owner.name,
+      reviewNote: "Mutasi Midtrans privat sudah diperiksa.", reviewDeadline: deadline,
+    };
+    const reviewed = await db.booking.create({ data: {
+      id: "midtrans-privat", userId: owner.id, serviceTypeId: service.id, date: at(90), startTime: at(90), endTime: at(120),
+      patientName: "Pasien Privat", patientPhone: "080000000000", status: "CANCELLED", paymentStatus: "FAILED",
+      totalPrice: 350000, dpAmount: 175000, paymentGateway: "MIDTRANS", paymentDueAt: deadline, paymentExpiredAt: at(16),
+      paymentRefId: "checkout-lain-privat", midtransRecoveryChecks: { create: [1800, 1805, 1820].map((minute, index) => ({
+        attempt: index + 1, scheduledFor: index ? at(minute) : at(25), startedAt: at(minute), finishedAt: at(minute + 1),
+        outcome: "NOT_FOUND", ...(index === 2 && decision),
+      })) },
+    } });
 
     const published = execFileSync("sh", ["scripts/backup.sh", root.replaceAll("\\", "/"), ...source.options],
       { encoding: "utf8", env: source.env }).trim();
     const good = join(root, basename(published));
     const proof = "operations-history.v1";
     const recovery = "midtrans-history.v1";
-    assert.match(readFileSync(join(good, recovery), "utf8"), /^2 [a-f0-9]{64}\n$/);
+    assert.match(readFileSync(join(good, recovery), "utf8"), /^5 [a-f0-9]{64}\n$/);
     assert.match(readFileSync(join(good, proof), "utf8"), /^1 [a-f0-9]{64} 2 [a-f0-9]{64}\n$/);
     const snapshot = snapshots(root, source);
     const altered = (name: string, ...args: string[]) => {
@@ -490,6 +504,32 @@ test("weekly restore detects missing or edited Midtrans checks, deposit reviews 
     };
     const missingTable = altered("missing-checks-table", "--exclude-table=public.midtrans_recovery_checks");
     const missingChecks = altered("missing-checks", "--exclude-table-data=public.midtrans_recovery_checks");
+    const finalCheck = { bookingId_attempt: { bookingId: reviewed.id, attempt: 3 } };
+    await db.midtransRecoveryCheck.update({ where: finalCheck, data: { reviewNote: "Catatan privat diganti." } });
+    const changedRecoveryNote = altered("changed-recovery-note");
+    await db.midtransRecoveryCheck.update({ where: finalCheck, data: { reviewNote: decision.reviewNote, reviewedById: null } });
+    const changedRecoveryActor = altered("changed-recovery-actor");
+    await db.midtransRecoveryCheck.update({ where: finalCheck, data: {
+      reviewedAt: null, reviewedById: null, reviewedByName: null, reviewNote: null, reviewDeadline: null,
+    } });
+    const missingRecoveryDecision = altered("missing-recovery-decision");
+    // The same five attempts without decisions must yield the same proof on the v2.35.1 schema.
+    const sql = readFileSync("scripts/midtrans-history.sql", "utf8");
+    const proofs = execFileSync("docker", ["exec", "-i", source.name, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1",
+      "-U", source.role, "-d", source.role], { encoding: "utf8", input: `BEGIN;
+${sql}
+\\echo :midtrans
+ALTER TABLE public.midtrans_recovery_checks DROP COLUMN reviewed_at, DROP COLUMN reviewed_by_id,
+  DROP COLUMN reviewed_by_name, DROP COLUMN review_note, DROP COLUMN review_deadline;
+${sql}
+\\echo :midtrans
+ROLLBACK;
+` }).trim().split(/\r?\n/);
+    assert.equal(proofs.length, 2);
+    assert.match(proofs[0], /^5 [a-f0-9]{64}$/);
+    assert.equal(proofs[0], proofs[1]);
+    assert.notEqual(proofs[0], readFileSync(join(good, recovery), "utf8").trim());
+    await db.midtransRecoveryCheck.update({ where: finalCheck, data: decision });
     const attempt = { bookingId_attempt: { bookingId: booking.id, attempt: 1 } };
     await db.midtransRecoveryCheck.update({ where: attempt, data: { outcome: "PAID" } });
     const changedResult = altered("changed-result");
@@ -522,7 +562,7 @@ test("weekly restore detects missing or edited Midtrans checks, deposit reviews 
     await db.$disconnect();
     execFileSync("docker", ["stop", "--timeout", "5", source.name]);
 
-    const strict = ["1", "0", "--receipts", "0", "--require-series-history", "--require-operations-history", "--require-midtrans-history"];
+    const strict = ["2", "0", "--receipts", "0", "--require-series-history", "--require-operations-history", "--require-midtrans-history"];
     const mt = /riwayat Midtrans/i;
     const copies = join(root, "copies");
     const state = join(root, "state");
@@ -534,7 +574,8 @@ test("weekly restore detects missing or edited Midtrans checks, deposit reviews 
     for (const [dir, error] of [
       [good, null], [changedEligibility, dp], [missingRequest, dp], [missingDecision, dp], [changedRequest, dp], [changedDecision, dp],
       [changedOutcome, wa], [changedEvent, wa], [missingEvent, wa], [missingTable, mt], [missingChecks, mt],
-      [changedResult, mt], [changedReview, mt], [lostRetry, mt], [good, null],
+      [changedResult, mt], [changedReview, mt], [lostRetry, mt], [changedRecoveryNote, mt],
+      [changedRecoveryActor, mt], [missingRecoveryDecision, mt], [good, null],
     ] as const) {
       const expected = error ? 1 : 0;
       let result;
@@ -570,7 +611,7 @@ test("weekly restore detects missing or edited Midtrans checks, deposit reviews 
         assert.doesNotMatch(result.stdout, /Latihan pemulihan berhasil/);
       } else {
         assert.match(result.stdout, /Permintaan cek DP: 1 \(isi terverifikasi\)/);
-        assert.match(result.stdout, /Pemeriksaan Midtrans: 2 \(isi terverifikasi\)/);
+        assert.match(result.stdout, /Pemeriksaan Midtrans: 5 \(isi terverifikasi\)/);
         assert.match(result.stdout, /Serah terima WhatsApp: 2 \(isi terverifikasi\)/);
         assert.match(result.stdout, /Latihan pemulihan berhasil/);
       }

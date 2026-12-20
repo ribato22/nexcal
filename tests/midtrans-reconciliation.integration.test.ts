@@ -171,6 +171,64 @@ test("recover a missing Midtrans notification without racing another worker, the
     where: { bookingId }, orderBy: { attempt: "asc" },
   });
 
+  await t.test("an owner decision cannot hide a late DP before, during or after closure", async () => {
+    const { closeMidtransRecovery } = await import("../src/lib/payment/overpayment");
+    const { ownerPaymentReviewFilter } = await import("../src/lib/payment/deposit-hold");
+    for (const when of ["during", "after", "fresh lookup", "other tab"]) {
+      const visit = await missedCheckout();
+      const { id } = visit;
+      await expireDepositHolds(prisma, scope);
+      const replacement = await prisma.booking.create({ data: {
+        ...scope, serviceTypeId: service.id, startTime: visit.startTime, endTime: visit.endTime, date: visit.date,
+        status: "CONFIRMED", patientName: "Pasien berikut", patientPhone: "0000000001",
+      } });
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        if (attempt > 1) await due(id);
+        http.mock.mockImplementationOnce(async () => new Response(null, { status: 404 }));
+        assert.equal(await reconcileNextMidtransPayment(), true);
+      }
+      assert.equal((await history(id))[2].needsReview, true);
+      const close = () => closeMidtransRecovery(id, owner.id, "Tidak ditemukan di mutasi.", visit.paymentDueAt!.toISOString());
+      const pay = () => recordMidtransPayment(id, 175000, new Date());
+      const requested = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      http.mock.mockImplementationOnce(async () => {
+        requested.resolve();
+        return response.promise;
+      });
+      const closing = close();
+      await requested.promise;
+      if (when === "during") await pay();
+      if (when === "other tab") {
+        // The other tab finishes before the in-flight settlement. No webhook follows.
+        http.mock.mockImplementationOnce(async () => new Response(null, { status: 404 }));
+        await close();
+        assert.equal((await read(id)).receipts.length, 0);
+      }
+      response.resolve(["fresh lookup", "other tab"].includes(when) ? settlement(id) : new Response(null, { status: 404 }));
+      if (when === "after") {
+        await closing;
+        assert.equal((await read(id)).receipts.length, 0);
+        assert.equal(await prisma.booking.count({ where: { id, ...ownerPaymentReviewFilter } }), 0);
+        await pay();
+      } else {
+        await assert.rejects(closing, /berubah|tercatat/);
+        assert.equal((await read(id)).receipts.length, 1);
+      }
+      const decisions = await history(id);
+      assert.equal(decisions.filter(row => row.reviewedAt).length, ["after", "other tab"].includes(when) ? 1 : 0);
+      assert.deepEqual(decisions.map(row => row.outcome), ["NOT_FOUND", "NOT_FOUND", "NOT_FOUND"]);
+      await Promise.all([pay(), pay(), pay()]);
+      await assert.rejects(close());
+      assert.deepEqual(await history(id), decisions);
+      const late = await read(id);
+      assert.deepEqual([late.status, late.paymentStatus, late.midtransReviewReason], ["CANCELLED", "REVIEW", "EXPIRED_DEPOSIT"]);
+      assert.deepEqual(late.receipts.map(r => [r.source, r.amount]), [["MIDTRANS", 175000]]);
+      assert.equal(await prisma.booking.count({ where: { id, ...ownerPaymentReviewFilter } }), 1);
+      assert.deepEqual(await prisma.booking.findUnique({ where: { id: replacement.id } }), replacement);
+    }
+  });
+
   await t.test("30 hours offline: catch up once and never replace the next patient even after webhook replays", async () => {
     const visit = await missedCheckout();
     await expireDepositHolds(prisma, scope);

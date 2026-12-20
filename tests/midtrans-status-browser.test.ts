@@ -6,7 +6,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { hash } from "bcryptjs";
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Page, type Route } from "playwright-core";
 import { toDatabaseDate } from "../src/lib/booking-date";
 
 test("the owner recovers a missed Midtrans deposit without duplicating receipts or reclaiming a slot", { timeout: 180_000 }, async t => {
@@ -245,6 +245,71 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
   await checkLate.click();
   await late.getByRole("alert").waitFor();
   assert.deepEqual(await snapshot(expired.id), []);
+  // No desk task exists. Two owner tabs must not overwrite each other's audit note.
+  const second = await page.context().newPage();
+  const tabs = [page, second];
+  const notes = ["Mutasi bank dan Midtrans diperiksa. DP belum masuk.", "Mutasi dan DANA diperiksa. Belum ada DP."];
+  const closeButton = { name: "Tutup tanpa penerimaan", exact: true };
+  const dialogs = await Promise.all(tabs.map(tab => detail(tab, expired.patientName)));
+  const submit = dialogs.map(dialog => dialog.getByRole("button", closeButton));
+  await Promise.all(dialogs.map(async (dialog, i) => {
+    const note = dialog.getByLabel("Catatan peninjauan");
+    await note.fill("   ");
+    assert.equal(await submit[i].isDisabled(), true);
+    await note.fill(notes[i]);
+    assert.match(await dialog.innerText(), /Sudah diterima\s*Rp\s*0\b/);
+  }));
+  await submit[0].scrollIntoViewIfNeeded();
+  await saveEvidence("tutup-midtrans-hp.png");
+  // Hold each real server action until both tabs have submitted.
+  const requests = tabs.map(() => Promise.withResolvers<Route>());
+  const gates = requests.map(({ resolve }, i) => (route: Route) => {
+    const request = route.request();
+    if (!request.headers()["next-action"] || !request.postData()?.includes(notes[i])) return route.continue();
+    resolve(route);
+  });
+  const pattern = "**/admin/bookings*";
+  await Promise.all(tabs.map((tab, i) => tab.route(pattern, gates[i])));
+  const timer = setTimeout(() => requests.forEach(r => r.reject(Error("Both owner notes must arrive"))), 20_000);
+  try {
+    const [routes] = await Promise.all([Promise.all(requests.map(r => r.promise)), ...submit.map(b => b.click())]);
+    await Promise.all(routes.map(route => route.continue()));
+  } finally {
+    clearTimeout(timer);
+    await Promise.all(tabs.map((tab, i) => tab.unroute(pattern, gates[i])));
+  }
+  const results = await Promise.all(dialogs.map(async (dialog, i) => {
+    const saved = dialog.getByRole("status").getByText(notes[i], { exact: true });
+    const conflict = dialog.getByRole("alert").filter({ hasText: "Status pemeriksaan berubah" });
+    await saved.or(conflict).first().waitFor();
+    return conflict.isVisible();
+  }));
+  assert.equal(results.filter(Boolean).length, 1);
+  const winner = notes[results.indexOf(false)];
+  await second.close();
+  const decisions = () => prisma.midtransRecoveryCheck.findMany({ where: { bookingId: expired.id, reviewedAt: { not: null } } });
+  const recorded = await decisions();
+  assert.equal(recorded.length, 1);
+  const [decision] = recorded;
+  assert.deepEqual([decision.attempt, decision.reviewedById, decision.reviewedByName, decision.reviewNote,
+    decision.reviewDeadline, decision.needsReview], [3, owner.id, owner.name, winner, expired.paymentDueAt, false]);
+  assert.equal(await prisma.depositReviewRequest.count({ where: { bookingId: expired.id } }), 0);
+  assert.deepEqual(await snapshot(expired.id), []);
+  assert.deepEqual(await prisma.booking.findUniqueOrThrow({ where: { id: replacement.id } }), replacement);
+  await page.goto(url + "/admin/dashboard");
+  await page.getByRole("link", { name: "Tinjau pembayaran", exact: true }).click();
+  await page.getByText("0 reservasi", { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await detail(page, expired.patientName);
+  await late.getByText(winner, { exact: true }).waitFor();
+  assert.match(await late.innerText(), /Sudah diterima\s*Rp\s*0\b/);
+  assert.match(await late.innerText(), /Sari Pemilik.*Asia\/Jakarta/);
+  assert.equal(await late.getByRole("button", closeButton).count(), 0);
+  assert.equal(await late.getByText("Midtrans perlu diperiksa", { exact: true }).count(), 0);
+  await saveEvidence("midtrans-ditutup-desktop.png");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await saveEvidence("midtrans-ditutup-hp.png");
+  await discloseDana.click();
   const danaTransaction = "DANA-STATUS-FIXTURE";
   await danaField.fill(danaTransaction);
   await checkLate.click();
@@ -255,9 +320,12 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
   await late.getByText("Dibatalkan", { exact: true }).first().waitFor();
   assert.match(await late.innerText(), /Penerimaan tercatat\s*Rp\s*175\.000/);
   await saveEvidence("pembayaran-terlambat-hp.png");
-  await notify(expired.id, danaTransaction);
+  await late.getByText(winner, { exact: true }).waitFor();
+  await Promise.all([notify(expired.id, danaTransaction), notify(expired.id, danaTransaction)]);
+  assert.deepEqual(await decisions(), recorded);
   const reviewed = await prisma.booking.findUniqueOrThrow({ where: { id: expired.id } });
-  assert.deepEqual([reviewed.status, reviewed.paymentStatus], ["CANCELLED", "REVIEW"]);
+  assert.deepEqual([reviewed.status, reviewed.paymentStatus, reviewed.midtransReviewReason],
+    ["CANCELLED", "REVIEW", "EXPIRED_DEPOSIT"]);
   assert.deepEqual((await snapshot(expired.id)).map(r => [r.source, r.amount]), [["MIDTRANS", 175000]]);
   assert.deepEqual(await prisma.booking.findUniqueOrThrow({ where: { id: replacement.id } }), replacement);
   assert.deepEqual(await snapshot(replacement.id), []);
@@ -266,6 +334,9 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
   await page.goto(url + "/admin/dashboard");
   await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
   assert.equal(await marker.count(), 0);
+  await page.getByRole("link", { name: "Tinjau pembayaran (1)" }).click();
+  await row.waitFor();
+  t.diagnostic("Two owner tabs, one decision at Rp0, one late Rp175000 receipt and one open review after two replays.");
   await page.goto(url + "/admin/bookings?checkout=missing");
   await page.getByText("Tidak ada reservasi yang memerlukan tautan pembayaran untuk filter ini.").waitFor();
   await page.getByRole("link", { name: "Semua reservasi" }).click();
@@ -309,6 +380,8 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
     assert.equal(await staffDetail.getByRole("button", { name: "Cek status Midtrans" }).count(), 0);
     assert.equal(await staffDetail.getByText("Riwayat pemeriksaan otomatis").count(), 0);
     assert.ok(!(await staffPage.content()).includes("midtransRecoveryChecks"));
+    assert.ok(!(await staffPage.content()).includes(winner));
+    assert.equal(await staffDetail.getByRole("button", closeButton).count(), 0);
     const activeCheckout = await detail(staffPage, activeBooking.patientName);
     assert.equal(await activeCheckout.getByRole("group", { name: "Tautan pembayaran Midtrans" }).count(), 0);
     await staffPage.context().close();

@@ -155,6 +155,9 @@ function restoreFixtureBackup(expected) {
       assert.match(operations, /^2 [0-9a-f]{64} 3 [0-9a-f]{64}\n$/);
     }
     const summary = operator("restore-drill.sh", [archive, ...expected]);
+    if (expected.includes("--require-midtrans-history")) {
+      assert.match(summary, /^Pemeriksaan Midtrans: 3 \(isi terverifikasi\)$/m);
+    }
     console.log(summary);
     // Open the same archive with the candidate application in a separate database.
     const database = "upgrade_recovered";
@@ -167,6 +170,82 @@ function restoreFixtureBackup(expected) {
 
 function readDepositRequest(id) {
   return JSON.parse(sql(`SELECT row_to_json(d) FROM deposit_review_requests d WHERE booking_id = '${id}'`));
+}
+
+// A v2.35.x outage exhausted the gateway retries without a receptionist request.
+// The migration must neither resolve this case nor schedule another lookup.
+function prepareOpenMidtransReview(issueOrder) {
+  const id = "upgrade-no-receipt";
+  issueOrder(id, "Simulasi tanpa penerimaan", "0000000004");
+  sql(`UPDATE bookings SET status = 'CANCELLED', payment_status = 'FAILED',
+      payment_due_at = CURRENT_TIMESTAMP - interval '30 hours', payment_expired_at = CURRENT_TIMESTAMP - interval '26 minutes',
+      cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.', midtrans_next_check_at = NULL
+      WHERE id = '${id}';
+    INSERT INTO midtrans_recovery_checks (booking_id, attempt, scheduled_for, started_at, finished_at, outcome, needs_review)
+    SELECT '${id}', n, CURRENT_TIMESTAMP - scheduled, CURRENT_TIMESTAMP - started,
+      CURRENT_TIMESTAMP - started + interval '1 second', 'NOT_FOUND', n = 3
+    FROM (VALUES (1, interval '29 hours', interval '25 minutes'),
+                 (2, interval '20 minutes', interval '20 minutes'),
+                 (3, interval '5 minutes', interval '5 minutes')) AS checks(n, scheduled, started)`);
+  const read = () => JSON.parse(sql(`SELECT json_agg(c ORDER BY attempt) FROM midtrans_recovery_checks c
+    WHERE booking_id = '${id}'`));
+  const checks = read();
+  assert.deepEqual(checks.map(c => [c.attempt, c.outcome, c.needs_review]),
+    [[1, "NOT_FOUND", false], [2, "NOT_FOUND", false], [3, "NOT_FOUND", true]]);
+  return (version, phase) => {
+    const undecided = { reviewed_at: null, reviewed_by_id: null, reviewed_by_name: null, review_note: null, review_deadline: null };
+    assert.deepEqual(read(), version === "2.36.0" ? checks.map(c => ({ ...c, ...undecided })) : checks);
+    assert.equal(sql(`SELECT status, payment_status, dp_amount, payment_expired_at IS NOT NULL, midtrans_next_check_at IS NULL,
+      (SELECT count(*) FROM payment_receipts WHERE booking_id = b.id),
+      (SELECT count(*) FROM deposit_review_requests WHERE booking_id = b.id)
+      FROM bookings b WHERE id = '${id}'`), "CANCELLED|FAILED|175000|t|t|0|0");
+    console.log(JSON.stringify({ phase, attempts: 3, open: 1, receipts: 0, deskRequests: 0, scheduled: false }));
+  };
+}
+
+// Start with the untouched, restored review from v2.35.x. Only the owner
+// may close it. The first delivery after the restart is a real signed HTTP callback.
+async function exerciseRecoveredMidtransReview(page, boot, replacementId) {
+  const id = "upgrade-no-receipt";
+  const note = "Transaksi dan mutasi sudah diperiksa. Dana belum diterima.";
+  const holder = () => sql(`SELECT row_to_json(b) FROM bookings b WHERE id = '${replacementId}'`);
+  const replacement = holder();
+  assert.equal(JSON.parse(replacement).status, "CONFIRMED");
+  await page.goto(origin + "/admin/bookings?visit=" + id);
+  const dialog = page.getByRole("dialog", { name: "Detail reservasi" });
+  await dialog.getByLabel("Catatan peninjauan").fill(note);
+  await dialog.getByRole("button", { name: "Tutup tanpa penerimaan" }).click();
+  await dialog.getByRole("status").getByText(note, { exact: true }).waitFor();
+  const decision = () => sql(`SELECT row_to_json(c) FROM midtrans_recovery_checks c
+    WHERE booking_id = '${id}' AND reviewed_at IS NOT NULL`);
+  const saved = decision();
+  const review = JSON.parse(saved);
+  assert.deepEqual([review.attempt, review.outcome, review.needs_review, review.review_note], [3, "NOT_FOUND", false, note]);
+  assert.ok(review.reviewed_at && review.reviewed_by_id && review.reviewed_by_name && review.review_deadline);
+  const ledger = () => sql(`SELECT b.status, b.payment_status, b.midtrans_review_reason,
+    (SELECT count(*) FROM deposit_review_requests WHERE booking_id = b.id),
+    (SELECT count(*) FROM payment_receipts WHERE booking_id = b.id),
+    (SELECT coalesce(sum(amount),0) FROM payment_receipts WHERE booking_id = b.id)
+    FROM bookings b WHERE b.id = '${id}'`);
+  assert.equal(ledger(), "CANCELLED|FAILED||0|0|0");
+  assert.equal(holder(), replacement);
+  // Restart the app with the simulated provider now reporting a settlement.
+  env.NEXCAL_TEST_MIDTRANS_BOOKING = id;
+  boot();
+  await waitForPublicWebhook();
+  assert.equal(decision(), saved);
+  assert.equal(ledger(), "CANCELLED|FAILED||0|0|0");
+  await Promise.all([callback(id), callback(id)]);
+  const receipt = () => sql(`SELECT row_to_json(p) FROM payment_receipts p WHERE booking_id = '${id}'`);
+  const first = receipt();
+  assert.equal(JSON.parse(first).source, "MIDTRANS");
+  await callback(id);
+  assert.equal(ledger(), "CANCELLED|REVIEW|EXPIRED_DEPOSIT|0|1|175000");
+  assert.equal(receipt(), first);
+  assert.equal(decision(), saved);
+  assert.equal(holder(), replacement);
+  console.log(JSON.stringify({ phase: "owner-recovery-closed", receiptsAtClosure: 0, decisionPreserved: true,
+    signedCallbacks: 3, receipts: 1, amount: 175000, review: "EXPIRED_DEPOSIT", replacementKeptSlot: true }));
 }
 
 async function markDepositForOwner(id, patientName) {
@@ -535,7 +614,7 @@ async function exerciseUpgradedSeries(page, original, owner, verifyLedger) {
 
 async function verifyClinicOperations(page, baseline, count, owner, boot, version, existingQueue, previousSeries, carriedFrom) {
   await page.goto(origin + "/admin/health");
-  if (["2.34.0", "2.35.0", "2.35.1"].includes(version)) {
+  if (["2.34.0", "2.35.0", "2.35.1", "2.36.0"].includes(version)) {
     // The mounted directory starts empty. Missing evidence cannot imply a healthy archive or drill.
     const checks = ["Cadangan lokal", "Salinan di server pemulihan", "Uji pemulihan mingguan"];
     for (const name of checks) {
@@ -551,7 +630,7 @@ async function verifyClinicOperations(page, baseline, count, owner, boot, versio
     const weekly = { state: "failed", at, lastSuccessAt: null, operationsVerified: false };
     for (const success of [false, true]) {
       const result = success ? { state: "success", at, lastSuccessAt: at, operationsVerified: true } : weekly;
-      if (version === "2.35.1") result.midtransVerified = success;
+      if (["2.35.1", "2.36.0"].includes(version)) result.midtransVerified = success;
       writeFileSync(recoveryFile, JSON.stringify({ checkedAt: at, copy, weekly: result }), { mode: 0o644 });
       await page.getByRole("button", { name: "Periksa lagi" }).click();
       await page.getByText("Salinan valid", { exact: true }).waitFor();
@@ -1053,6 +1132,7 @@ try {
     "2.33.0": { next: "2.34.0", migrations: [] },
     "2.34.0": { next: "2.35.0", migrations: ["20261220130000_midtrans_outage_recovery"] },
     "2.35.0": { next: "2.35.1", migrations: [] },
+    "2.35.1": { next: "2.36.0", migrations: ["20261220150000_midtrans_no_receipt_decision"] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -1067,7 +1147,8 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkCrossDayHandoff = ["2.32.1", "2.33.0", "2.34.0", "2.35.0"].includes(before.version);
+  const checkMidtransHistory = ["2.35.0", "2.35.1"].includes(before.version);
+  const checkCrossDayHandoff = checkMidtransHistory || ["2.32.1", "2.33.0", "2.34.0"].includes(before.version);
   const checkOperationsHistory = before.version === "2.32.0" || checkCrossDayHandoff;
   const checkExpiredRequest = before.version === "2.31.0" || checkOperationsHistory;
   const checkDepositRequest = before.version === "2.30.0" || checkExpiredRequest;
@@ -1215,8 +1296,9 @@ try {
   }
   const missedId = "upgrade-missed-webhook";
   let expiredRequest;
+  let verifyOpenMidtransReview;
   if (closedBeforeUpgrade) {
-    // Use the same slot for both orders even if the rehearsal crosses local midnight.
+    // Use the same slot for all orders even if the rehearsal crosses local midnight.
     const fixtureDay = Date.now();
     const issueOrder = (id, name, phone) => appNode(`
       const { PrismaClient } = require("@prisma/client");
@@ -1247,11 +1329,12 @@ try {
         payment_due_at = CURRENT_TIMESTAMP, payment_expired_at = CURRENT_TIMESTAMP, midtrans_next_check_at = NULL,
         cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.' WHERE id = '${id}'`);
     }
+    if (checkMidtransHistory) verifyOpenMidtransReview = prepareOpenMidtransReview(issueOrder);
     // The next patient's issued Snap order has no callback before the upgrade.
     issueOrder(missedId, "Simulasi otomatis", "0000000002");
   }
   const bookingCount = (closedBeforeUpgrade ? 3 : missingCheckout || occupiedBefore || overpayment ? 2 : 1)
-    + (previousSeries?.length ?? 0) + (expiredRequest ? 1 : 0);
+    + (previousSeries?.length ?? 0) + (expiredRequest ? 1 : 0) + (verifyOpenMidtransReview ? 1 : 0);
   if (hasWaitingList) {
     sql(`INSERT INTO waitlist_entries (id, organization_id, service_type_id, patient_name, patient_phone, start_time)
       SELECT 'upgrade-queue', u.organization_id, b.service_type_id, 'Pasien Antrean Awal', '+6281200000122', b.start_time
@@ -1274,6 +1357,7 @@ try {
     "2.22.0->2.23.0": "2.22.1",
     "2.23.0->2.24.0": "2.23.1",
     "2.32.1->2.34.0": "2.33.0",
+    "2.35.0->2.36.0": "2.35.1",
   };
   const upgrade = versions[directUpgrades[before.version + "->" + after.version] ?? before.version];
   assert.equal(after.version, upgrade.next);
@@ -1289,7 +1373,8 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
-  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0", "2.34.0", "2.35.0", "2.35.1"].includes(after.version);
+  verifyOpenMidtransReview?.(after.version, "upgraded-midtrans-review");
+  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0", "2.34.0", "2.35.0", "2.35.1", "2.36.0"].includes(after.version);
   if (checkDepositRequest) assert.equal(sql("SELECT count(*) FROM deposit_review_requests"), expiredRequest ? "1" : "0");
   if (checkHandling || ["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
@@ -1532,10 +1617,14 @@ try {
   }
   if (checkSeriesManagement) {
     const checkHandoff = checkHandling && await prepareWhatsAppHandoff(reportPage, originalOwner.id, checkCrossDayHandoff);
-    await verifyUpgradedSeriesBackup(baseline, boot, bookingCount, checkOperationsHistory, after.version === "2.35.1");
+    await verifyUpgradedSeriesBackup(baseline, boot, bookingCount, checkOperationsHistory, checkMidtransHistory);
+    verifyOpenMidtransReview?.(after.version, "recovered-midtrans-review");
     if (checkHandoff) await checkHandoff();
     if (verifyRestoredRequest) await verifyRestoredRequest();
     if (expiredRequest) await verifyExpiredRequest(reportPage, expiredRequest, missedId, "recovered-expired-request");
+    if (verifyOpenMidtransReview && after.version === "2.36.0") {
+      await exerciseRecoveredMidtransReview(reportPage, boot, missedId);
+    }
   }
 } finally {
   try { await browser?.close(); }
