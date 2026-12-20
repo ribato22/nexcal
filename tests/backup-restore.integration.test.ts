@@ -142,31 +142,52 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     const proof = join(dir, "series-history.v1");
     const emptyHistory = "0 " + digest("") + "\n";
     assert.equal(readFileSync(proof, "utf8"), emptyHistory);
+    const operations = join(dir, "operations-history.v1");
+    const emptyOperations = `0 ${digest("")} 0 ${digest("")}\n`;
+    assert.equal(readFileSync(operations, "utf8"), emptyOperations);
     assert.equal(readFileSync(manifest, "utf8").replaceAll(" *", "  "),
-      archiveEntry + digest(startTime) + "  backup-started-at.utc\n" + digest(emptyHistory) + "  series-history.v1\n");
+      archiveEntry + digest(startTime) + "  backup-started-at.utc\n" + digest(emptyHistory) + "  series-history.v1\n" +
+      digest(emptyOperations) + "  operations-history.v1\n");
     const run = (...args: string[]) => runDrill(dir, ...args);
     try {
       const restored = run("1", "350000", "--paid-bookings", "1", "--receipts", "2", "--refunds", "1",
         "--refund-total", "175000", "--closings", "1", "--closing-variance", "-5000", "--reviews", "1",
         "--overpayment-reviews", "0", "--closed-overpayments", "0", "--net", "175000",
-        "--expired-payment-reviews", "0", "--closed-expired-payments", "0", "--waitlist-entries", "0", "--series-visits", "0");
+        "--expired-payment-reviews", "0", "--closed-expired-payments", "0", "--waitlist-entries", "0", "--series-visits", "0",
+        "--require-series-history", "--require-operations-history");
       assert.equal(restored.status, 0, restored.stderr);
       assert.ok(restored.stdout.includes(startTime.trim()));
       assert.match(restored.stdout, /Jumlah reservasi: 1\b/);
       assert.match(restored.stdout, /Penerimaan bruto bertanggal \(IDR\): 350000\b/);
       for (const line of ["Reservasi lunas: 1", "Jumlah kuitansi: 2", "Jumlah pengembalian: 1",
         "Total pengembalian (IDR): 175000", "Jumlah tutup kas: 1", "Total selisih asli tutup kas (IDR): -5000",
-        "Jumlah catatan pemeriksaan: 1"]) {
+        "Jumlah catatan pemeriksaan: 1", "Permintaan cek DP: 0 (isi terverifikasi)", "Serah terima WhatsApp: 0 (isi terverifikasi)"]) {
         assert.ok(restored.stdout.split(/\r?\n/).includes(line), restored.stdout);
       }
 
+      const validManifest = readFileSync(manifest, "utf8");
+      const withoutOperations = validManifest.split("\n").filter(line => !line.endsWith("operations-history.v1")).join("\n");
+      const extraLine = emptyOperations + "0\n";
+      writeFileSync(operations, extraLine);
+      writeFileSync(manifest, withoutOperations + digest(extraLine) + "  operations-history.v1\n");
+      assert.match(run().stderr, /Format pembanding riwayat DP dan WhatsApp/);
+      writeFileSync(operations, emptyOperations);
+      assert.match(run().stderr, /Checksum riwayat DP dan WhatsApp tidak cocok/);
+      writeFileSync(manifest, withoutOperations);
+      assert.match(run().stderr, /Checksum riwayat DP dan WhatsApp tidak valid/);
+      writeFileSync(manifest, validManifest);
+      rmSync(operations);
+      assert.match(run().stderr, /Berkas pembanding riwayat DP dan WhatsApp tidak tersedia/);
       rmSync(metadata);
       rmSync(proof);
       writeFileSync(manifest, archiveEntry);
+      assert.equal(run("--require-operations-history").status, 1);
       // Gross still matches. The operator needs each difference, including the shortage's sign.
       const mismatched = run("1", "350000", "--receipts", "1", "--closing-variance", "5000", "--reviews", "2");
       assert.equal(mismatched.status, 1, mismatched.stderr);
       assert.match(mismatched.stdout, /Waktu modifikasi clinic.dump/);
+      assert.match(mismatched.stdout, /Permintaan cek DP: 0 \(tanpa pembanding\)/);
+      assert.match(mismatched.stdout, /Serah terima WhatsApp: 0 \(tanpa pembanding\)/);
       assert.match(mismatched.stderr, /Jumlah kuitansi berbeda dari pembanding 1.*hasil pemulihan: 2/);
       assert.match(mismatched.stderr, /Total selisih asli tutup kas \(IDR\) berbeda dari pembanding 5000.*hasil pemulihan: -5000/);
       assert.match(mismatched.stderr, /Jumlah catatan pemeriksaan berbeda dari pembanding 2.*hasil pemulihan: 1/);
@@ -202,6 +223,8 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     assert.equal(available.status, 0, available.stderr);
     assert.match(available.stdout, /Jumlah reservasi: 0\b/);
     assert.match(available.stdout, /Riwayat perubahan seri: tidak tersedia/);
+    assert.match(available.stdout, /Permintaan cek DP: tidak tersedia/);
+    assert.match(available.stdout, /Serah terima WhatsApp: tidak tersedia/);
     const missing = runDrill(beforePayments, "--paid-bookings", "0", "--receipts", "0", "--refunds", "0",
       "--refund-total", "0", "--closings", "0", "--closing-variance", "0", "--reviews", "0",
       "--overpayment-reviews", "0", "--closed-overpayments", "0", "--net", "0",
@@ -390,6 +413,125 @@ test("series history survives backups and weekly monitoring detects omissions an
     const compatible = runDrill(old, ...expected);
     assert.equal(compatible.status, 0, compatible.stderr);
     assert.match(compatible.stdout, /tanpa pembanding/);
+  });
+
+test("weekly restore detects missing or edited deposit reviews and WhatsApp handovers and recovers on a valid copy",
+  { skip: !hasShell }, async t => {
+    const root = mkdtempSync(join(tmpdir(), "nexcal-operations-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const source = freshDatabase(t, "original");
+    migrate(source.url, "deploy");
+    const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: source.url }) });
+    t.after(() => db.$disconnect());
+    const clinic = await db.organization.create({ data: { name: "Clinic", slug: "clinic" } });
+    const member = (role: "OWNER" | "RECEPTIONIST", name: string) => db.user.create({ data: {
+      role, name, organizationId: clinic.id, email: role + "@example.invalid", hashedPassword: "unused",
+    } });
+    const owner = await member("OWNER", "Pemilik Privat");
+    const desk = await member("RECEPTIONIST", "Petugas Privat");
+    const service = await db.serviceType.create({ data: { userId: owner.id, name: "Kontrol", duration: 30 } });
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 1, 8, minute));
+    const deadline = at(15);
+    const note = "Mutasi privat sudah diperiksa.";
+    const booking = await db.booking.create({ data: {
+      id: "booking-privat", userId: owner.id, serviceTypeId: service.id, date: at(60), startTime: at(60), endTime: at(90),
+      patientName: "Pasien Privat", patientPhone: "080000000000", status: "CANCELLED", paymentStatus: "FAILED",
+      totalPrice: 350000, dpAmount: 175000, paymentGateway: "MIDTRANS", paymentDueAt: deadline, paymentExpiredAt: at(16),
+      depositReviewRequest: { create: {
+        organizationId: clinic.id, requestedById: desk.id, requestedByName: desk.name, requestedAt: at(5),
+        decisions: { create: { deadline, reviewedById: owner.id, reviewedByName: owner.name, reviewedAt: at(20), note } },
+      } },
+    } });
+    const followUp = await db.whatsAppFollowUp.create({ data: {
+      bookingId: booking.id, kind: "cancelled", openedAt: at(17), reason: "provider_rejected",
+      actorId: owner.id, actorName: owner.name, reviewedAt: at(36), reviewedVisitAt: booking.startTime,
+      reviewedPractitioner: owner.name, outcome: "manual",
+    } });
+    const task = { followUpId: followUp.id, bookingId: booking.id, kind: followUp.kind };
+    await db.whatsAppHandlingEvent.create({ data: {
+      ...task, actorId: desk.id, actorName: desk.name, action: "claim", at: at(18), expiresAt: at(33),
+    } });
+    const takeover = await db.whatsAppHandlingEvent.create({ data: {
+      ...task, actorId: owner.id, actorName: owner.name, action: "takeover", at: at(34), expiresAt: at(49),
+    } });
+
+    const published = execFileSync("sh", ["scripts/backup.sh", root.replaceAll("\\", "/"), ...source.options],
+      { encoding: "utf8", env: source.env }).trim();
+    const good = join(root, basename(published));
+    const proof = "operations-history.v1";
+    assert.match(readFileSync(join(good, proof), "utf8"), /^1 [a-f0-9]{64} 2 [a-f0-9]{64}\n$/);
+    const snapshot = snapshots(root, source);
+    const altered = (name: string, ...args: string[]) => {
+      // A readable dump and matching archive checksum, with the clinic's original independent proofs.
+      const dir = snapshot(name, "--exclude-table-data=public.whatsapp_delivery_guard", ...args);
+      for (const file of ["backup-started-at.utc", "series-history.v1", proof]) cpSync(join(good, file), join(dir, file));
+      const metadata = readFileSync(join(good, "SHA256SUMS"), "utf8").split("\n").filter(line => !line.endsWith("clinic.dump"));
+      writeFileSync(join(dir, "SHA256SUMS"), readFileSync(join(dir, "SHA256SUMS"), "utf8") + metadata.join("\n"));
+      return dir;
+    };
+    const missingRequest = altered("missing-request", "--exclude-table-data=public.deposit_request_decisions",
+      "--exclude-table-data=public.deposit_review_requests");
+    const missingDecision = altered("missing-decision", "--exclude-table-data=public.deposit_request_decisions");
+    await db.depositReviewRequest.update({ where: { bookingId: booking.id }, data: { requestedAt: at(6) } });
+    const changedRequest = altered("changed-request");
+    await db.depositReviewRequest.update({ where: { bookingId: booking.id }, data: { requestedAt: at(5) } });
+    await db.booking.update({ where: { id: booking.id }, data: { legacyPaymentReview: true } });
+    const changedEligibility = altered("changed-eligibility");
+    await db.booking.update({ where: { id: booking.id }, data: { legacyPaymentReview: false } });
+    const where = { bookingId_deadline: { bookingId: booking.id, deadline } };
+    await db.depositRequestDecision.update({ where, data: { note: "Catatan privat diubah." } });
+    const changedDecision = altered("changed-decision");
+    await db.depositRequestDecision.update({ where, data: { note } });
+    await db.whatsAppFollowUp.update({ where: { id: followUp.id }, data: { outcome: "skip" } });
+    const changedOutcome = altered("changed-outcome");
+    await db.whatsAppFollowUp.update({ where: { id: followUp.id }, data: { outcome: followUp.outcome } });
+    await db.whatsAppHandlingEvent.update({ where: { id: takeover.id }, data: { actorName: "Nama privat diubah" } });
+    const changedEvent = altered("changed-handover");
+    await db.whatsAppHandlingEvent.delete({ where: { id: takeover.id } });
+    const missingEvent = altered("missing-handover");
+    await db.$disconnect();
+    execFileSync("docker", ["stop", "--timeout", "5", source.name]);
+
+    const strict = ["1", "0", "--receipts", "0", "--require-series-history", "--require-operations-history"];
+    const copies = join(root, "copies");
+    const state = join(root, "state");
+    const dp = /riwayat pemeriksaan DP/i;
+    const wa = /riwayat serah terima WhatsApp/i;
+    const privateData = /privat|080000000000|provider_rejected|[0-9a-f]{64}/i;
+    let lastSuccess: string | undefined;
+    let index = 0;
+    for (const [dir, error] of [
+      [good, null], [changedEligibility, dp], [missingRequest, dp], [missingDecision, dp], [changedRequest, dp], [changedDecision, dp],
+      [changedOutcome, wa], [changedEvent, wa], [missingEvent, wa], [good, null],
+    ] as const) {
+      const expected = error ? 1 : 0;
+      let result;
+      if (process.platform === "linux") {
+        const name = `nexcal-20261201T0100${String(index++).padStart(2, "0")}Z-snapshot`;
+        cpSync(dir, join(copies, name), { recursive: true });
+        result = weekly("run", copies, state, ...strict);
+        const health = weekly("check", state);
+        assert.equal(health.status, expected, health.stdout + health.stderr);
+        assert.ok((health.stdout + health.stderr).includes(name));
+        const status = readFileSync(join(state, "status.json"), "utf8");
+        assert.doesNotMatch(status, privateData);
+        const { last_success_at } = JSON.parse(status);
+        if (error) assert.equal(last_success_at, lastSuccess);
+        else lastSuccess = last_success_at;
+      } else {
+        result = runDrill(dir, ...strict);
+      }
+      assert.equal(result.status, expected, result.stdout + result.stderr);
+      assert.doesNotMatch(result.stdout + result.stderr, privateData);
+      if (error) {
+        assert.match(result.stderr, error);
+        assert.doesNotMatch(result.stdout, /Latihan pemulihan berhasil/);
+      } else {
+        assert.match(result.stdout, /Permintaan cek DP: 1 \(isi terverifikasi\)/);
+        assert.match(result.stdout, /Serah terima WhatsApp: 2 \(isi terverifikasi\)/);
+        assert.match(result.stdout, /Latihan pemulihan berhasil/);
+      }
+    }
   });
 
 test("the restore drill checks waiting patients, consent and weekly visits across schedule changes", { skip: !hasShell }, async t => {

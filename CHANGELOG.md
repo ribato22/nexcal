@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.32.1
+
+- Uji pulih mingguan kini mendeteksi permintaan cek DP, keputusan pemilik dan riwayat serah terima WhatsApp yang hilang atau berubah, termasuk saat jumlah catatan tetap sama. Status kembali sehat setelah cadangan valid lulus uji pulih.
+- Perbarui skrip di server pemulihan lebih dahulu, lalu di server klinik. Setelah cadangan baru memuat `operations-history.v1`, gunakan `--require-operations-history` agar uji juga menolak cadangan tanpa berkas pembanding.
+- Klinik yang memakai v2.32.0 bisa memasang pembaruan skrip tanpa migrasi database atau penggantian image aplikasi. [Panduan cadangan](https://github.com/ribato22/nexcal/blob/v2.32.1/docs/backup-and-restore.md#back-up-the-running-clinic) dan [panduan upgrade](https://github.com/ribato22/nexcal/blob/v2.32.1/docs/upgrades.md#upgrade-from-2320-to-2321).
+
 ## 2.32.0
 
 - Permintaan cek DP yang ditandai resepsionis tetap terlihat di **Hari ini** dan **Serah terima** setelah reservasi kedaluwarsa. Statusnya **Perlu pemeriksaan pemilik**. Tugas ini tidak menahan slot atau mengubah jadwal pasien pengganti.

@@ -8,7 +8,7 @@ usage() {
   [--net IDR] [--overpayment-reviews N] [--closed-overpayments N]
   [--expired-payment-reviews N] [--closed-expired-payments N]
   [--waitlist-entries N] [--waitlist-events N] [--series-visits N] [--require-series-history]
-  [--closings N] [--reviews N] [--closing-variance IDR]'
+  [--require-operations-history] [--closings N] [--reviews N] [--closing-variance IDR]'
 }
 nonnegative() {
   case "$1" in ''|*[!0-9]*|0[0-9]*) fail "Pembanding $2 harus bilangan bulat nonnegatif tanpa nol di depan." ;; esac
@@ -35,18 +35,18 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 require_history=0
+require_operations=0
 seen=' '
 while [ "$#" -gt 0 ]; do
   option=$1
-  if [ "$option" = --require-series-history ]; then
-    [ "$require_history" = 0 ] || usage
-    require_history=1
-    shift
-    continue
-  fi
+  case "$seen" in *" $option "*) fail "Pembanding $option diberikan lebih dari sekali." ;; esac
+  seen="$seen$option "
+  case "$option" in
+    --require-series-history) require_history=1; shift; continue ;;
+    --require-operations-history) require_operations=1; shift; continue ;;
+  esac
   [ "$#" -ge 2 ] || usage
   value=$2
-  case "$seen" in *" $option "*) fail "Pembanding $option diberikan lebih dari sekali." ;; esac
   case "$option" in
     --paid-bookings|--receipts|--refunds|--refund-total|--closings|--reviews) nonnegative "$value" "$option" ;;
     --overpayment-reviews|--closed-overpayments) nonnegative "$value" "$option" ;;
@@ -77,11 +77,11 @@ while [ "$#" -gt 0 ]; do
     --reviews) expected_reviews=$value ;;
     --closing-variance) expected_variance=$value ;;
   esac
-  seen="$seen$option "
   shift 2
 done
 case "$backup" in -*) backup=./$backup ;; esac
 history_sql=$(cat "$(dirname "$0")/series-history.sql")
+operations_sql=$(cat "$(dirname "$0")/operations-history.sql")
 CDPATH= cd -P "$backup" || exit 1
 [ -f clinic.dump ] && [ -f SHA256SUMS ] || fail 'Cadangan memerlukan clinic.dump dan SHA256SUMS.'
 
@@ -108,6 +108,23 @@ if [ -e series-history.v1 ] || [ -L series-history.v1 ] || grep -q 'series-histo
   [ "${actual_digest%% *}" = "$history_digest" ] || fail 'Checksum riwayat perubahan seri tidak cocok.'
 elif [ "$require_history" = 1 ]; then
   fail 'Cadangan tidak memiliki pembanding riwayat perubahan seri.'
+fi
+operations_proof=''
+if [ -e operations-history.v1 ] || [ -L operations-history.v1 ] || grep -q 'operations-history\.v1' SHA256SUMS; then
+  [ -f operations-history.v1 ] && [ ! -L operations-history.v1 ] || fail 'Berkas pembanding riwayat DP dan WhatsApp tidak tersedia.'
+  operations_digest=$(checksum operations-history.v1) || fail 'Checksum riwayat DP dan WhatsApp tidak valid.'
+  bytes=$(wc -c < operations-history.v1)
+  operations_proof=$(head -c 171 operations-history.v1)
+  [ "$bytes" -eq "$((${#operations_proof} + 1))" ] && [ "$bytes" -le 170 ] &&
+    printf '%s\n' "$operations_proof" | LC_ALL=C awk '
+      NR != 1 || $0 !~ /^(0|[1-9][0-9]*) [0-9a-f]+ (0|[1-9][0-9]*) [0-9a-f]+$/ ||
+        length($1) > 19 || length($2) != 64 || length($3) > 19 || length($4) != 64 { exit 1 }
+    ' ||
+    fail 'Format pembanding riwayat DP dan WhatsApp tidak valid.'
+  actual_digest=$(printf '%s\n' "$operations_proof" | sha256sum)
+  [ "${actual_digest%% *}" = "$operations_digest" ] || fail 'Checksum riwayat DP dan WhatsApp tidak cocok.'
+elif [ "$require_operations" = 1 ]; then
+  fail 'Cadangan tidak memiliki pembanding riwayat DP dan WhatsApp.'
 fi
 if [ -e backup-started-at.utc ] || grep -q 'backup-started-at\.utc$' SHA256SUMS; then
   metadata_digest=$(checksum backup-started-at.utc) || fail 'Checksum waktu cadangan tidak ditemukan.'
@@ -154,6 +171,39 @@ elif [ "$history" = - ]; then
   printf 'Riwayat perubahan seri: tidak tersedia\n'
 else
   printf 'Riwayat perubahan seri: %s (tanpa pembanding)\n' "${history%% *}"
+fi
+
+operations=$(docker exec -i "$container" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres <<SQL
+$operations_sql
+\echo :operations
+SQL
+)
+case "$operations" in
+  missing) fail 'Tabel riwayat pemeriksaan DP hilang setelah migrasi.' ;;
+  missing-expired) fail 'Tabel penutupan pembayaran terlambat hilang setelah migrasi.' ;;
+  missing-whatsapp) fail 'Tabel riwayat serah terima WhatsApp hilang setelah migrasi.' ;;
+  '') fail 'Riwayat DP dan WhatsApp tidak dapat diperiksa.' ;;
+esac
+if [ "$operations" = - ]; then
+  [ -z "$operations_proof" ] || fail 'Tabel riwayat pemeriksaan DP dan serah terima WhatsApp tidak tersedia.'
+  printf 'Permintaan cek DP: tidak tersedia\nSerah terima WhatsApp: tidak tersedia\n'
+else
+  read -r requests dp_hash handovers wa_hash <<EOF
+$operations
+EOF
+  verification='tanpa pembanding'
+  if [ -n "$operations_proof" ]; then
+    read -r expected_requests expected_dp_hash expected_handovers expected_wa_hash <<EOF
+$operations_proof
+EOF
+    [ "$requests $dp_hash" = "$expected_requests $expected_dp_hash" ] ||
+      fail 'Riwayat pemeriksaan DP berbeda dari cadangan asal. Periksa permintaan dan keputusan pemilik.'
+    [ "$handovers $wa_hash" = "$expected_handovers $expected_wa_hash" ] ||
+      fail 'Riwayat serah terima WhatsApp berbeda dari cadangan asal. Periksa petugas dan hasil tindak lanjut.'
+    verification='isi terverifikasi'
+  fi
+  printf 'Permintaan cek DP: %s (%s)\n' "$requests" "$verification"
+  printf 'Serah terima WhatsApp: %s (%s)\n' "$handovers" "$verification"
 fi
 
 # Older archives predate several ledger tables. An absent figure is distinct from

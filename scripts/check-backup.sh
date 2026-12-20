@@ -23,31 +23,48 @@ done
 [ ! -L "$latest" ] || fail "Direktori $latest berupa tautan."
 cd "$latest"
 history=0
+operations=0
 if [ -e series-history.v1 ] || [ -L series-history.v1 ]; then history=1; fi
-for file in clinic.dump backup-started-at.utc SHA256SUMS series-history.v1; do
+if [ -e operations-history.v1 ] || [ -L operations-history.v1 ]; then operations=1; fi
+for file in clinic.dump backup-started-at.utc SHA256SUMS series-history.v1 operations-history.v1; do
   if [ "$file" = series-history.v1 ] && [ "$history" = 0 ]; then continue; fi
+  if [ "$file" = operations-history.v1 ] && [ "$operations" = 0 ]; then continue; fi
   [ -f "$file" ] && [ ! -L "$file" ] && [ -s "$file" ] ||
     fail "Cadangan $latest belum lengkap atau bukan berkas biasa."
 done
 
-# Legacy backups have no series summary. For new backups neither the file
-# nor its checksum can be dropped independently.
-entries=$(awk -v history="$history" '
+# Older backups may omit summaries. Each file must have exactly one checksum.
+entries=$(awk -v history="$history" -v operations="$operations" '
   {
-    if (length($1) != 64 || $1 ~ /[^a-fA-F0-9]/ || substr($0,65) !~ /^ [ *](clinic\.dump|backup-started-at\.utc|series-history\.v1)$/) exit 1
+    if (length($1) != 64 || $1 ~ /[^a-fA-F0-9]/ || substr($0,65) !~ /^ [ *](clinic\.dump|backup-started-at\.utc|series-history\.v1|operations-history\.v1)$/) exit 1
     name = $2; sub(/^\*/, "", name)
     seen[name]++; print tolower($1) " *" name
   }
-  END { if (seen["clinic.dump"] != 1 || seen["backup-started-at.utc"] != 1 || seen["series-history.v1"] + 0 != history) exit 1 }
+  END {
+    if (seen["clinic.dump"] != 1 || seen["backup-started-at.utc"] != 1 ||
+        seen["series-history.v1"] + 0 != history || seen["operations-history.v1"] + 0 != operations) exit 1
+  }
 ' SHA256SUMS) || fail "Entri manifest $latest tidak valid atau tidak lengkap."
 printf '%s\n' "$entries" | sha256sum -c - >/dev/null ||
   fail "Checksum cadangan $latest gagal."
 
+# One LF-terminated line with one or two count/digest pairs separated by single spaces.
+valid_summary() {
+  bytes=$(wc -c < "$1") || return 1
+  [ "$bytes" -le "$((85 * $2))" ] && awk -v bytes="$bytes" -v pairs="$2" '
+    NR != 1 || length($0) + 1 != bytes || NF != 2 * pairs || $0 ~ /[^0-9a-f ]|^ |  | $/ { exit 1 }
+    {
+      for (i = 1; i <= NF; i += 2) {
+        if ($i !~ /^(0|[1-9][0-9]*)$/ || length($i) > 19 || length($(i + 1)) != 64) exit 1
+      }
+    }
+  ' "$1"
+}
 if [ "$history" = 1 ]; then
-  bytes=$(wc -c < series-history.v1)
-  [ "$bytes" -le 85 ] && awk -v bytes="$bytes" '
-    NR != 1 || length($0) + 1 != bytes || $0 !~ /^(0|[1-9][0-9]*) [0-9a-f]+$/ || length($2) != 64 { exit 1 }
-  ' series-history.v1 || fail "Format ringkasan riwayat seri $latest tidak valid."
+  valid_summary series-history.v1 1 || fail "Format ringkasan riwayat seri $latest tidak valid."
+fi
+if [ "$operations" = 1 ]; then
+  valid_summary operations-history.v1 2 || fail "Format ringkasan riwayat tugas DP dan WhatsApp $latest tidak valid."
 fi
 
 started=$(cat backup-started-at.utc)

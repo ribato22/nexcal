@@ -18,9 +18,13 @@ SNAPSHOT = re.compile(r"nexcal-[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9]{8}")
 STAGING = ".partial-pull-"
 DUMP = "clinic.dump"
 TIME = "backup-started-at.utc"
-HISTORY = "series-history.v1"
+PAIR = rb"(?:0|[1-9][0-9]{0,18}) [0-9a-f]{64}"
+SUMMARIES = {
+    "series-history.v1": (85, PAIR + rb"\n"),
+    "operations-history.v1": (170, PAIR + b" " + PAIR + rb"\n"),
+}
 MANIFEST = "SHA256SUMS"
-FILES = (DUMP, TIME, HISTORY, MANIFEST)
+FILES = (DUMP, TIME, *SUMMARIES, MANIFEST)
 
 
 def sftp(host, remote, commands, cwd=None):
@@ -53,28 +57,32 @@ def read_manifest(directory):
         raise ValueError("berkas manifest tidak valid")
     digests = {}
     for line in manifest.read_bytes().splitlines():
-        match = re.fullmatch(rb"([a-fA-F0-9]{64}) [ *](clinic\.dump|backup-started-at\.utc|series-history\.v1)", line)
+        match = re.fullmatch(rb"([a-fA-F0-9]{64}) [ *]([a-z0-9.-]+)", line)
         if not match:
             raise ValueError("format manifest tidak valid")
         filename = match[2].decode("ascii")
+        if filename not in FILES or filename == MANIFEST:
+            raise ValueError("nama berkas manifest tidak valid")
         if filename in digests:
             raise ValueError("entri manifest ganda")
         digests[filename] = match[1].decode("ascii").lower()
     if DUMP not in digests:
         raise ValueError("checksum arsip tidak ditemukan")
-    # Also check this small file on retries without re-reading the entire archive.
-    history = directory / HISTORY
-    if os.path.lexists(history) != (HISTORY in digests):
-        raise ValueError("ringkasan riwayat seri dan manifest tidak lengkap")
-    if HISTORY in digests:
+    # Verify small summaries on retries without re-reading the entire archive.
+    for name, (max_bytes, pattern) in SUMMARIES.items():
+        history = directory / name
+        if os.path.lexists(history) != (name in digests):
+            raise ValueError(f"{name} dan manifest tidak lengkap")
+        if name not in digests:
+            continue
         info = history.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 85:
-            raise ValueError("berkas ringkasan riwayat seri tidak valid")
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            raise ValueError(f"berkas {name} tidak valid")
         summary = history.read_bytes()
-        if not re.fullmatch(rb"(0|[1-9][0-9]{0,18}) [0-9a-f]{64}\n", summary):
-            raise ValueError("format ringkasan riwayat seri tidak valid")
-        if hashlib.sha256(summary).hexdigest() != digests[HISTORY]:
-            raise ValueError(f"checksum {HISTORY} tidak cocok")
+        if not re.fullmatch(pattern, summary):
+            raise ValueError(f"format {name} tidak valid")
+        if hashlib.sha256(summary).hexdigest() != digests[name]:
+            raise ValueError(f"checksum {name} tidak cocok")
     return digests
 
 
@@ -92,7 +100,7 @@ def verify(stage, names):
         if started.replace(tzinfo=timezone.utc) > datetime.now(timezone.utc):
             raise ValueError("waktu cadangan berada di masa depan")
     for filename, expected in digests.items():
-        if filename == HISTORY:
+        if filename in SUMMARIES:
             continue  # Already validated by read_manifest.
         digest = hashlib.sha256()
         with (stage / filename).open("rb") as stream:
@@ -105,7 +113,7 @@ def verify(stage, names):
 def copy_snapshot(host, remote, root, name):
     snapshot_dir = remote.rstrip("/") + "/" + name
     source = entries(host, snapshot_dir)
-    names = {DUMP, MANIFEST} | ({TIME, HISTORY} & source.keys())
+    names = {DUMP, MANIFEST} | ({TIME, *SUMMARIES} & source.keys())
     if any(source.get(filename) != "-" for filename in names):
         raise ValueError("berkas cadangan tidak lengkap atau bukan berkas biasa")
     with tempfile.TemporaryDirectory(prefix=STAGING, dir=root) as stage_name:

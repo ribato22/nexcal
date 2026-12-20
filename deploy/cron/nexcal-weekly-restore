@@ -1,3 +1,4 @@
 # /etc/cron.d/nexcal-weekly-restore on the recovery host. Uses the host's time zone.
 # Use the local account that can read the backups and run the recovery Docker engine.
-15 4 * * 0 nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py run /srv/cadangan/klinik /var/lib/nexcal/weekly-restore
+# Enable after a backup with operations-history.v1 has reached this host.
+15 4 * * 0 nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py run /srv/cadangan/klinik /var/lib/nexcal/weekly-restore --require-operations-history
