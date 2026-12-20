@@ -4,15 +4,17 @@ import Link from "next/link";
 import { useState } from "react";
 import { OperationsDialog } from "@/components/admin/operations-dialog";
 import { useDeskSync } from "@/components/admin/use-desk-sync";
+import { formatRupiah } from "@/components/booking/payment-details";
 import type { TodaySnapshot } from "@/lib/desk-today";
 
 type Visit = TodaySnapshot["visits"][number];
 const sameViewer = (a: TodaySnapshot, b: TodaySnapshot) => a.viewer === b.viewer;
-const visitLink = (v: Visit) => "/admin/bookings?visit=" + encodeURIComponent(v.id);
+const visitLink = (v: Pick<Visit, "id">) => "/admin/bookings?visit=" + encodeURIComponent(v.id);
 const queueLink = (o: TodaySnapshot["openings"][number]) => "/admin/waitlist?page=" + o.page + "#entry-" + o.entryId;
 const zones: Record<string, string> = { "Asia/Jakarta": "WIB", "Asia/Makassar": "WITA", "Asia/Jayapura": "WIT" };
 
-function followUps({ visits, messages, openings, owner }: TodaySnapshot) {
+function followUps({ depositTasks, messages, openings, owner, timeZone }: TodaySnapshot) {
+  const day = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone });
   return [
     ...messages.map(m => ({
       key: m.id, start: m.start, href: "/admin/notifications?page=" + m.page + "#case-" + m.id,
@@ -20,10 +22,13 @@ function followUps({ visits, messages, openings, owner }: TodaySnapshot) {
       detail: m.patient + " · " + m.practitioner + (m.cancelled ? " · Dibatalkan" : ""), action: "Tinjau", mine: m.mine,
       note: m.mine ? "Anda tangani" : m.handler ? "Ditangani " + m.handler : m.expired ? "Perlu diambil alih" : "Belum ditangani",
     })),
-    ...visits.filter(v => v.pendingDeposit).map(v => ({
-      key: v.id, start: v.start, href: visitLink(v), title: "Periksa status DP",
-      detail: v.patient + " · " + v.practitioner + " · DP belum tercatat", action: "Buka detail", mine: false,
-      note: owner ? "Cek pembayaran di detail reservasi" : "Minta pemilik memeriksa pembayaran",
+    ...depositTasks.map(v => ({
+      key: v.id, start: v.start, href: visitLink(v),
+      title: v.requestedByName !== null ? "Permintaan cek DP" : "Periksa status DP",
+      detail: (v.today ? "" : day.format(v.start) + " · ") + v.patient + " · " + v.practitioner +
+        " · DP " + formatRupiah(v.dpAmount) + " belum tercatat", action: "Buka detail", mine: false,
+      note: v.requestedByName !== null ? (owner ? "Ditandai oleh " + v.requestedByName : "Menunggu pemilik")
+        : owner ? "Cek pembayaran di detail reservasi" : "Minta pemilik memeriksa pembayaran",
     })),
     ...openings.map(o => ({
       key: o.entryId, start: o.start, href: queueLink(o),
@@ -121,7 +126,8 @@ export function DeskToday({ initial }: { initial: TodaySnapshot }) {
     {handoff && <OperationsDialog label="Serah terima" className="today-handoff" onClose={() => setHandoff(false)}>
       <header><h2>Serah terima</h2><button className="today-button" type="button" onClick={() => setHandoff(false)}>Tutup</button></header>
       {syncError && <p className="today-sync" role="status">{syncError}</p>}
-      <p className="today-note">{tasks.length} tugas terbuka untuk kunjungan hari ini di seluruh klinik.
+      <p className="today-note">{tasks.length} tugas terbuka di seluruh klinik.
+        {data.depositTasks.some(v => !v.today) && " Termasuk permintaan cek DP untuk tanggal lain."}
         {mine > 0 && " Anda menangani " + mine + " notifikasi. Simpan hasil atau lepas penanganan sebelum berganti sif."}</p>
       {taskList()}
       <Link className="today-more" href="/admin/notifications?history=1" prefetch={false}>Riwayat notifikasi <span aria-hidden="true">→</span></Link>

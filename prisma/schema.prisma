@@ -42,6 +42,7 @@ model Organization {
 
   // Relations
   members User[]
+  depositReviewRequests DepositReviewRequest[]
   outboundWebhook OutboundWebhook?
   dailyCashClosings DailyCashClosing[]
   waitlistEntries WaitlistEntry[]
@@ -100,6 +101,7 @@ model User {
   expiredDepositReviews  ExpiredDepositReview[]
   waitlistEvents         WaitlistEvent[]
   whatsappHandlingEvents WhatsAppHandlingEvent[]
+  depositReviewRequests  DepositReviewRequest[]
 
   @@map("users")
 }
@@ -255,6 +257,7 @@ model Booking {
   midtransReviewReason MidtransReviewReason? @map("midtrans_review_reason")
   overpaymentReview OverpaymentReview?
   expiredDepositReview ExpiredDepositReview?
+  depositReviewRequest DepositReviewRequest?
   receipts        PaymentReceipt[]
 
   // Metadata
@@ -294,6 +297,22 @@ model Booking {
   @@index([whatsappReminderOrganizationId])
   @@unique([seriesSourceId, seriesScheduledFor])
   @@map("bookings")
+}
+
+// The first request is permanent. Its open state follows the booking and its receipts.
+model DepositReviewRequest {
+  bookingId       String       @id @map("booking_id")
+  booking         Booking      @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  organizationId  String       @map("organization_id")
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  requestedById   String?      @map("requested_by_id")
+  requestedBy     User?        @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+  requestedByName String       @map("requested_by_name")
+  requestedAt     DateTime     @default(now()) @map("requested_at") @db.Timestamptz(3)
+
+  @@index([organizationId])
+  @@index([requestedById])
+  @@map("deposit_review_requests")
 }
 
 enum BookingStatus {

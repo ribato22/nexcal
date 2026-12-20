@@ -14,6 +14,7 @@ import { addDays, startOfWeek, endOfWeek } from "date-fns";
 import { getDashboardScope, getDataScope, getDeskBookingFilter } from "@/lib/rbac";
 import { auth } from "@/lib/auth";
 import { MidtransProvider } from "@/lib/payment/midtrans";
+import { pendingMidtransDeposit } from "@/lib/payment/deposit-hold";
 import { checkoutOptions, missingMidtransCheckoutFilter, openBookingCheckout, ownerMidtransBookingFilter } from "@/lib/payment/booking-checkout";
 import { CalendarFeedError } from "@/lib/calendar-feed";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
@@ -39,6 +40,10 @@ export interface BookingFilters {
 }
 
 export interface BookingWithService {
+  canRequestDepositReview?: boolean;
+  depositReviewRequest?: {
+    requestedByName: string; requestedAt: Date; state: "pending" | "received" | "closed";
+  };
   canRetryMidtransCheckout?: boolean;
   hasActiveMidtransCheckout?: boolean;
   canRescheduleAtDesk: boolean;
@@ -209,6 +214,9 @@ async function findBookingRows(
       dpAmount: true,
       legacyPaymentReview: true,
       receipts: reviewReceipts,
+      depositReviewRequest: access !== "STAFF" && {
+        select: { organizationId: true, requestedByName: true, requestedAt: true },
+      },
       midtransReviewReason: true,
       overpaymentReview: owner && { select: { reviewedAt: true, reviewedByName: true, note: true } },
       expiredDepositReview: owner && { select: { reviewedAt: true, reviewedByName: true, note: true } },
@@ -228,10 +236,12 @@ async function findBookingRows(
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
   return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentExpiredAt, paymentRefId, rescheduleCount, updatedAt,
-    midtransReviewReason, overpaymentReview, expiredDepositReview, seriesSource, _count, whatsappFollowUps, ...booking }) => {
+    midtransReviewReason, overpaymentReview, expiredDepositReview, depositReviewRequest, seriesSource, _count, whatsappFollowUps, ...booking }) => {
     const amountRefunded = totalReceived(receipts.flatMap(row => row.refunds));
     const upcoming = ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now();
     const { organizationId, ...user } = booking.user;
+    const pending = pendingMidtransDeposit({ ...booking, paymentDueAt }, receipts.length, new Date());
+    const request = depositReviewRequest?.organizationId === organizationId ? depositReviewRequest : null;
     // A follow-up can itself be the starting point of a separate series.
     const seriesSummaryIds: string[] = [];
     if (canScheduleSeries && organizationId) {
@@ -242,6 +252,12 @@ async function findBookingRows(
     const canBookReturn = serviceType.isActive && serviceProviderId === booking.user.id
       && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
     return { ...booking, user, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
+      canRequestDepositReview: access === "DESK" && !!organizationId && pending && !depositReviewRequest,
+      ...(request && { depositReviewRequest: {
+        requestedByName: request.requestedByName, requestedAt: request.requestedAt,
+        state: pending ? "pending" :
+          ["PARTIAL", "PAID"].includes(booking.paymentStatus) && receipts.some(r => r.source === "MIDTRANS") ? "received" : "closed",
+      } }),
       lifecycleJobs: booking.lifecycleJobs.flatMap(job => {
         if (job.channel !== "whatsapp" || job.state === "pending") return [job];
         return whatsappFollowUps.map(issue => {
@@ -286,6 +302,44 @@ export async function retryDeliveryAction(id: string, channel: string, followUpI
   const retried = await retryBookingLifecycle(id, channel, scope.currentUserId, followUpId, followUpRevision);
   revalidatePath("/admin/bookings");
   return retried;
+}
+
+const depositRequestInput = z.object({
+  bookingId: z.string().min(1).max(128), scheduleRevision: z.number().int().nonnegative(), dpAmount: z.number().int().positive(),
+});
+
+export async function requestDepositReviewAction(input: z.input<typeof depositRequestInput>) {
+  const actorId = (await auth())?.user?.id;
+  const parsed = depositRequestInput.safeParse(input);
+  const unavailable = { success: false as const, error: "DP tidak dapat ditandai. Periksa kembali detail reservasi." };
+  if (!actorId || !parsed.success) return unavailable;
+  const { bookingId, scheduleRevision, dpAmount } = parsed.data;
+  const accepted = await prisma.$transaction(async tx => {
+    // Serialize with the cashier, webhook and other desk sessions. A login can outlive clinic membership.
+    const [desk] = await tx.$queryRaw<{ name: string; organizationId: string }[]>`
+      SELECT actor.name, actor.organization_id AS "organizationId" FROM bookings b
+      JOIN users provider ON provider.id = b.user_id
+      JOIN users actor ON actor.id = ${actorId} AND actor.organization_id = provider.organization_id
+      WHERE b.id = ${bookingId} AND actor.role = 'RECEPTIONIST' AND actor.deactivated_at IS NULL
+      FOR UPDATE OF b FOR SHARE OF actor, provider`;
+    if (!desk) return false;
+    const visit = await tx.booking.findUniqueOrThrow({ where: { id: bookingId }, select: {
+      status: true, paymentGateway: true, paymentStatus: true, totalPrice: true, dpAmount: true, paymentDueAt: true,
+      legacyPaymentReview: true, rescheduleCount: true, _count: { select: { receipts: true } },
+      depositReviewRequest: { select: { organizationId: true } },
+    } });
+    if (visit.rescheduleCount !== scheduleRevision || visit.dpAmount !== dpAmount ||
+        !pendingMidtransDeposit(visit, visit._count.receipts, new Date())) return false;
+    if (visit.depositReviewRequest) return visit.depositReviewRequest.organizationId === desk.organizationId;
+    await tx.depositReviewRequest.create({ data: {
+      bookingId, organizationId: desk.organizationId, requestedById: actorId, requestedByName: desk.name,
+    } });
+    return true;
+  });
+  if (!accepted) return unavailable;
+  revalidatePath("/admin/bookings");
+  revalidatePath("/admin/today");
+  return { success: true as const };
 }
 
 type MidtransCheckResult =

@@ -4,12 +4,22 @@ Di **Ruang kerja → Hari ini**, pemilik dan resepsionis melihat jadwal sesuai w
 
 ## Saat berganti sif
 
-1. Buka **Serah terima** bersama petugas pengganti. Periksa jam, nama pasien dan praktisi. Ringkasan ini menampilkan pekerjaan terbuka untuk kunjungan hari ini. Klinik tidak perlu memasukkan jadwal sif.
+1. Buka **Serah terima** bersama petugas pengganti. Periksa tanggal, jam, nama pasien dan praktisi. Ringkasan menampilkan pekerjaan untuk kunjungan hari ini serta permintaan cek DP yang masih terbuka untuk tanggal lain.
 2. Buka **Tinjau** untuk memeriksa kasus WhatsApp. [Simpan hasil atau lepas penanganan](reminder-pilot.md#pergantian-petugas) sebelum berpindah tugas. Gunakan **Riwayat notifikasi** untuk menelusuri keputusan yang sudah tersimpan. Periksa juga **Notifikasi** untuk tanggal lain.
-3. Bila DP belum tercatat, buka detail dan minta pemilik memeriksa pembayaran. Membuka agenda tidak menghubungi Midtrans, mencatat uang atau mengirim permintaan kepada pemilik.
+3. Jika pasien mengatakan sudah membayar DP Midtrans tetapi belum ada kuitansi, buka detail reservasi dan pilih **Tandai untuk pemilik**. Jika tertulis **Menunggu pemilik**, permintaan sudah tersimpan.
 4. Untuk jam kosong, pilih **Lihat antrean** dan periksa kembali ketersediaan di **Daftar tunggu**. Pilih **Saya hubungi** sebelum menelepon pasien. Pastikan pasien menyetujui jadwal dan biaya sebelum membuat reservasi. Slot masih dapat diambil selama pasien mempertimbangkannya.
 
 Halaman yang terlihat diperbarui setiap 20 detik, saat tab aktif kembali dan setelah koneksi pulih. Jika ada peringatan koneksi, tekan **Coba lagi** sebelum menindaklanjuti. Jika petugas lain sudah menyelesaikan tugas, periksa kondisi terbaru di halaman tujuan.
+
+## Menindaklanjuti DP
+
+Tombol di bagian **Pembayaran** tersedia untuk resepsionis selama reservasi masih menunggu DP Midtrans. Menandai reservasi hanya membuat tugas internal. Saldo dan batas waktu pembayaran tetap sama. Tidak ada pesan yang dikirim ke pasien.
+
+Pemilik membuka **Hari ini → Tindak lanjut → Permintaan cek DP**. Buka detail untuk melihat petugas pertama dan waktu penandaan. Jika dua petugas menandai reservasi yang sama, pemilik tetap melihat satu tugas. Bila perlu, pilih **Cek status Midtrans** untuk memeriksa transaksi.
+
+Ketika kuitansi tercatat, tugas hilang otomatis pada pembaruan berikutnya. Untuk layanan Rp350.000 dengan DP Rp175.000, sisa tagihan adalah Rp175.000. Periksa status pembayaran di detail sebelum menagih. Pembatalan atau berakhirnya batas pembayaran juga menghentikan tugas tanpa membuktikan bahwa uang sudah diterima. Nama dan waktu penandaan tetap tersimpan di detail.
+
+Jika reservasi yang sama kembali menunggu DP dengan batas pembayaran baru dan belum memiliki kuitansi, tugas semula muncul lagi dengan nama petugas dan waktu penandaan pertama.
 
 ## Prototipe latihan tanpa server
 

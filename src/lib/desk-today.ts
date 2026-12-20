@@ -4,7 +4,7 @@ import { bookingDayRange } from "./booking-date";
 import { readDeskOpenings } from "./desk-openings";
 import { handlingState, notificationFields } from "./notification-handling";
 import { pageWindow } from "./pagination";
-import { withinDepositWindow } from "./payment/deposit-hold";
+import { pendingMidtransDeposit, withinDepositWindow } from "./payment/deposit-hold";
 import { prisma } from "./prisma";
 import { getDeskBookingFilter } from "./rbac";
 
@@ -19,15 +19,21 @@ export async function readDeskToday() {
   const today = { ...scope, startTime: day };
   // Keep calendar feed requests outside the database transaction. A dashboard
   // refresh must not expire holds, claim a case or change delivery state.
-  const [[visits, earlier, messages], availability] = await Promise.all([
+  const [[bookings, earlier, messages], availability] = await Promise.all([
     prisma.$transaction([
       prisma.booking.findMany({
-        where: { ...today, ...withinDepositWindow(), status: { in: ["PENDING", "CONFIRMED"] } },
+        // Only explicit requests carry over. Keep tomorrow's agenda and ordinary reminders out of today's view.
+        where: { ...scope, ...withinDepositWindow(), status: { in: ["PENDING", "CONFIRMED"] },
+          AND: [{ OR: [{ startTime: day }, { status: "PENDING", paymentStatus: "UNPAID",
+            paymentGateway: "MIDTRANS", depositReviewRequest: { isNot: null } }] }],
+        },
         orderBy: [{ startTime: "asc" }, { id: "asc" }],
         select: {
           id: true, startTime: true, endTime: true, patientName: true, status: true,
-          user: { select: { id: true, name: true } }, serviceType: { select: { name: true } },
+          user: { select: { id: true, name: true, organizationId: true } }, serviceType: { select: { name: true } },
           paymentGateway: true, paymentStatus: true, dpAmount: true, totalPrice: true,
+          paymentDueAt: true, legacyPaymentReview: true,
+          depositReviewRequest: { select: { requestedByName: true, organizationId: true } },
           _count: { select: { receipts: true } },
         },
       }),
@@ -45,15 +51,24 @@ export async function readDeskToday() {
       : { openings: [], availabilityUnknown: false },
   ]);
   const { take } = pageWindow(earlier + messages.length, 1);
+  const visits = [];
+  const depositTasks = [];
+  for (const v of bookings) {
+    const scheduledToday = v.startTime >= day.gte && v.startTime < day.lt;
+    const pendingDeposit = pendingMidtransDeposit(v, v._count.receipts, now);
+    const summary = { id: v.id, start: +v.startTime, patient: v.patientName, practitioner: v.user.name };
+    if (scheduledToday) visits.push({ ...summary, end: +v.endTime, practitionerId: v.user.id,
+      service: v.serviceType.name, status: v.status, pendingDeposit });
+    const requestedByName = v.depositReviewRequest?.organizationId === v.user.organizationId
+      ? v.depositReviewRequest.requestedByName : null;
+    if (pendingDeposit && (scheduledToday || requestedByName !== null)) {
+      depositTasks.push({ ...summary, requestedByName, dpAmount: v.dpAmount, today: scheduledToday });
+    }
+  }
   return {
     viewer: createHash("sha256").update(JSON.stringify([actor.id, actor.role, actor.organizationId])).digest("hex"),
     now: +now, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, owner: actor.role === "OWNER",
-    visits: visits.map(v => ({
-      id: v.id, start: +v.startTime, end: +v.endTime, patient: v.patientName,
-      practitioner: v.user.name, practitionerId: v.user.id, service: v.serviceType.name, status: v.status,
-      pendingDeposit: v.paymentGateway === "MIDTRANS" && v.status === "PENDING" && v.paymentStatus === "UNPAID" &&
-        v.dpAmount > 0 && v.dpAmount < v.totalPrice && v._count.receipts === 0,
-    })),
+    visits, depositTasks,
     messages: messages.map((m, index) => {
       const { handler } = handlingState(m, actor.id, now);
       return {

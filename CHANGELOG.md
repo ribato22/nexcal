@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.31.0
+
+- Resepsionis dapat memilih **Tandai untuk pemilik** saat DP Midtrans belum tercatat. Dua petugas yang menandai reservasi yang sama menghasilkan satu permintaan di **Hari ini** dan **Serah terima**.
+- Tugas selesai otomatis ketika pembayaran tercatat. Nama petugas pertama dan waktu permintaan tetap tersedia di detail reservasi.
+- Satu migrasi PostgreSQL menambahkan riwayat permintaan. [Panduan pemeriksaan DP](docs/daily-operations-design.md#menindaklanjuti-dp) dan [panduan upgrade](docs/upgrades.md#upgrade-from-2300-to-2310).
+
 ## 2.30.0
 
 - **Hari ini** merangkum kunjungan, notifikasi WhatsApp, DP yang belum tercatat, dan jam kosong dengan pasien yang menunggu. Pemilik dan resepsionis dapat membuka detail reservasi langsung dari agenda.
