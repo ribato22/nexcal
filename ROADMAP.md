@@ -1,10 +1,10 @@
 # NexCal roadmap
 
-## 2.33.0 — self-hosted clinics
+## 2.34.0 — self-hosted clinics
 
 One installation serves one independent practice. The patient chooses a practitioner and time. Staff follow the appointment and collect its balance. The owner reviews individual receipts and gross receipts for the practice.
 
-| Available in the 2.33 release line | What a clinic can do |
+| Available in the 2.34 release line | What a clinic can do |
 |---|---|
 | Scheduling and Buku Janji | Owners and receptionists can reschedule an upcoming visit with an active practitioner, or transfer one from a deactivated practitioner after the patient agrees. The visit keeps its booking ID and payment history. Set practitioner hours and service buffer times, import blocked times from an ICS calendar, and test the first available appointment from the dashboard. [Hari ini](docs/daily-operations-design.md) combines the clinic’s schedule and pending tasks for receptionists and owners. |
 | Payments | Collect a Midtrans deposit, settle the balance at the cashier, and review the two receipts on one booking. Owners can find upcoming visits with missing checkout links from their dashboard, recover a link on the original booking, and check a payment with Midtrans when a receipt is missing. |
@@ -19,7 +19,7 @@ One installation serves one independent practice. The patient chooses a practiti
 | Return visits | Receptionists can open the calendar for the same practitioner and service from an earlier visit. The practice clinic lets staff rehearse choosing an alternative time when the requested slot is full. |
 | Waiting list | Visible tabs check upcoming openings and assignments every 20 seconds. Owners and receptionists can record a reply and hand off an unanswered call after 15 minutes. A regular booking can still take the opening until a patient agrees and the operator saves the visit. |
 | Weekly follow-ups | Owners and receptionists can schedule 2–12 weeks, change one visit, move future visits together or cancel the remaining dates. Each visit keeps its own payments. The clinic can review the patient's agreement and the changes made by staff. Staff can record separate WhatsApp reminder consent when scheduling eligible visits. Preview, print or share an up-to-date patient schedule without staff notes or private booking links. |
-| System health | Owners can check database access, Midtrans reviews and integration failures. The optional [local backup report](docs/backup-and-restore.md#tampilkan-status-cadangan-kepada-pemilik) shows archive integrity and warns when a backup is over 26 hours old. |
+| System health | Owners can check database access, Midtrans reviews and integration failures. Optional reports show the [local backup](docs/backup-and-restore.md#tampilkan-status-cadangan-kepada-pemilik), [recovery copy and weekly restore drill](docs/backup-and-restore.md#pantau-server-pemulihan-dari-nexcal) separately. Check the age of each copy and whether the last drill verified deposit reviews and WhatsApp handoffs. |
 | Changes from another tab | Patients review the latest appointment before cancelling or rescheduling. Practitioners review it before changing status, and receptionists choose a new time if a colleague has already moved the visit. |
 
 See the [changelog](CHANGELOG.md) for the release history and the [installation guide](README.md#self-hosting-guide) for supported deployment paths.

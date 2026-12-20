@@ -130,6 +130,67 @@ Jadwalkan pemeriksaan berkala secara terpisah dari proses pencadangan agar tetap
 
 Aplikasi menghitung kembali usia dari **waktu mulai cadangan** meski jadwal pemeriksaan terhenti. Setelah cadangan baru tersedia, jalankan pemeriksaan lagi untuk memperbarui status. Tetap pantau salinan di server pemulihan dan lakukan uji pemulihan mingguan secara terpisah.
 
+### Pantau server pemulihan dari NexCal
+
+Mulai v2.34.0, **Kesehatan sistem** membedakan cadangan lokal, salinan di server pemulihan, dan hasil uji pemulihan mingguan. Hanya pemilik yang dapat membuka halaman ini. Setiap instalasi membaca satu laporan per server. Gunakan direktori dan akun terpisah untuk setiap instalasi klinik.
+
+**1. Siapkan server pemulihan.** Aktifkan [penyalinan SSH](#ambil-cadangan-otomatis-lewat-ssh) dan [uji mingguan](#jadwalkan-uji-pulih-mingguan) terlebih dahulu. Pasang skrip berikut dari versi yang sama, bersama `restore-drill.sh` dan dua berkas SQL yang dipakai uji mingguan.
+
+```sh
+sudo install -d -m 0755 /usr/local/lib/nexcal
+sudo install -m 0755 scripts/check-backup.sh scripts/report-backup-health.sh scripts/weekly-restore.py scripts/report-recovery-health.py /usr/local/lib/nexcal/
+sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/report-recovery-health.py /srv/cadangan/klinik /var/lib/nexcal/weekly-restore
+```
+
+Perintah terakhir memeriksa checksum salinan terbaru dan membaca catatan uji mingguan. Keluaran hanya memuat status, waktu UTC, dan penanda verifikasi riwayat DP serta WhatsApp. Laporan yang berhasil dibuat tetap dapat berisi hasil uji **Gagal**. Setelah mengganti skrip lama, jalankan uji dengan `--require-operations-history` untuk menghasilkan bukti verifikasi baru.
+
+**2. Batasi akses laporan.** Gunakan kunci SSH khusus dari akun operator klinik. Pisahkan dari kunci penarik cadangan yang bekerja ke arah sebaliknya. Pada server pemulihan, daftarkan kunci publik itu sebagai satu baris berikut di `authorized_keys` akun `nexcal-recovery`. Ganti bagian kunci contoh. Pastikan hanya administrator yang dapat mengubah skrip yang dijalankan.
+
+```text
+restrict,command="/usr/bin/python3 /usr/local/lib/nexcal/report-recovery-health.py /srv/cadangan/klinik /var/lib/nexcal/weekly-restore" ssh-ed25519 KUNCI_PUBLIK_KHUSUS_LAPORAN
+```
+
+Di server klinik, cocokkan sidik jari host dengan pengelola server pemulihan dan daftarkan di `~/.ssh/known_hosts`. Tambahkan alias berikut di `~/.ssh/config` akun operator. Ganti nama host dan lokasi kunci sesuai instalasi.
+
+```sshconfig
+Host nexcal-laporan
+    HostName pemulihan.example.com
+    User nexcal-recovery
+    IdentityFile ~/.ssh/id_ed25519_laporan
+    IdentitiesOnly yes
+    StrictHostKeyChecking yes
+```
+
+**3. Ambil ringkasan di server klinik.** Buat direktori khusus yang terpisah dari arsip dan laporan lokal. Contoh untuk pengguna `operator` dengan kode aplikasi di `/srv/nexcal`.
+
+```sh
+install -d -m 0711 "$HOME/nexcal-recovery-health"
+python3 scripts/pull-recovery-health.py nexcal-laporan "$HOME/nexcal-recovery-health"
+```
+
+Jadwalkan perintah ini di crontab pengguna yang sama. Contoh ini memeriksa salinan setiap jam. Sesuaikan waktunya dengan kapasitas disk dan ukuran arsip karena setiap pemeriksaan membaca ulang salinan terbaru.
+
+```cron
+35 * * * * /usr/bin/python3 /srv/nexcal/scripts/pull-recovery-health.py nexcal-laporan /home/operator/nexcal-recovery-health
+```
+
+Tambahkan `NEXCAL_RECOVERY_HEALTH_DIR=/home/operator/nexcal-recovery-health` ke `.env` dengan jalur absolut yang benar. Sertakan berkas Compose tambahan pada setiap pembaruan. Contoh ini memakai image rilis dan kedua laporan. Hilangkan `-f docker-compose.health.yml` jika laporan lokal belum dikonfigurasi.
+
+```sh
+docker compose -f docker-compose.prod.yml -f docker-compose.image.yml -f docker-compose.health.yml -f docker-compose.recovery-health.yml up -d --no-build --pull never --wait
+```
+
+Kontainer aplikasi hanya membaca direktori ringkasan. Simpan kunci SSH, arsip, `status.json` asli, dan log di luar direktori ini. **Periksa lagi** membaca laporan di disk tanpa membuka koneksi SSH atau menjalankan pemulihan. Sinkronkan jam kedua server.
+
+| Tampilan pemilik | Yang perlu diperiksa |
+| --- | --- |
+| Belum dipantau / Belum diuji | Periksa pemasangan direktori dan pengambilan laporan pertama. Jalankan uji mingguan jika belum ada hasil. |
+| Lewat 26 jam | Umur salinan dihitung dari awal pencadangan, termasuk bila transfer baru selesai. Periksa jadwal dan transfer. |
+| Gagal / Terputus | Periksa hasil percobaan terbaru. Waktu lulus sebelumnya tetap terlihat. Ulangi pemulihan setelah memperbaiki penyebabnya. |
+| Lewat 8 hari / Riwayat belum terverifikasi | Jalankan uji mingguan terbaru dengan `--require-operations-history`. |
+| Laporan tidak masuk / Laporan terlambat | Jika SSH atau validasi gagal, penarik menulis penanda gangguan dan keluar dengan kode 1. Bila penarik berhenti, kedua pemeriksaan jarak jauh memberi peringatan setelah 26 jam tanpa laporan. Periksa SSH, hak tulis dan cron. |
+| Salinan valid / Lulus | Checksum salinan cocok dan uji mingguan berhasil dengan verifikasi riwayat. Kedua hasil dapat berasal dari cadangan berbeda. |
+
 ### Peringatan email untuk pengelola
 
 Pasang [aturan Monit untuk cadangan NexCal](../deploy/monit/nexcal-backup) di **host pemulihan** agar yang diperiksa adalah salinan yang benar-benar tiba. Contoh untuk Debian atau Ubuntu berikut memakai layanan Monit dan relay email pilihan pengelola. Dari direktori NexCal yang memuat aturan tersebut, jalankan langkah pemasangan awal ini.

@@ -21,6 +21,8 @@ const origin = "http://127.0.0.1:" + openPort.address().port;
 await new Promise(resolve => openPort.close(resolve));
 const envFile = join(directory, "config.env");
 const testConfig = join(directory, "simulation.json");
+const recoveryDir = join(directory, "recovery-health");
+const recoveryFile = join(recoveryDir, "recovery.json");
 const followUpId = "upgrade-followup";
 const lateBookingId = "upgrade-late-deposit";
 const latePatient = "Simulasi Kelebihan Bayar";
@@ -532,7 +534,35 @@ async function exerciseUpgradedSeries(page, original, owner, verifyLedger) {
 
 async function verifyClinicOperations(page, baseline, count, owner, boot, version, existingQueue, previousSeries, carriedFrom) {
   await page.goto(origin + "/admin/health");
-  await page.getByText("Belum dipantau", { exact: true }).waitFor();
+  if (version === "2.34.0") {
+    // The mounted directory starts empty. Missing evidence cannot imply a healthy archive or drill.
+    const checks = ["Cadangan lokal", "Salinan di server pemulihan", "Uji pemulihan mingguan"];
+    for (const name of checks) {
+      const row = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name, exact: true }) });
+      await row.getByText("Belum dipantau", { exact: true }).waitFor();
+    }
+    const app = compose(["ps", "-q", "app"]);
+    const writable = docker(["inspect", "-f",
+      '{{range .Mounts}}{{if eq .Destination "/run/nexcal-recovery-health"}}{{.RW}}{{end}}{{end}}', app]);
+    assert.equal(writable, "false");
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const copy = { state: "ok", startedAt: at };
+    const weekly = { state: "failed", at, lastSuccessAt: null, operationsVerified: false };
+    for (const success of [false, true]) {
+      const result = success ? { state: "success", at, lastSuccessAt: at, operationsVerified: true } : weekly;
+      writeFileSync(recoveryFile, JSON.stringify({ checkedAt: at, copy, weekly: result }), { mode: 0o644 });
+      await page.getByRole("button", { name: "Periksa lagi" }).click();
+      await page.getByText("Salinan valid", { exact: true }).waitFor();
+      await page.getByText(success ? "Lulus" : "Gagal", { exact: true }).waitFor();
+      if (success) await page.getByText(/Riwayat DP dan WhatsApp terverifikasi/).waitFor();
+      await page.getByText("Belum dipantau", { exact: true }).waitFor();
+    }
+    assert.equal(compose(["ps", "-q", "app"]), app);
+    console.log(JSON.stringify({ phase: "recovery-health", readOnly: true, unmonitored: checks.length,
+      failedThenVerified: true, sameContainer: true }));
+  } else {
+    await page.getByText("Belum dipantau", { exact: true }).waitFor();
+  }
   await page.getByText("NexCal v" + version, { exact: true }).waitFor();
   await captureEvidence(page, "kesehatan-upgrade");
 
@@ -1018,6 +1048,7 @@ try {
     "2.31.0": { next: "2.32.0", migrations: ["20261220010000_deposit_request_decisions"] },
     "2.32.0": { next: "2.32.1", migrations: [] },
     "2.32.1": { next: "2.33.0", migrations: [] },
+    "2.33.0": { next: "2.34.0", migrations: [] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -1032,7 +1063,7 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkCrossDayHandoff = before.version === "2.32.1";
+  const checkCrossDayHandoff = ["2.32.1", "2.33.0"].includes(before.version);
   const checkOperationsHistory = before.version === "2.32.0" || checkCrossDayHandoff;
   const checkExpiredRequest = before.version === "2.31.0" || checkOperationsHistory;
   const checkDepositRequest = before.version === "2.30.0" || checkExpiredRequest;
@@ -1225,14 +1256,22 @@ try {
   const existingQueue = hasWaitingList && sql("SELECT to_jsonb(w) FROM waitlist_entries w WHERE id='upgrade-queue'");
   if (hasWaitingList) assert.ok(existingQueue);
   env.NEXCAL_IMAGE = toImage;
+  if (checkCrossDayHandoff) {
+    mkdirSync(recoveryDir, { mode: 0o755 });
+    env.NEXCAL_RECOVERY_HEALTH_DIR = recoveryDir;
+    composeArgs.push("-f", "docker-compose.recovery-health.yml");
+  }
   env.NEXCAL_TEST_MIDTRANS_CHECKOUT = simulateCheckout ? "1" : "0";
   env.NEXCAL_TEST_MIDTRANS_MISSING_CHECKOUT = missingCheckout?.id ?? "";
   boot();
   const after = deployment();
-  // Patch releases in these lines do not change the schema.
-  const upgrade = before.version === "2.22.0" && after.version === "2.23.0"
-    ? versions["2.22.1"] : before.version === "2.23.0" && after.version === "2.24.0"
-      ? versions["2.23.1"] : versions[before.version];
+  // These direct upgrades skip only releases without schema changes.
+  const directUpgrades = {
+    "2.22.0->2.23.0": "2.22.1",
+    "2.23.0->2.24.0": "2.23.1",
+    "2.32.1->2.34.0": "2.33.0",
+  };
+  const upgrade = versions[directUpgrades[before.version + "->" + after.version] ?? before.version];
   assert.equal(after.version, upgrade.next);
   assert.notEqual(after.version, before.version);
   assert.equal(after.imageId, toId);
@@ -1246,7 +1285,7 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
-  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0"].includes(after.version);
+  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0", "2.34.0"].includes(after.version);
   if (checkDepositRequest) assert.equal(sql("SELECT count(*) FROM deposit_review_requests"), expiredRequest ? "1" : "0");
   if (checkHandling || ["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
@@ -1498,6 +1537,14 @@ try {
   try { await browser?.close(); }
   finally {
     try { compose(["down", "--volumes"]); }
-    finally { rmSync(envFile); rmSync(testConfig); rmdirSync(directory); }
+    finally {
+      rmSync(envFile);
+      rmSync(testConfig);
+      if (env.NEXCAL_RECOVERY_HEALTH_DIR === recoveryDir) {
+        rmSync(recoveryFile, { force: true });
+        rmdirSync(recoveryDir);
+      }
+      rmdirSync(directory);
+    }
   }
 }

@@ -19,6 +19,7 @@ SNAPSHOT = re.compile(r"nexcal-[0-9]{8}T[0-9]{6}Z-[a-zA-Z0-9]{8}")
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 RESTORE = Path(__file__).resolve().with_name("restore-drill.sh")
 MAX_AGE = timedelta(days=8)
+MAX_STATE_BYTES = 8192
 
 
 def now():
@@ -31,11 +32,18 @@ def utc_time(value):
     return datetime.strptime(value, STAMP).replace(tzinfo=timezone.utc)
 
 
-def read_state(directory):
+def read_state(lock):
     try:
-        state = json.loads((directory / "status.json").read_text(encoding="utf-8"))
+        fd = os.open("status.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=lock)
     except FileNotFoundError:
         return {"active": None, "last": None, "last_success_at": None}
+    with os.fdopen(fd, "rb") as source:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("catatan uji pulih bukan berkas biasa")
+        raw = source.read(MAX_STATE_BYTES + 1)
+        if len(raw) > MAX_STATE_BYTES:
+            raise ValueError("catatan uji pulih terlalu besar")
+    state = json.loads(raw.decode("utf-8"))
     if not isinstance(state, dict) or not {"active", "last", "last_success_at"} <= state.keys():
         raise ValueError("format catatan uji pulih tidak valid")
     for record in (state["active"], state["last"]):
@@ -51,9 +59,11 @@ def read_state(directory):
     if state["last_success_at"] is not None:
         utc_time(state["last_success_at"])
     if last is not None and last.get("status") != "interrupted":
-        if last.get("status") not in ("success", "failed") or type(last.get("duration_seconds")) is not int:
+        if (last.get("status") not in ("success", "failed") or type(last.get("duration_seconds")) is not int
+                or last["duration_seconds"] < 0 or type(last.get("operations_verified", False)) is not bool):
             raise ValueError("hasil uji pulih tidak valid")
-        utc_time(last.get("finished_at"))
+        if utc_time(last.get("finished_at")) < utc_time(last["started_at"]):
+            raise ValueError("waktu hasil uji pulih tidak valid")
         if last["status"] == "success" and (not last["snapshot"] or last["finished_at"] != state["last_success_at"]):
             raise ValueError("catatan keberhasilan uji pulih tidak valid")
     return state
@@ -88,8 +98,8 @@ def run(root, directory, lock, options):
     except BlockingIOError:
         raise ValueError("Uji pulih lain sedang berjalan.") from None
     try:
-        state = read_state(directory)
-    except ValueError as error:
+        state = read_state(lock)
+    except (ValueError, RecursionError) as error:
         print(f"Catatan sebelumnya tidak terbaca: {error}", file=sys.stderr)
         state = {"active": None, "last": None, "last_success_at": None}
     if state["active"]:
@@ -123,25 +133,34 @@ def run(root, directory, lock, options):
     state["active"] = None
     if result == "success":
         state["last_success_at"] = finished
+        # Only a strict drill guarantees the DP and WhatsApp proofs were required.
+        state["last"]["operations_verified"] = "--require-operations-history" in options
     write_state(directory, lock, state)
     return int(result != "success")
 
 
-def check(directory, lock):
-    state = read_state(directory)
+def progress(lock):
+    state = read_state(lock)
     if state["active"]:
         try:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
-            pass  # The restore owns the lock. Report the last completed result.
-        else:
-            try:
-                # The writer might have finished after we read its active record.
-                state = read_state(directory)
-            finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
-            if state["active"]:
-                raise ValueError("Uji pulih terputus sebelum hasil tersimpan.")
+            return state, "running"
+        try:
+            # The writer might have finished after we read its active record.
+            state = read_state(lock)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        if state["active"]:
+            return state, "interrupted"
+    return state, None
+
+
+def check(lock):
+    state, activity = progress(lock)
+    if activity == "interrupted":
+        raise ValueError("Uji pulih terputus sebelum hasil tersimpan.")
+    # Monit follows the last completed result while a new restore runs.
     last = state["last"]
     if last is None:
         raise ValueError("Belum ada hasil uji pulih mingguan.")
@@ -179,11 +198,11 @@ def main():
         lock = os.open(args.state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             if args.command == "check":
-                return check(args.state_dir, lock)
+                return check(lock)
             return run(args.backup_root, args.state_dir, lock, args.options)
         finally:
             os.close(lock)
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
         print(error, file=sys.stderr)
         return 1
 

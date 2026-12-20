@@ -48,6 +48,7 @@ jobs:
       - run: npm run test:integrations
       - run: npm run test:lifecycle
       - run: npm run test:clinic
+      - run: node --import tsx --test tests/recovery-health.test.ts
       - run: node --import tsx --test tests/notification-center.integration.test.ts
       - run: node --import tsx --test --test-concurrency=1 tests/desk-today.integration.test.ts tests/desk-openings.integration.test.ts
       - run: node --import tsx --test tests/deposit-request.integration.test.ts
@@ -89,6 +90,8 @@ jobs:
           persist-credentials: false
       - run: sh tests/init-env.sh
       - run: sh tests/check-backup.sh
+      - run: python3 tests/report-recovery-health.py
+      - run: python3 tests/pull-recovery-health.py
       - name: Exercise backup alert and recovery email
         shell: bash
         run: |
@@ -189,9 +192,9 @@ jobs:
         run: node --test tests/clinic-recovery.docker.test.mjs
       - name: Verify five consecutive upgrades and restored clinic histories
         env:
-          PREVIOUS_VERSION: '2.32.1'
-          PREVIOUS_REVISION: 5d78425600584c0e00e42065875d28da97a93295
-          PREVIOUS_ARCHIVE_SHA256: 1cc338474ce8bc4252d58ea0edd4047f2e6d2146fde1789b9efab7151288db90
+          PREVIOUS_VERSION: '2.33.0'
+          PREVIOUS_REVISION: 2a46e883e050cbda75ba9b26639d2d48bf576abf
+          PREVIOUS_ARCHIVE_SHA256: 79ff5eb9c6459b72d53258133c6b0462f06f0212200f064db5fedbb1b2955e00
         shell: bash
         run: |
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"

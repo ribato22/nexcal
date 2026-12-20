@@ -17,11 +17,16 @@ const backupGuide = {
   href: "https://github.com/ribato22/nexcal/blob/main/docs/backup-and-restore.md#tampilkan-status-cadangan-kepada-pemilik",
   label: "Panduan cadangan",
 };
+const recoveryGuide = {
+  href: "https://github.com/ribato22/nexcal/blob/main/docs/backup-and-restore.md#pantau-server-pemulihan-dari-nexcal",
+  label: "Panduan pemulihan",
+};
 const settings = { href: "/admin/settings", label: "Buka pengaturan" };
 const reservations = { href: "/admin/bookings", label: "Lihat reservasi" };
 
 function checks(data: NonNullable<Awaited<ReturnType<typeof readClinicHealth>>>): Check[] {
-  const { backup, midtrans, calendar, whatsapp, webhook } = data;
+  const { backup, recovery, midtrans, calendar, whatsapp, webhook } = data;
+  const { copy, weekly } = recovery;
   const when = (date: Date) => date.toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" });
   const backupStatus = {
     unknown: ["Belum dipantau", "Aktifkan laporan agar usia dan hasil pemeriksaan arsip terlihat di sini."],
@@ -29,6 +34,30 @@ function checks(data: NonNullable<Awaited<ReturnType<typeof readClinicHealth>>>)
     stale: ["Lewat 26 jam", "Periksa jadwal pencadangan dan pastikan laporan terbaru sudah masuk."],
     ok: ["Cadangan valid", "Checksum arsip cocok. Uji pemulihan tetap dilakukan terpisah."],
   }[backup.state];
+  const checked = recovery.checkedAt && "Laporan " + when(recovery.checkedAt) + ".";
+  const offline = ["Laporan terlambat", "Lebih dari 26 jam tanpa kabar. Periksa jadwal dan koneksi ke server pemulihan."];
+  const disconnected = ["Laporan tidak masuk", "Periksa koneksi ke server pemulihan dan ambil ulang laporan."];
+  const copyStatus = {
+    unknown: ["Belum dipantau", "Hubungkan laporan dari server pemulihan untuk memeriksa salinan di luar klinik."],
+    failed: ["Gagal diperiksa", "Periksa salinan terbaru dan ulangi transfer jika arsip rusak atau belum lengkap."],
+    invalid: ["Laporan tidak valid", "Periksa format dan waktu laporan dari server pemulihan."],
+    stale: ["Lewat 26 jam", "Periksa pencadangan dan transfer ke server pemulihan."],
+    ok: ["Salinan valid", "Checksum salinan cocok."],
+    offline, disconnected,
+  }[copy.state];
+  const weeklyStatus = {
+    unknown: recovery.checkedAt
+      ? ["Belum diuji", "Jalankan uji pemulihan pertama di server pemulihan."]
+      : ["Belum dipantau", "Hubungkan laporan agar hasil pemulihan mingguan terlihat di sini."],
+    invalid: ["Laporan tidak valid", "Periksa catatan uji pemulihan dan jalankan ulang pengujian."],
+    failed: ["Gagal", "Periksa log uji pemulihan di server, lalu ulangi dengan cadangan yang valid."],
+    interrupted: ["Terputus", "Uji berhenti sebelum hasil tersimpan. Jalankan ulang uji pemulihan."],
+    running: ["Sedang diuji", "Periksa lagi setelah pengujian selesai dan laporan berikutnya masuk."],
+    stale: ["Lewat 8 hari", "Periksa jadwal mingguan dan jalankan uji pemulihan terbaru."],
+    unverified: ["Riwayat belum terverifikasi", "Ulangi uji dengan pemeriksaan riwayat DP dan WhatsApp."],
+    success: ["Lulus", "Riwayat DP dan WhatsApp terverifikasi."],
+    offline, disconnected,
+  }[weekly.state];
   const merchant = { invalid: "Kunci tidak sesuai", off: "Belum diatur", sandbox: "Sandbox", production: "Produksi" }[midtrans.mode];
   const review = midtrans.review > 0 || midtrans.overdue > 0;
   const paymentsPaused = midtrans.paused && midtrans.mode !== "off";
@@ -41,6 +70,24 @@ function checks(data: NonNullable<Awaited<ReturnType<typeof readClinicHealth>>>)
       detail: [backupStatus[1], backup.startedAt && "Mulai " + when(backup.startedAt) + ".",
         backup.checkedAt && "Diperiksa " + when(backup.checkedAt) + "."].filter(Boolean).join(" "),
       link: backupGuide,
+    },
+    {
+      title: "Salinan di server pemulihan", status: copyStatus[0],
+      tone: copy.state === "ok" ? "ok" : copy.state === "unknown" ? "neutral" : "attention",
+      detail: [copyStatus[1], copy.startedAt && "Cadangan " + when(copy.startedAt) + ".", checked].filter(Boolean).join(" "),
+      link: copy.state !== "ok" ? recoveryGuide : undefined,
+    },
+    {
+      title: "Uji pemulihan mingguan", status: weeklyStatus[0],
+      tone: weekly.state === "success" ? "ok" : !recovery.checkedAt && weekly.state === "unknown" ? "neutral" : "attention",
+      detail: [weeklyStatus[1],
+        weekly.state === "failed" && weekly.at && "Gagal pada " + when(weekly.at) + ".",
+        (weekly.state === "running" || weekly.state === "interrupted") && weekly.at && "Mulai " + when(weekly.at) + ".",
+        weekly.lastSuccessAt && (weekly.state === "unverified" ? "Pemulihan selesai " : "Terakhir lulus ")
+          + when(weekly.lastSuccessAt) + ".",
+        (weekly.state === "offline" || weekly.state === "running") && checked,
+      ].filter(Boolean).join(" "),
+      link: weekly.state !== "success" ? recoveryGuide : undefined,
     },
     {
       title: "Midtrans", status: review ? "Perlu ditinjau" : merchant,
@@ -113,7 +160,7 @@ export default async function HealthPage() {
         </div>
         {row.link && (row.link.href.startsWith("/") ?
           <Link href={row.link.href} aria-label={row.link.label + " untuk " + row.title}>{row.link.label}</Link> :
-          <a href={row.link.href} rel="noreferrer">{row.link.label}</a>)}
+          <a href={row.link.href} rel="noreferrer" aria-label={row.link.label + " untuk " + row.title}>{row.link.label}</a>)}
       </li>)}</ul>
     </section>
     <p className="health-caption">Ringkasan ini membaca konfigurasi dan riwayat pemrosesan di server klinik.

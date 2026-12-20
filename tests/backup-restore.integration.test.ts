@@ -518,6 +518,15 @@ test("weekly restore detects missing or edited deposit reviews and WhatsApp hand
         const { last_success_at } = JSON.parse(status);
         if (error) assert.equal(last_success_at, lastSuccess);
         else lastSuccess = last_success_at;
+          const summary = execFileSync("python3", ["scripts/report-recovery-health.py", copies, state], { encoding: "utf8" });
+          assert.doesNotMatch(summary, privateData);
+          assert.ok(!summary.includes(name));
+          const report = JSON.parse(summary);
+          // The edited dump has a matching checksum. Only the real restoration can reject its contents.
+          assert.equal(report.copy.state, "ok");
+          assert.equal(report.weekly.state, error ? "failed" : "success");
+          assert.equal(report.weekly.lastSuccessAt, lastSuccess);
+          assert.equal(report.weekly.operationsVerified, !error);
       } else {
         result = runDrill(dir, ...strict);
       }
