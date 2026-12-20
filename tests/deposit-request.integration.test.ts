@@ -22,9 +22,11 @@ test("one owner request survives a shift change and ends on receipt without gran
   loader.cache[path] = mock;
   t.after(() => { if (previous) loader.cache[path] = previous; else delete loader.cache[path]; });
   t.mock.method(nextCache, "revalidatePath", () => {});
-  const { getBookings, requestDepositReviewAction } = await import("../src/actions/admin-bookings");
+  const { getBookings, requestDepositReviewAction, closeUnpaidDepositAction, updateBookingStatus } =
+    await import("../src/actions/admin-bookings");
   const { readDeskToday } = await import("../src/lib/desk-today");
-  const { recordMidtransPayment } = await import("../src/lib/payment/receipts");
+  const { applyMidtransStatus, recordMidtransPayment } = await import("../src/lib/payment/receipts");
+  const { expireDepositHolds } = await import("../src/lib/payment/deposit-hold");
   const { prisma } = await import("../src/lib/prisma");
   const [clinic, other] = await Promise.all(["Melati", "Mawar"].map(name =>
     prisma.organization.create({ data: { name, slug: randomUUID() } })));
@@ -94,15 +96,50 @@ test("one owner request survives a shift change and ends on receipt without gran
   const afterMidnight = await session.run(owner, readDeskToday);
   assert.equal(afterMidnight?.visits.length, 1);
   assert.deepEqual(afterMidnight?.depositTasks.map(task => task.requestedByName), [original.requestedByName]);
-  // At the exact deadline the request stops without crediting money. Reopening
-  // the unpaid window on this same booking must preserve the first attribution.
+  // The clock can pass the deadline before any worker releases the hold.
   t.mock.timers.tick(10 * 60000);
-  assert.deepEqual((await session.run(owner, readDeskToday))?.depositTasks, []);
-  assert.equal((await session.run(owner, detail)).depositReviewRequest?.state, "closed");
+  const expired = await session.run(owner, readDeskToday);
+  assert.deepEqual(expired?.depositTasks.map(task => [task.id, task.state]), [[visit.id, "expired"]]);
+  assert.deepEqual(expired?.visits, []);
+  const released = await session.run(owner, detail);
+  assert.equal(released.depositReviewRequest?.state, "expired");
+  assert.equal(released.canRescheduleAtDesk, false);
+  assert.equal(released.status, "CANCELLED");
+  // Old staff tabs must not turn the expiry into a manual cancellation before the sweep.
+  const cancel = new FormData();
+  cancel.set("bookingId", visit.id);
+  cancel.set("scheduleRevision", "0");
+  cancel.set("status", "CANCELLED");
+  for (const actor of [doctor, owner]) {
+    assert.equal((await session.run(actor, () => updateBookingStatus(cancel))).success, false);
+  }
+  assert.deepEqual(await prisma.booking.findUnique({ where: { id: visit.id } }), before);
   assert.equal((await session.run(b, request)).success, false);
   assert.equal(await prisma.paymentReceipt.count({ where }), 0);
-  await prisma.booking.update({ where: { id: visit.id }, data: { paymentDueAt: addMinutes(now, 30) } });
+  await expireDepositHolds(prisma, { userId: doctor.id });
+  assert.deepEqual((await session.run(a, readDeskToday))?.depositTasks, expired?.depositTasks);
+  assert.deepEqual((await session.run(outsider, readDeskToday))?.depositTasks, []);
+  const key = visit.paymentDueAt!.toISOString();
+  const close = (note = "Mutasi dan Midtrans sudah diperiksa", deadline = key) =>
+    closeUnpaidDepositAction(visit.id, deadline, note);
+  for (const actor of [a, b, doctor, outsider]) assert.equal((await session.run(actor, () => close())).success, false);
+  assert.equal((await session.run(owner, () => close("   "))).success, false);
+  assert.equal((await session.run(owner, () => close("Salah", now.toISOString()))).success, false);
+  const decisions = await Promise.all(["Mutasi diperiksa", "Tidak ada transaksi"].map(note =>
+    session.run(owner, () => close(note))));
+  assert.equal(decisions.filter(result => result.success).length, 1);
+  const resolved = (await session.run(owner, detail)).depositReviewRequest!;
+  assert.equal(resolved.state, "closed");
+  assert.equal(resolved.noReceiptDecision?.reviewedByName, owner.name);
+  assert.equal((await session.run(owner, () => close(resolved.noReceiptDecision!.note))).success, true);
+  assert.equal((await session.run(b, detail)).depositReviewRequest?.noReceiptDecision, undefined);
+  assert.deepEqual((await session.run(owner, readDeskToday))?.depositTasks, []);
+  assert.equal(await prisma.paymentReceipt.count({ where }), 0);
+  // A new checkout window on the same booking must not inherit the prior decision.
+  await prisma.booking.update({ where: { id: visit.id }, data: { paymentDueAt: addMinutes(now, 30),
+    status: "PENDING", paymentStatus: "UNPAID", cancelReason: null, paymentExpiredAt: null } });
   assert.equal((await session.run(b, request)).success, true);
+  assert.equal((await session.run(owner, () => close())).success, false);
   assert.deepEqual((await session.run(owner, readDeskToday))?.depositTasks, afterMidnight?.depositTasks);
   assert.deepEqual(await prisma.depositReviewRequest.findMany({ where }), [original]);
   // A legacy receipt can be visible before a stale UNPAID flag has been corrected.
@@ -117,4 +154,41 @@ test("one owner request survives a shift change and ends on receipt without gran
   assert.deepEqual(await prisma.depositReviewRequest.findMany({ where }), [original]);
   assert.deepEqual(await prisma.paymentReceipt.findMany({ where, select: { amount: true, source: true } }),
     [{ amount: 175000, source: "MIDTRANS" }]);
+
+  // Even if an owner found no money, a later *first* receipt needs follow-up.
+  const later = await prisma.booking.create({ data: {
+    userId: doctor.id, serviceTypeId: service.id, startTime: addMinutes(startTime, 60), endTime: addMinutes(startTime, 90),
+    date: toDatabaseDate(startTime), patientName: "Santi", patientPhone: "000000001", paymentGateway: "MIDTRANS",
+    totalPrice: 350000, dpAmount: 175000, paymentDueAt: addMinutes(now, 40),
+  } });
+  assert.equal((await session.run(b, () => requestDepositReviewAction({ ...input, bookingId: later.id }))).success, true);
+  await applyMidtransStatus(later.id, "EXPIRED");
+  const decide = () => closeUnpaidDepositAction(later.id, later.paymentDueAt!.toISOString(), "Bukti belum ditemukan");
+  assert.equal((await session.run(owner, decide)).success, true);
+  assert.deepEqual((await session.run(owner, readDeskToday))?.depositTasks, []);
+  await recordMidtransPayment(later.id, 175000, new Date());
+  assert.equal((await session.run(owner, decide)).success, false);
+  assert.deepEqual((await session.run(owner, readDeskToday))?.depositTasks.map(v => [v.id, v.state]), [[later.id, "late"]]);
+  assert.doesNotMatch(JSON.stringify(await session.run(b, readDeskToday)), /Bukti belum ditemukan/);
+
+  for (const [i, event] of (["REVIEW", "REFUND_NOTICE"] as const).entries()) {
+    const start = addMinutes(startTime, 120 + 60 * i);
+    const flagged = await prisma.booking.create({ data: {
+      userId: doctor.id, serviceTypeId: service.id, startTime: start, endTime: addMinutes(start, 30),
+      date: toDatabaseDate(start), patientName: "Periksa transaksi", patientPhone: "000000002", paymentGateway: "MIDTRANS",
+      totalPrice: 350000, dpAmount: 175000, paymentDueAt: addMinutes(new Date(), 1),
+    } });
+    assert.equal((await session.run(a, () => requestDepositReviewAction({ ...input, bookingId: flagged.id }))).success, true);
+    t.mock.timers.tick(60000);
+    await applyMidtransStatus(flagged.id, event);
+    const current = await prisma.booking.findUniqueOrThrow({ where: { id: flagged.id } });
+    assert.deepEqual([current.status, current.paymentStatus, current.midtransReviewReason], ["CANCELLED", "REVIEW", "GATEWAY"]);
+    assert.ok(current.paymentExpiredAt);
+    const today = await session.run(owner, readDeskToday);
+    assert.equal(today?.visits.some(v => v.id === flagged.id), false);
+    assert.equal(today?.depositTasks.find(task => task.id === flagged.id)?.state, "check");
+    assert.equal((await session.run(owner, () => closeUnpaidDepositAction(flagged.id,
+      flagged.paymentDueAt!.toISOString(), "Tidak boleh menutup sengketa"))).success, false);
+    assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: flagged.id } }), 0);
+  }
 });

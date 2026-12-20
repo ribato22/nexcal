@@ -1,7 +1,7 @@
 import type { Prisma, CashierMethod } from "@prisma/client";
 import { lockBookingForStaff } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
-import { expiredBeforeCollection, hasExpiredDeposit, matchesHoldCharge, paymentExpiredReason, wasPaymentExpired } from "./deposit-hold";
+import { expiredBeforeCollection, hasExpiredDeposit, matchesHoldCharge, releaseExpiredSlot, wasPaymentExpired } from "./deposit-hold";
 
 export class PaymentActionError extends Error {}
 
@@ -111,7 +111,7 @@ export function recordMidtransPayment(bookingId: string, amount: number, provide
         ...(paidTwice && { midtransReviewReason: "OVERPAYMENT" }),
         ...(expiredDeposit && { midtransReviewReason: "EXPIRED_DEPOSIT" }),
         ...(canConfirm && { meetingUrl: null }),
-        ...(expired && { status: "CANCELLED", cancelReason: paymentExpiredReason, paymentUrl: null, paymentExpiredAt: new Date() }),
+        ...(expired && releaseExpiredSlot()),
         ...(confirmed && { status: "CONFIRMED" }),
       },
     });
@@ -136,13 +136,14 @@ export function applyMidtransStatus(bookingId: string, event: "PENDING" | "FAILE
     const hasOnlineReceipt = booking.receipts.some(r => r.source === "MIDTRANS");
     if (event === "EXPIRED" && booking.status === "PENDING" && !booking.receipts.length &&
         ["UNPAID", "FAILED"].includes(booking.paymentStatus)) {
-      await tx.booking.update({ where: { id: bookingId }, data: { status: "CANCELLED", paymentStatus: "FAILED",
-        paymentUrl: null, confirmationRequested: false, cancelReason: paymentExpiredReason, paymentExpiredAt: new Date() } });
+      await tx.booking.update({ where: { id: bookingId }, data: { ...releaseExpiredSlot(), paymentStatus: "FAILED" } });
       return;
     }
     if (event === "REVIEW" || event === "REFUND_NOTICE" || (event === "DENIED_OR_CANCELLED" && hasOnlineReceipt)) {
       await tx.booking.update({ where: { id: bookingId }, data: {
         paymentStatus: "REVIEW", midtransReviewReason: "GATEWAY", legacyPaymentReview: false, confirmationRequested: false,
+        // REVIEW is no longer eligible for the expiry sweep. Release an already expired hold in this write.
+        ...(expiredBeforeCollection(booking) && releaseExpiredSlot()),
       } });
     } else if (!booking.receipts.length && booking.paymentStatus === "UNPAID") {
       await tx.booking.update({ where: { id: bookingId }, data: { paymentStatus: "FAILED" } });

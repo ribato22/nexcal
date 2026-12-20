@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { checkMidtransStatusAction, closeExpiredDepositAction, closeOverpaymentAction, updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, requestDepositReviewAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
+import { checkMidtransStatusAction, closeExpiredDepositAction, closeOverpaymentAction, closeUnpaidDepositAction, updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, requestDepositReviewAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
 import { PaymentDetails, formatRupiah } from "@/components/booking/payment-details";
 import { format } from "date-fns";
 import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
@@ -97,8 +97,9 @@ function DepositReview({ booking, timeZone, reception }: {
   const [error, setError] = useState("");
   const request = booking.depositReviewRequest;
   const pending = request?.state === "pending";
+  const followUp = request?.state === "expired" || request?.state === "late" || request?.state === "check";
   useEffect(() => {
-    if (!pending) return;
+    if (!pending && !followUp) return;
     const refresh = () => { if (!document.hidden && navigator.onLine) router.refresh(); };
     const timer = window.setInterval(refresh, 20_000);
     document.addEventListener("visibilitychange", refresh);
@@ -108,12 +109,20 @@ function DepositReview({ booking, timeZone, reception }: {
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("online", refresh);
     };
-  }, [pending, router]);
+  }, [pending, followUp, router]);
 
   if (request) return <div className="mt-3 border-t border-[var(--nc-line)] pt-3" role="status">
-    <strong>{pending ? (reception ? "Menunggu pemilik" : "Permintaan cek DP")
+    <strong>{followUp ? "Perlu pemeriksaan pemilik" : pending ? (reception ? "Menunggu pemilik" : "Permintaan cek DP")
       : request.state === "received" ? "Pemeriksaan selesai · DP tercatat" : "Permintaan cek DP ditutup"}</strong>
+    {followUp && <p>Reservasi kedaluwarsa. {request.state === "late"
+      ? "DP masuk setelah batas pembayaran." : request.state === "check"
+        ? "Status transaksi perlu ditinjau." : "Belum ada kuitansi DP."} Jadwal lama tidak ditahan.</p>}
     <p>{request.requestedByName} menandai DP pada {reminderTimestamp(request.requestedAt, timeZone)}.</p>
+    {request.noReceiptDecision && <div className="mt-2 [overflow-wrap:anywhere]">
+      <strong>Pemeriksaan tanpa penerimaan</strong>
+      <p>{request.noReceiptDecision.reviewedByName} · {reminderTimestamp(request.noReceiptDecision.reviewedAt, timeZone)}</p>
+      <p className="whitespace-pre-wrap">{request.noReceiptDecision.note}</p>
+    </div>}
   </div>;
   if (!reception || !booking.canRequestDepositReview) return null;
 
@@ -205,12 +214,13 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   const [pending, start] = useTransition();
   const hintId = useId();
   const expired = Boolean(booking.expiredDepositState || booking.expiredDepositReview);
+  const deadline = booking.depositReviewRequest?.deadline;
   const expiredTitle = booking.amountReceived === booking.totalPrice
     ? "Pembayaran penuh setelah batas waktu" : "Peninjauan DP terlambat";
   const review = booking.expiredDepositReview ?? booking.overpaymentReview;
-  const canClose = expired ? booking.expiredDepositState === "READY" : booking.canCloseOverpayment;
+  const canClose = !!deadline || (expired ? booking.expiredDepositState === "READY" : booking.canCloseOverpayment);
   const netReceived = booking.amountReceived - booking.amountRefunded;
-  if (!expired && !review && (booking.paymentStatus !== "REVIEW" || booking.amountReceived <= booking.totalPrice)) return null;
+  if (!deadline && !expired && !review && (booking.paymentStatus !== "REVIEW" || booking.amountReceived <= booking.totalPrice)) return null;
 
   function closeReview() {
     const trimmed = note.trim();
@@ -219,7 +229,7 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
     start(async () => {
       try {
         const close = expired ? closeExpiredDepositAction : closeOverpaymentAction;
-        const result = await close(booking.id, trimmed);
+        const result = deadline ? await closeUnpaidDepositAction(booking.id, deadline, trimmed) : await close(booking.id, trimmed);
         if (result.success) keepInDetail(result.booking);
         else keepInDetail(booking, result.error);
       } catch {
@@ -230,7 +240,7 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   }
 
   return <section>
-    <h3>{expired ? expiredTitle : "Peninjauan kelebihan pembayaran"}</h3>
+    <h3>{deadline ? "DP belum ditemukan" : expired ? expiredTitle : "Peninjauan kelebihan pembayaran"}</h3>
     {review ? <div className="space-y-1 [overflow-wrap:anywhere]" role="status">
       <strong>{booking.paymentStatus === "REVIEW" ? "Peninjauan sebelumnya ditutup" : "Peninjauan ditutup"}</strong>
       <p>{review.reviewedByName} · {reminderTimestamp(review.reviewedAt, timeZone)}</p>
@@ -240,13 +250,14 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
         Reservasi sudah kedaluwarsa. Pengembalian yang belum tercatat sebesar {formatRupiah(netReceived)}.
         Catat dana yang sudah dikembalikan pada kuitansi Midtrans.
       </p>}
-      {!expired && netReceived !== booking.totalPrice && <p>Periksa jumlah pengembalian dana pada kuitansi asal.</p>}
+      {deadline && <p>Periksa transaksi di Midtrans dan mutasi rekening. Jika dana belum ditemukan, catat hasilnya sebelum menutup tugas.</p>}
+      {!deadline && !expired && netReceived !== booking.totalPrice && <p>Periksa jumlah pengembalian dana pada kuitansi asal.</p>}
       {(booking.expiredDepositState === "CHECK" ||
         (!expired && netReceived === booking.totalPrice && !canClose && booking.paymentGateway === "MIDTRANS")) &&
         <p>Periksa status Midtrans untuk memverifikasi pembayaran ini.</p>}
-      <Link href={`/admin/reports?booking=${encodeURIComponent(booking.id)}`} className="ops-detail-trigger">
+      {!deadline && <Link href={`/admin/reports?booking=${encodeURIComponent(booking.id)}`} className="ops-detail-trigger">
         Penerimaan dan pengembalian
-      </Link>
+      </Link>}
       {canClose && <form className="space-y-2" onSubmit={event => { event.preventDefault(); closeReview(); }}>
         <label className="block font-medium">
           Catatan peninjauan
@@ -254,11 +265,12 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
             value={note} onChange={event => setNote(event.target.value)} rows={3} maxLength={500}
             required disabled={pending} aria-describedby={hintId} />
         </label>
-        <p id={hintId}>Catatan wajib diisi, maksimal 500 karakter. {expired
+        <p id={hintId}>Catatan wajib diisi, maksimal 500 karakter. {deadline
+          ? "Saldo dan jadwal tetap. Jika DP masuk kemudian, tugas akan muncul kembali." : expired
           ? "Seluruh dana sudah dikembalikan. Reservasi tetap dibatalkan setelah peninjauan ditutup."
           : "Setelah ditutup, pembayaran ditandai lunas."}</p>
         <button type="submit" className="ops-primary" disabled={pending || !note.trim()}>
-          {pending ? "Menyimpan…" : "Tutup peninjauan"}
+          {pending ? "Menyimpan…" : deadline ? "Tutup tanpa penerimaan" : "Tutup peninjauan"}
         </button>
       </form>}
     </>}
@@ -324,7 +336,8 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
           <MidtransStatusCheck booking={booking} keepInDetail={keepCheckedInDetail} />
         </>}
       </section>
-      {keepCheckedInDetail && <PaymentReview booking={booking} timeZone={timeZone} keepInDetail={keepCheckedInDetail} />}
+      {keepCheckedInDetail && <PaymentReview key={booking.depositReviewRequest?.deadline ?? booking.id}
+        booking={booking} timeZone={timeZone} keepInDetail={keepCheckedInDetail} />}
       {reviewError && <div className="mb-3 text-[var(--nc-danger)]" role="alert">{reviewError}</div>}
       {reviewFirst && scheduleForm}
       {!!booking.seriesChanges?.length && <section><h3>Riwayat perubahan seri</h3>

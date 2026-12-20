@@ -17,9 +17,19 @@ Tombol di bagian **Pembayaran** tersedia untuk resepsionis selama reservasi masi
 
 Pemilik membuka **Hari ini → Tindak lanjut → Permintaan cek DP**. Buka detail untuk melihat petugas pertama dan waktu penandaan. Jika dua petugas menandai reservasi yang sama, pemilik tetap melihat satu tugas. Bila perlu, pilih **Cek status Midtrans** untuk memeriksa transaksi.
 
-Ketika kuitansi tercatat, tugas hilang otomatis pada pembaruan berikutnya. Untuk layanan Rp350.000 dengan DP Rp175.000, sisa tagihan adalah Rp175.000. Periksa status pembayaran di detail sebelum menagih. Pembatalan atau berakhirnya batas pembayaran juga menghentikan tugas tanpa membuktikan bahwa uang sudah diterima. Nama dan waktu penandaan tetap tersimpan di detail.
+Jika DP diterima tepat waktu, tugas hilang otomatis pada pembaruan berikutnya. Untuk layanan Rp350.000 dengan DP Rp175.000, sisa tagihan adalah Rp175.000. Periksa status pembayaran di detail sebelum menagih.
 
-Jika reservasi yang sama kembali menunggu DP dengan batas pembayaran baru dan belum memiliki kuitansi, tugas semula muncul lagi dengan nama petugas dan waktu penandaan pertama.
+### Jika batas pembayaran sudah lewat
+
+Reservasi kedaluwarsa melepaskan slot. Jika resepsionis sudah menandai DP, satu tugas **Perlu pemeriksaan pemilik** tetap terlihat di **Hari ini** dan **Serah terima**, termasuk untuk tanggal lain. Buka tugas untuk memeriksa reservasi awal. Pasien lain yang mengambil jam tersebut tetap memegang jadwalnya.
+
+| Hasil pemeriksaan pemilik | Tindakan |
+| --- | --- |
+| Dana belum ditemukan | Periksa transaksi Midtrans dan mutasi rekening. Jika masih ragu, biarkan tugas terbuka. Untuk menutupnya, isi **Catatan peninjauan** dan pilih **Tutup tanpa penerimaan**. Hanya pemilik yang bisa melihat catatan keputusan ini. Saldo tidak berubah. |
+| DP masuk terlambat | Buka **Penerimaan dan pengembalian**. Setelah benar-benar mengembalikan uang, catat pengembalian pada kuitansi Midtrans asal. Mencatat pengembalian di NexCal tidak mengirim uang. |
+| Seluruh DP sudah dikembalikan | Pastikan bruto Rp175.000, pengembalian Rp175.000, dan penerimaan bersih Rp0. Di detail reservasi awal, isi **Catatan peninjauan** lalu pilih **Tutup peninjauan**. Tugas hilang setelah penutupan dan reservasi tetap dibatalkan. |
+
+Jika DP pertama masuk setelah keputusan **Tutup tanpa penerimaan**, tugas muncul kembali untuk menangani uang yang baru tercatat. Webhook ulang untuk kuitansi yang sudah dikembalikan dan ditutup tidak membuka tugas lagi. Jika pembayaran dibuka kembali untuk reservasi yang sama dengan batas baru, keputusan lama tetap tersimpan dan tidak menutup pemeriksaan baru.
 
 ## Prototipe latihan tanpa server
 

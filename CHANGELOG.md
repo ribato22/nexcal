@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.32.0
+
+- Permintaan cek DP yang ditandai resepsionis tetap terlihat di **Hari ini** dan **Serah terima** setelah reservasi kedaluwarsa. Statusnya **Perlu pemeriksaan pemilik**. Tugas ini tidak menahan slot atau mengubah jadwal pasien pengganti.
+- Jika pembayaran tidak ditemukan, pemilik dapat menutup permintaan dengan catatan. Jika DP kemudian masuk, pemilik tetap perlu memeriksa pembayaran, mencatat pengembalian penuh dan menutup kasusnya. Webhook pembayaran yang sama tidak membuka kembali kasus yang sudah selesai.
+- Satu migrasi PostgreSQL menyimpan keputusan pemilik saat pembayaran tidak ditemukan. [Panduan pemeriksaan DP](https://github.com/ribato22/nexcal/blob/v2.32.0/docs/daily-operations-design.md#menindaklanjuti-dp) dan [panduan upgrade](https://github.com/ribato22/nexcal/blob/v2.32.0/docs/upgrades.md#upgrade-from-2310-to-2320).
+
 ## 2.31.0
 
 - Resepsionis dapat memilih **Tandai untuk pemilik** saat DP Midtrans belum tercatat. Dua petugas yang menandai reservasi yang sama menghasilkan satu permintaan di **Hari ini** dan **Serah terima**.
