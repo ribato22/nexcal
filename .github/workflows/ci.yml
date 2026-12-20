@@ -150,6 +150,10 @@ jobs:
         env:
           NEXCAL_SMOKE_IMAGE: ${{ steps.versioned_image.outputs.image }}
         run: node --test tests/clinic-recovery.docker.test.mjs
+      - name: Recover a missed deposit after 30 hours offline and replay signed callbacks
+        env:
+          NEXCAL_SMOKE_IMAGE: ${{ steps.versioned_image.outputs.image }}
+        run: node --test tests/midtrans-outage.docker.test.mjs
 
   publish:
     name: Publish release image
@@ -190,11 +194,13 @@ jobs:
         run: node --test tests/https-first-booking.docker.test.mjs
       - name: Verify full clinic recovery on the tagged image
         run: node --test tests/clinic-recovery.docker.test.mjs
+      - name: Verify automatic Midtrans recovery on the tagged image
+        run: node --test tests/midtrans-outage.docker.test.mjs
       - name: Verify five consecutive upgrades and restored clinic histories
         env:
-          PREVIOUS_VERSION: '2.33.0'
-          PREVIOUS_REVISION: 2a46e883e050cbda75ba9b26639d2d48bf576abf
-          PREVIOUS_ARCHIVE_SHA256: 79ff5eb9c6459b72d53258133c6b0462f06f0212200f064db5fedbb1b2955e00
+          PREVIOUS_VERSION: '2.34.0'
+          PREVIOUS_REVISION: 7ede518ad2cd23ba9e17faa32b4a0de110a67cb7
+          PREVIOUS_ARCHIVE_SHA256: cfd8bc4f1b3c3e9d32c751413843d735fa66eb8cea423f5c63854760b0eb3e79
         shell: bash
         run: |
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"

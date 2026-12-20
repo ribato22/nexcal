@@ -57,66 +57,79 @@ export function hasFullCashierPayment(booking: CashierBooking) {
     booking.receipts.some(row => row.source === "MANUAL" && row.amount === booking.totalPrice);
 }
 
-export function recordMidtransPayment(bookingId: string, amount: number, providerTime: Date | null, check?: OwnerCheck | ScheduledCheck) {
-  return prisma.$transaction(async tx => {
-    const owner = check && "ownerId" in check ? check : undefined;
-    const booking = await lockBooking(tx, bookingId, owner?.ownerId ?? null, owner?.organizationId);
-    // Network I/O happens before this lock. Discard a stale worker response
-    // if the merchant, checkout or review state changed during the lookup.
-    if (check && "paymentRefId" in check && (booking.user.organizationId !== check.organizationId ||
-        booking.paymentRefId !== check.paymentRefId || booking.legacyPaymentReview || booking.midtransReviewReason ||
-        !["UNPAID", "FAILED", "PAID"].includes(booking.paymentStatus))) return { confirmed: false };
-    if (booking.paymentGateway !== "MIDTRANS" || !Number.isSafeInteger(amount) || amount <= 0 ||
-        amount !== (booking.dpAmount || booking.totalPrice) || (providerTime !== null && !Number.isFinite(+providerTime))) {
-      throw new Error("Pembayaran tidak sesuai dengan tagihan Midtrans.");
-    }
-    const online = booking.receipts.find(r => r.source === "MIDTRANS");
-    if (online) {
-      if (online.receivedAt === null && providerTime) {
-        await tx.paymentReceipt.update({
-          where: { bookingId_source: { bookingId, source: "MIDTRANS" } }, data: { receivedAt: providerTime },
-        });
-      }
-      // Older installations did not save why a payment was under review. Only
-      // an explicit owner status lookup can identify such a settled payment.
-      if (owner && booking.paymentStatus === "REVIEW" && booking.midtransReviewReason === null && online.amount === amount) {
-        if (booking.receipts.length === 2 && hasFullCashierPayment(booking)) {
-          await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "OVERPAYMENT" } });
-        } else if (hasExpiredDeposit(booking)) {
-          await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "EXPIRED_DEPOSIT" } });
-        }
-      }
-      return { confirmed: false };
-    }
-    const historic = booking.legacyPaymentReview || booking.receipts.some(r => r.source === "LEGACY");
-    const receivedAt = providerTime ?? (historic ? null : new Date());
-    await tx.paymentReceipt.create({ data: { bookingId, amount, receivedAt, source: "MIDTRANS" } });
+// The booking is locked. A verified webhook or owner lookup takes precedence
+// over a running recovery. Preserve the outcomes of all completed attempts.
+async function resolveRecovery(tx: Prisma.TransactionClient, bookingId: string) {
+  await tx.$executeRaw`UPDATE midtrans_recovery_checks
+    SET needs_review = false, finished_at = COALESCE(finished_at, CURRENT_TIMESTAMP),
+        outcome = CASE WHEN outcome = 'CHECKING' THEN 'SUPERSEDED' ELSE outcome END
+    WHERE booking_id = ${bookingId} AND (needs_review OR outcome = 'CHECKING')`;
+}
 
-    const received = totalReceived(booking.receipts) + amount;
-    const legacyPaymentReview = booking.legacyPaymentReview && received < booking.totalPrice;
-    // Confirming an old DP establishes only the online portion of the historical balance.
-    const expired = expiredBeforeCollection(booking);
-    const expiredDeposit = matchesHoldCharge(booking, amount) && !booking.receipts.length && !booking.midtransReviewReason &&
-      (expired || (wasPaymentExpired(booking) && (booking.paymentExpiredAt !== null || Boolean(owner))));
-    const unresolved = expired || booking.status === "CANCELLED" || booking.paymentStatus === "REFUNDED" ||
-      (booking.paymentStatus === "REVIEW" && !booking.legacyPaymentReview) || legacyPaymentReview;
-    const paymentStatus = unresolved ? "REVIEW" : balanceStatus(received, booking.totalPrice);
-    const paidTwice = booking.paymentStatus === "PAID" && booking.receipts.length === 1 && hasFullCashierPayment(booking);
-    const canConfirm = booking.status === "PENDING" && (paymentStatus === "PAID" || paymentStatus === "PARTIAL");
-    const confirmed = canConfirm && !booking.serviceType.isVirtual;
-    await tx.booking.update({
-      where: { id: bookingId },
-      data: {
-        paymentStatus, legacyPaymentReview, midtransNextCheckAt: null, confirmationRequested: canConfirm && booking.serviceType.isVirtual,
-        ...(paidTwice && { midtransReviewReason: "OVERPAYMENT" }),
-        ...(expiredDeposit && { midtransReviewReason: "EXPIRED_DEPOSIT" }),
-        ...(canConfirm && { meetingUrl: null }),
-        ...(expired && releaseExpiredSlot()),
-        ...(confirmed && { status: "CONFIRMED" }),
-      },
-    });
-    return { confirmed };
+export function recordMidtransPayment(bookingId: string, amount: number, providerTime: Date | null, check?: OwnerCheck | ScheduledCheck) {
+  return prisma.$transaction(tx => postMidtransPayment(tx, bookingId, amount, providerTime, check));
+}
+
+export async function postMidtransPayment(tx: Prisma.TransactionClient, bookingId: string, amount: number,
+  providerTime: Date | null, check?: OwnerCheck | ScheduledCheck) {
+  const owner = check && "ownerId" in check ? check : undefined;
+  const booking = await lockBooking(tx, bookingId, owner?.ownerId ?? null, owner?.organizationId);
+  // Network I/O happens before this lock. Discard a stale worker response
+  // if the merchant, checkout or review state changed during the lookup.
+  if (check && "paymentRefId" in check && (booking.user.organizationId !== check.organizationId ||
+      booking.paymentRefId !== check.paymentRefId || booking.legacyPaymentReview || booking.midtransReviewReason ||
+      !["UNPAID", "FAILED", "PAID"].includes(booking.paymentStatus))) return { confirmed: false };
+  if (booking.paymentGateway !== "MIDTRANS" || !Number.isSafeInteger(amount) || amount <= 0 ||
+      amount !== (booking.dpAmount || booking.totalPrice) || (providerTime !== null && !Number.isFinite(+providerTime))) {
+    throw new Error("Pembayaran tidak sesuai dengan tagihan Midtrans.");
+  }
+  const online = booking.receipts.find(r => r.source === "MIDTRANS");
+  if (online) {
+    if (online.receivedAt === null && providerTime) {
+      await tx.paymentReceipt.update({
+        where: { bookingId_source: { bookingId, source: "MIDTRANS" } }, data: { receivedAt: providerTime },
+      });
+    }
+    // Older installations did not save why a payment was under review. Only
+    // an explicit owner status lookup can identify such a settled payment.
+    if (owner && booking.paymentStatus === "REVIEW" && booking.midtransReviewReason === null && online.amount === amount) {
+      if (booking.receipts.length === 2 && hasFullCashierPayment(booking)) {
+        await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "OVERPAYMENT" } });
+      } else if (hasExpiredDeposit(booking)) {
+        await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "EXPIRED_DEPOSIT" } });
+      }
+    }
+    return { confirmed: false };
+  }
+  await resolveRecovery(tx, bookingId);
+  const historic = booking.legacyPaymentReview || booking.receipts.some(r => r.source === "LEGACY");
+  const receivedAt = providerTime ?? (historic ? null : new Date());
+  await tx.paymentReceipt.create({ data: { bookingId, amount, receivedAt, source: "MIDTRANS" } });
+
+  const received = totalReceived(booking.receipts) + amount;
+  const legacyPaymentReview = booking.legacyPaymentReview && received < booking.totalPrice;
+  // Confirming an old DP establishes only the online portion of the historical balance.
+  const expired = expiredBeforeCollection(booking);
+  const expiredDeposit = matchesHoldCharge(booking, amount) && !booking.receipts.length && !booking.midtransReviewReason &&
+    (expired || (wasPaymentExpired(booking) && (booking.paymentExpiredAt !== null || Boolean(owner))));
+  const unresolved = expired || booking.status === "CANCELLED" || booking.paymentStatus === "REFUNDED" ||
+    (booking.paymentStatus === "REVIEW" && !booking.legacyPaymentReview) || legacyPaymentReview;
+  const paymentStatus = unresolved ? "REVIEW" : balanceStatus(received, booking.totalPrice);
+  const paidTwice = booking.paymentStatus === "PAID" && booking.receipts.length === 1 && hasFullCashierPayment(booking);
+  const canConfirm = booking.status === "PENDING" && (paymentStatus === "PAID" || paymentStatus === "PARTIAL");
+  const confirmed = canConfirm && !booking.serviceType.isVirtual;
+  await tx.booking.update({
+    where: { id: bookingId },
+    data: {
+      paymentStatus, legacyPaymentReview, midtransNextCheckAt: null, confirmationRequested: canConfirm && booking.serviceType.isVirtual,
+      ...(paidTwice && { midtransReviewReason: "OVERPAYMENT" }),
+      ...(expiredDeposit && { midtransReviewReason: "EXPIRED_DEPOSIT" }),
+      ...(canConfirm && { meetingUrl: null }),
+      ...(expired && releaseExpiredSlot()),
+      ...(confirmed && { status: "CONFIRMED" }),
+    },
   });
+  return { confirmed };
 }
 
 export function applyMidtransStatus(bookingId: string, event: "PENDING" | "FAILED" | "EXPIRED" | "REVIEW" | "REFUND_NOTICE" | "DENIED_OR_CANCELLED", owner?: OwnerCheck) {
@@ -124,6 +137,12 @@ export function applyMidtransStatus(bookingId: string, event: "PENDING" | "FAILE
   return prisma.$transaction(async tx => {
     const booking = await lockBooking(tx, bookingId, owner?.ownerId ?? null, owner?.organizationId);
     if (booking.paymentGateway !== "MIDTRANS") return;
+    await resolveRecovery(tx, bookingId);
+    // A verified terminal status supersedes outstanding outage retries, but
+    // leave the regular 24-hour schedule alone for non-recovery checkouts.
+    await tx.$executeRaw`UPDATE bookings SET midtrans_next_check_at = NULL
+      WHERE id = ${bookingId} AND midtrans_next_check_at IS NOT NULL
+        AND EXISTS (SELECT 1 FROM midtrans_recovery_checks WHERE booking_id = ${bookingId})`;
     // Refund notifications never post a refund. Keep the manual review and its
     // audit trail intact, but still escalate a distinct reversal or dispute.
     if (booking.paymentStatus === "REFUNDED" && event !== "REVIEW" && event !== "DENIED_OR_CANCELLED") return;

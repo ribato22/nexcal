@@ -313,18 +313,37 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
   });
 
   await t.test("the review queue combines reservation filters without crossing staff or organization scopes", async () => {
-    const { getBookings } = await import("../src/actions/admin-bookings");
+    const { getBookings, getDashboardStats } = await import("../src/actions/admin-bookings");
     const awaitingReview = await makeBooking(owner.id, owner.serviceTypes[0].id, oldDate, "COMPLETED", "REVIEW");
     await prisma.booking.update({ where: { id: awaitingReview.id }, data: { legacyPaymentReview: true, patientName: "Owner review" } });
     await makeBooking(other.id, other.serviceTypes[0].id, oldDate, "CANCELLED", "REVIEW");
+    const missed = await makeBooking(staff.id, serviceId, oldDate, "CANCELLED", "FAILED");
+    const foreign = await makeBooking(other.id, other.serviceTypes[0].id, oldDate, "CANCELLED", "FAILED");
+    for (const { id } of [missed, foreign]) {
+      await prisma.booking.update({ where: { id }, data: {
+        patientName: "Missed checkout", paymentGateway: "MIDTRANS", paymentRefId: "private-ref",
+        midtransRecoveryChecks: { create: { attempt: 1, scheduledFor: oldDate, startedAt: now,
+          finishedAt: now, outcome: "REVIEW", needsReview: true } },
+      } });
+    }
     const ids = ({ rows }: { rows: { id: string }[] }) => rows.map(row => row.id).sort();
     try {
       signedIn = { id: staff.id, role: "STAFF", organizationId: org.id };
       assert.deepEqual(ids(await getBookings({ reviewOnly: true })), [cancelled.id]);
       assert.deepEqual(ids(await getBookings({ reviewOnly: true, search: "Owner review" })), []);
+      assert.equal((await getDashboardStats()).paymentReviewCount, 0);
+      const own = (await getBookings({ visitId: missed.id })).rows[0];
+      assert.equal(own.id, missed.id);
+      assert.equal("midtransRecoveryChecks" in own, false);
 
       signedIn = { id: owner.id, role: "OWNER", organizationId: org.id };
-      assert.deepEqual(ids(await getBookings({ reviewOnly: true })), [cancelled.id, awaitingReview.id].sort());
+      assert.deepEqual(ids(await getBookings({ reviewOnly: true })), [cancelled.id, awaitingReview.id, missed.id].sort());
+      assert.equal((await getDashboardStats()).paymentReviewCount, 3);
+      const queue = await getBookings({ reviewOnly: true, status: "CANCELLED", search: "Missed checkout" });
+      assert.deepEqual(ids(queue), [missed.id]);
+      assert.equal(queue.rows[0].midtransRecoveryChecks?.[0].needsReview, true);
+      assert.equal(queue.rows[0].amountReceived, 0);
+      assert.ok(!JSON.stringify(queue.rows).includes("private-ref"));
       assert.deepEqual(ids(await getBookings({ reviewOnly: true, status: "CANCELLED", search: "fixture" })), [cancelled.id]);
       assert.deepEqual(ids(await getBookings({ reviewOnly: true, status: "CANCELLED", search: "Owner review" })), []);
       assert.ok(ids(await getBookings({})).includes(deposit.id));

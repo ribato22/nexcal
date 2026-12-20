@@ -39,6 +39,13 @@ test("only active owners can read clinic health, without credentials or other cl
       lifecycleJobs: { create: { channel: "calendar", kind: "confirmed", state: "failed" } },
       whatsappReminder: { create: { status: "FAILED", scheduledFor: date, nextAttemptAt: date } },
     } });
+    const missed = await prisma.booking.create({ data: {
+      date, startTime: date, endTime: addMinutes(date, 30), userId: owner.id, serviceTypeId: service.id,
+      patientName: secret, patientPhone: secret, paymentStatus: "FAILED", status: "CANCELLED",
+      paymentGateway: "MIDTRANS", paymentDueAt: subHours(date, 30), paymentRefId: secret,
+      midtransRecoveryChecks: { create: { attempt: 1, scheduledFor: subHours(date, 30), startedAt: date,
+        finishedAt: date, outcome: "REFUND_NOTICE", needsReview: true } },
+    } });
     await prisma.webhookDelivery.create({ data: {
       endpoint: { connect: { organizationId } }, eventType: "booking.confirmed", state: "failed",
     } });
@@ -46,7 +53,13 @@ test("only active owners can read clinic health, without credentials or other cl
     const result = await readClinicHealth(owner.id);
     assert.ok(result);
     assert.ok(!JSON.stringify(result).includes(secret));
-    assert.deepEqual(result.midtrans, { mode: "sandbox", paused: true, overdue: 1, review: 1 });
+    assert.deepEqual(result.midtrans, { mode: "sandbox", paused: true, overdue: 1, review: 2 });
+    await prisma.booking.update({ where: { id: missed.id }, data: { paymentStatus: "REVIEW" } });
+    assert.equal((await readClinicHealth(owner.id))?.midtrans.review, 2, "count each reservation once");
+    await prisma.booking.update({ where: { id: missed.id }, data: {
+      paymentStatus: "FAILED", midtransRecoveryChecks: { updateMany: { where: {}, data: { needsReview: false } } },
+    } });
+    assert.equal((await readClinicHealth(owner.id))?.midtrans.review, 1, "resolved checks are history only");
     assert.deepEqual(result.calendar, { linked: 1, total: 1, failed: 1, paused: true });
     assert.deepEqual(result.whatsapp, { mode: "incomplete", paused: true, failed: 1 });
     assert.equal(result.webhook.failed, 1);

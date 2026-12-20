@@ -1,16 +1,16 @@
 # NexCal roadmap
 
-## 2.34.0 — self-hosted clinics
+## 2.35.0 — self-hosted clinics
 
 One installation serves one independent practice. The patient chooses a practitioner and time. Staff follow the appointment and collect its balance. The owner reviews individual receipts and gross receipts for the practice.
 
-| Available in the 2.34 release line | What a clinic can do |
+| Available in the 2.35 release line | What a clinic can do |
 |---|---|
 | Scheduling and Buku Janji | Owners and receptionists can reschedule an upcoming visit with an active practitioner, or transfer one from a deactivated practitioner after the patient agrees. The visit keeps its booking ID and payment history. Set practitioner hours and service buffer times, import blocked times from an ICS calendar, and test the first available appointment from the dashboard. [Hari ini](docs/daily-operations-design.md) combines the clinic’s schedule and pending tasks for receptionists and owners. |
 | Payments | Collect a Midtrans deposit, settle the balance at the cashier, and review the two receipts on one booking. Owners can find upcoming visits with missing checkout links from their dashboard, recover a link on the original booking, and check a payment with Midtrans when a receipt is missing. |
 | Missing deposits | Receptionists can [flag a missing Midtrans deposit](docs/daily-operations-design.md#menindaklanjuti-dp) for the owner. Two receptionists flagging the same booking create one task. An on-time receipt clears it. After expiry, the owner can record that no payment was found. Any later payment still needs review. |
 | Late Midtrans deposits | If a deposit arrives after full payment at the cashier, patients can see how much the clinic has returned and any excess still due. Once the full excess has been refunded and recorded, the owner can close the review with a dated note. |
-| Missing notifications and expired orders | NexCal checks issued Snap orders for missing receipts. If a deposit or full payment arrives after expiry, the clinic can record a full refund and close the review without taking the slot from another patient. Recovery drills verify the receipt, refunds and closure together. |
+| Missing notifications and expired orders | NexCal catches up on missed Midtrans checks after long outages. Owners can see each recovery attempt and review inconclusive results. If payment arrives after expiry, the clinic can record a full refund and close the review without taking the slot from another patient. Recovery drills verify the receipt, refunds and closure together. |
 | Refunds | If another tab has already recorded a refund, staff can review the updated booking balance before recording a separate return. |
 | Cash closing | Record how refunds were paid, save the daily drawer count and reopen it from monthly history. Owners can inspect later transactions and their cash impact, then record a dated review note. Another transaction flags the day for a fresh review. |
 | Integrations | Link a practitioner's Google Calendar, generate Google Meet for virtual services, offer opt-in WhatsApp reminders through MultiWA and send signed booking webhooks. Owners and receptionists can [hand off unresolved WhatsApp cases](docs/daily-operations-design.md#saat-berganti-sif) across appointment dates and check earlier decisions in Notifikasi. Assign a case for ten minutes and return it to the queue for another operator. |

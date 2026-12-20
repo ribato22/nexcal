@@ -73,7 +73,9 @@ Set the **Payment Notification URL** in Midtrans to `https://YOUR-DOMAIN/api/pay
 
 **Automatic payment checks.** Keep the notification URL configured. If a receipt is missing after Snap issues a checkout, NexCal starts checking the order after about two minutes, or sooner if the deadline is near. It tries every two minutes before the deadline, then every ten minutes for one hour and hourly for up to 24 hours after expiry. Each app process checks up to ten orders per pass. A restart preserves the next check. An existing cashier receipt does not hide a late online payment.
 
-Only a verified payment with the expected order, IDR amount and successful status creates a receipt. Missing orders, network errors and pending responses do not change the balance. A late payment cannot reclaim a cancelled booking. For DANA or a missing receipt outside this window, use the owner check below. To pause polling, set `NEXCAL_MIDTRANS_RECONCILIATION_DISABLED=true` and recreate the app container. Recovery environments with `NEXCAL_LIFECYCLE_DELIVERY_DISABLED=true` already skip polling.
+**After a long outage.** When the app starts after that 24-hour window, it still checks an issued order if a scheduled check inside the window was missed. An inconclusive result gets two more attempts, after five minutes and then fifteen minutes. If the payment is still unclear, the owner can open **Dashboard → Tinjau pembayaran → Detail reservasi → Riwayat pemeriksaan otomatis**. No amount is added until Midtrans confirms the order, IDR amount and successful status. A late payment cannot reclaim a cancelled slot. Notifications for the same payment keep the original receipt.
+
+Checks that already ended normally and orders with no remaining schedule stay out of the queue. For those orders or a DANA transaction, use the owner check below. To pause polling, set `NEXCAL_MIDTRANS_RECONCILIATION_DISABLED=true` and recreate the app container. Recovery environments with `NEXCAL_LIFECYCLE_DELIVERY_DISABLED=true` already skip polling.
 
 If a patient has paid and the receipt is missing, the clinic owner can open the patient's booking under **Reservasi** and choose **Cek status Midtrans** in the **Pembayaran** section. For a DANA payment, open **Bayar dengan DANA?**, enter the **Transaction ID** from the Midtrans dashboard, and check the status. NexCal records a verified payment once, even if the notification arrives later. If the payment deadline has passed and the slot has been released, the original booking stays cancelled. Review its receipt under **Pembayaran perlu ditinjau** and contact the patient to agree on the next step.
 
@@ -262,7 +264,7 @@ Jika aplikasi belum siap setelah upgrade atau pemulihan, [periksa status Postgre
 Siapkan server Linux dengan Git, Docker Compose v2, dan OpenSSL. Di Windows, jalankan perintah di direktori home WSL dengan integrasi Docker Desktop. Langkah berikut memasang rilis stabil, membuat basis data kosong untuk klinik, lalu membuat akun pemilik. Setelah masuk, buka **Layanan** untuk menambah layanan pertama dan **Jadwal** untuk mengatur jam praktik. [Panduan instalasi Docker Compose](https://docs.docker.com/compose/install/)
 
 ```bash
-git clone --branch v2.34.0 --depth 1 https://github.com/ribato22/nexcal.git
+git clone --branch v2.35.0 --depth 1 https://github.com/ribato22/nexcal.git
 cd nexcal
 sh scripts/init-env.sh
 ```
@@ -271,16 +273,16 @@ The setup script creates a private `.env` with a new database password and sessi
 
 Before first startup, edit `NEXCAL_TIMEZONE` to match the practice. New configurations use `Asia/Jakarta` (WIB). Use `Asia/Makassar` for WITA or `Asia/Jayapura` for WIT. For patients accessing the site remotely, set `NEXT_PUBLIC_APP_URL` to the clinic’s public HTTPS address and configure a reverse proxy before sharing the booking page. For a local trial, the supplied URL works as written.
 
-Once the clinic is running, use the HTTPS checker from another network to verify database readiness and see the exact Google Calendar and Midtrans callback URLs. The v2.34.0 Docker image includes the checker. [Set up and verify public HTTPS](docs/public-https.md)
+Once the clinic is running, use the HTTPS checker from another network to verify database readiness and see the exact Google Calendar and Midtrans callback URLs. The v2.35.0 Docker image includes the checker. [Set up and verify public HTTPS](docs/public-https.md)
 
 On an x86-64 Linux host with Docker Compose 2.24.4 or later, start the versioned application image with the release override. Keep both Compose files in the same checkout. The override uses the same network, PostgreSQL volume and environment as the source build.
 
 ```bash
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
-release=https://github.com/ribato22/nexcal/releases/download/v2.34.0
-curl -fLO "$release/nexcal-2.34.0-linux-amd64.tar.gz"
+release=https://github.com/ribato22/nexcal/releases/download/v2.35.0
+curl -fLO "$release/nexcal-2.35.0-linux-amd64.tar.gz"
 curl -fLO "$release/SHA256SUMS"
-sha256sum -c SHA256SUMS && docker load -i nexcal-2.34.0-linux-amd64.tar.gz
+sha256sum -c SHA256SUMS && docker load -i nexcal-2.35.0-linux-amd64.tar.gz
 docker pull postgres:16-alpine
 nexcal up -d --no-build --pull never --wait
 nexcal exec app node prisma/first-owner.mjs
@@ -288,7 +290,7 @@ nexcal exec app node prisma/first-owner.mjs
 
 To build locally, including on ARM64 hosts, run `docker compose -f docker-compose.prod.yml up -d --build --wait` in the tagged checkout. On a new installation, run `docker compose -f docker-compose.prod.yml exec app node prisma/first-owner.mjs` once the application is healthy. [Release notes](CHANGELOG.md) · [Upgrades and rollback](docs/upgrades.md)
 
-Hosts with registry access can use `nexcal pull app` to fetch `ghcr.io/ribato22/nexcal:2.34.0`. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.34.0)
+Hosts with registry access can use `nexcal pull app` to fetch `ghcr.io/ribato22/nexcal:2.35.0`. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.35.0)
 
 The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
 
@@ -296,7 +298,7 @@ If an existing owner loses access, the host operator can run `nexcal exec app no
 
 For a first check, book a free test service from the public page in a private browser window. Open the patient’s management link and compare the appointment time with **Admin → Reservasi**. Before accepting real bookings, practice restoring the database on a separate instance. [Backup and restore guide](docs/backup-and-restore.md)
 
-The v2.34.0 image exposes `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
+The v2.35.0 image exposes `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
 
 The booking migration uses PostgreSQL's `btree_gist` extension. For an existing deployment, ensure the migration role can install it or ask the database administrator to install it first. Resolve overlapping active bookings for the same provider before upgrading.
 
@@ -315,7 +317,7 @@ Untuk melatih resepsionis menangani pasien yang ingin kembali saat jam pilihanny
 Jalankan NexCal di komputer sendiri untuk melihat jadwal dan reservasi pasien fiktif. Gunakan Bash di Linux x86-64 atau WSL dengan integrasi Docker Desktop. Siapkan Git, OpenSSL, dan Docker Compose 2.24.4 atau lebih baru. Mulai dari direktori baru.
 
 ```bash
-git clone --branch v2.34.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
+git clone --branch v2.35.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
 cd nexcal-demo &&
 sh scripts/init-env.sh
 ```
@@ -354,7 +356,7 @@ Kamu juga bisa masuk sebagai `dr.budi@kliniku.com` atau `bidan.sari@kliniku.com`
 Di komputer fasilitator, siapkan Git, Docker lokal dengan Compose 2.24.4 atau lebih baru, Google Chrome, dan Node.js 22 LTS (minimal 22.12) atau 24 LTS. Image rilis memakai Linux x86-64. Dari folder kosong, ambil tag rilis dan pasang dependensi satu kali.
 
 ```sh
-git clone --branch v2.34.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-latihan
+git clone --branch v2.35.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-latihan
 cd nexcal-latihan
 npm ci
 ```
@@ -539,7 +541,7 @@ Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fit
 
 ## 💡 Roadmap
 
-### Completed through v2.34.0
+### Completed through v2.35.0
 
 - [x] Multi-provider support (organizations with OWNER/STAFF roles)
 - [x] Staff management UI & provider-aware booking wizard
@@ -592,6 +594,7 @@ Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fit
 - [x] Detect missing or changed deposit reviews and WhatsApp handoffs during weekly restore drills (v2.32.1)
 - [x] Hand off unresolved WhatsApp cases across appointment dates without losing the current assignment at midnight (v2.33.0)
 - [x] Show local backup health, recovery copy freshness and weekly restore results separately for owners (v2.34.0)
+- [x] Check missed Midtrans deposits after long outages and keep expired appointments closed when a payment arrives (v2.35.0)
 
 The [roadmap](ROADMAP.md) lists workflows under consideration and the questions clinics can help answer.
 

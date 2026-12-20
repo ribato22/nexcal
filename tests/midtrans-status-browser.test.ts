@@ -49,7 +49,7 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
   await prisma.schedule.create({ data: { userId: practitioner.id, dayOfWeek: day.getDay(), startTime: "08:00", endTime: "17:00" } });
   const laterSlot = slot(new Date(+day + 60 * 60_000));
   const expired = await prisma.booking.create({ data: { ...laterSlot, ...deposit, patientName: "Bima Simulasi",
-    paymentDueAt: new Date(Date.now() - 60_000) } });
+    paymentDueAt: new Date(Date.now() - 30 * 60 * 60_000) } });
   assert.equal((await expireDepositHolds(prisma, { userId: practitioner.id })).count, 1);
   const replacement = await prisma.booking.create({ data: { ...laterSlot, patientName: "Citra Simulasi", status: "CONFIRMED", totalPrice: 350000 } });
   const missing = await prisma.booking.create({ data: { ...slot(new Date(+day + 2 * 60 * 60_000)), ...deposit,
@@ -205,8 +205,36 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
     assert.match(await receipts.filter({ hasText: source }).innerText(), /Rp\s*175\.000/);
   }
   await saveEvidence("dua-kuitansi-desktop.png", true);
+  // Switch the expired fixture from a missing checkout to an issued order after three inconclusive checks.
+  const now = Date.now();
+  await prisma.booking.update({ where: { id: expired.id }, data: {
+    paymentRefId: "private-checkout-reference",
+    midtransRecoveryChecks: { create: [20, 15, 0].map((minutes, index) => {
+      const at = new Date(now - minutes * 60_000);
+      return { attempt: index + 1, scheduledFor: index ? at : expired.paymentDueAt!, startedAt: at, finishedAt: at,
+        outcome: index ? "NOT_FOUND" : "UNAVAILABLE", needsReview: index === 2 };
+    }) },
+  } });
+  await page.goto(url + "/admin/dashboard");
+  await page.getByRole("link", { name: "Tinjau pembayaran (1)" }).click();
+  await page.getByRole("heading", { name: "Pembayaran perlu ditinjau" }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("payment"), "REVIEW");
+  await page.getByText("Midtrans perlu diperiksa", { exact: true }).first().waitFor();
+  const row = page.getByRole("button", { name: "Detail reservasi " + expired.patientName });
+  await row.waitFor();
+  await saveEvidence("pemeriksaan-midtrans-desktop.png");
   await page.setViewportSize({ width: 390, height: 844 });
-  const late = await detail(page, expired.patientName);
+  await row.click();
+  const late = page.getByRole("dialog", { name: "Detail reservasi" });
+  const history = late.getByText("Riwayat pemeriksaan otomatis", { exact: true });
+  await history.click();
+  await late.getByText("Pemeriksaan 3 · Transaksi belum ditemukan", { exact: true }).waitFor();
+  assert.match(await late.innerText(), /Jadwal awal.*Asia\/Jakarta/);
+  assert.ok(!(await page.content()).includes("private-checkout-reference"));
+  assert.equal(await late.evaluate(el => el.scrollWidth > el.clientWidth), false);
+  await saveEvidence("pemeriksaan-midtrans-hp.png");
+  await history.click();
+  assert.deepEqual(await snapshot(expired.id), []);
   const checkLate = late.getByRole("button", { name: "Cek status Midtrans" });
   const discloseDana = late.getByRole("button", { name: /Bayar dengan DANA/i });
   const danaField = late.getByLabel("ID transaksi DANA (opsional)");
@@ -221,6 +249,9 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
   await danaField.fill(danaTransaction);
   await checkLate.click();
   await late.getByText("Perlu rekonsiliasi", { exact: true }).waitFor();
+  assert.equal(await late.getByText("Midtrans perlu diperiksa", { exact: true }).count(), 0);
+  assert.equal(await prisma.midtransRecoveryCheck.count({ where: { bookingId: expired.id, needsReview: true } }), 0);
+  assert.equal(await history.isVisible(), true);
   await late.getByText("Dibatalkan", { exact: true }).first().waitFor();
   assert.match(await late.innerText(), /Penerimaan tercatat\s*Rp\s*175\.000/);
   await saveEvidence("pembayaran-terlambat-hp.png");
@@ -241,6 +272,34 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
   await page.getByRole("button", { name: "Detail reservasi " + missing.patientName }).waitFor();
   const manual = await detail(page, replacement.patientName);
   assert.equal(await manual.getByRole("button", { name: "Cek status Midtrans" }).count(), 0);
+
+  // Render an actual automatic recovery, without using the owner's check button.
+  const { reconcileNextMidtransPayment } = await import("../src/lib/payment/midtrans-reconciliation");
+  const afternoon = slot(new Date(+day + 4 * 3600000));
+  const missed = await prisma.booking.create({ data: { ...afternoon, ...deposit, patientName: "Dina Simulasi",
+    paymentRefId: "outage-checkout", paymentDueAt: new Date(now - 30 * 3600000),
+    midtransNextCheckAt: new Date(now - 29 * 3600000),
+  } });
+  await expireDepositHolds(prisma, { userId: practitioner.id });
+  const next = await prisma.booking.create({ data: { ...afternoon, patientName: "Eka Simulasi", status: "CONFIRMED" } });
+  const http = t.mock.method(globalThis, "fetch", async () => Response.json({
+    order_id: "NEXCAL-" + missed.id, status_code: "200", gross_amount: "175000.00", currency: "IDR",
+    transaction_status: "settlement", payment_type: "bank_transfer",
+  }));
+  try {
+    assert.equal(await reconcileNextMidtransPayment(), true);
+    assert.equal(http.mock.callCount(), 1);
+  } finally { http.mock.restore(); }
+  assert.deepEqual((await snapshot(missed.id)).map(r => [r.source, r.amount]), [["MIDTRANS", 175000]]);
+  assert.deepEqual(await prisma.booking.findUniqueOrThrow({ where: { id: next.id } }), next);
+  const automatic = await detail(page, missed.patientName);
+  await automatic.getByText("Riwayat pemeriksaan otomatis", { exact: true }).click();
+  await automatic.getByText("Pemeriksaan 1 · Pembayaran terverifikasi", { exact: true }).waitFor();
+  assert.match(await automatic.innerText(), /Penerimaan tercatat\s*Rp\s*175\.000/);
+  await automatic.getByText("Dibatalkan", { exact: true }).first().waitFor();
+  await saveEvidence("dp-otomatis-hp.png");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await saveEvidence("dp-otomatis-desktop.png");
   for (const user of [receptionist, practitioner]) {
     const staffPage = await login(user.email);
     await staffPage.goto(url + "/admin/bookings");
@@ -248,6 +307,8 @@ test("the owner recovers a missed Midtrans deposit without duplicating receipts 
     assert.equal(await staffPage.getByRole("checkbox", { name: queueName }).count(), 0);
     const staffDetail = await detail(staffPage, expired.patientName);
     assert.equal(await staffDetail.getByRole("button", { name: "Cek status Midtrans" }).count(), 0);
+    assert.equal(await staffDetail.getByText("Riwayat pemeriksaan otomatis").count(), 0);
+    assert.ok(!(await staffPage.content()).includes("midtransRecoveryChecks"));
     const activeCheckout = await detail(staffPage, activeBooking.patientName);
     assert.equal(await activeCheckout.getByRole("group", { name: "Tautan pembayaran Midtrans" }).count(), 0);
     await staffPage.context().close();

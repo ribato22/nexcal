@@ -8,7 +8,7 @@ test("recover a missing Midtrans notification without racing another worker, the
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   const { prisma } = await import("../src/lib/prisma");
   const { reconcileNextMidtransPayment } = await import("../src/lib/payment/midtrans-reconciliation");
-  const { recordMidtransPayment, recordCashBalance } = await import("../src/lib/payment/receipts");
+  const { recordMidtransPayment, recordCashBalance, applyMidtransStatus } = await import("../src/lib/payment/receipts");
   const { openBookingCheckout } = await import("../src/lib/payment/booking-checkout");
   const { expireDepositHolds } = await import("../src/lib/payment/deposit-hold");
   const { closeOverpayment } = await import("../src/lib/payment/overpayment");
@@ -157,6 +157,166 @@ test("recover a missing Midtrans notification without racing another worker, the
       });
       await reconcileNextMidtransPayment();
       assert.equal((await read(id)).receipts.length, 0);
+    }
+  });
+
+  async function missedCheckout() {
+    const { id } = await create();
+    const offline = Date.now() - 30 * 3600000;
+    return prisma.booking.update({ where: { id }, data: {
+      paymentDueAt: new Date(offline + 1800000), midtransNextCheckAt: new Date(offline + 120000),
+    } });
+  }
+  const history = (bookingId: string) => prisma.midtransRecoveryCheck.findMany({
+    where: { bookingId }, orderBy: { attempt: "asc" },
+  });
+
+  await t.test("30 hours offline: catch up once and never replace the next patient even after webhook replays", async () => {
+    const visit = await missedCheckout();
+    await expireDepositHolds(prisma, scope);
+    const replacement = await prisma.booking.create({ data: {
+      ...scope, serviceTypeId: service.id, startTime: visit.startTime, endTime: visit.endTime, date: visit.date,
+      status: "CONFIRMED", patientName: "Pasien berikut", patientPhone: "0000000001",
+    } });
+    const calls = http.mock.callCount();
+    http.mock.mockImplementationOnce(async () => settlement(visit.id));
+    const workers = await Promise.all([reconcileNextMidtransPayment(), reconcileNextMidtransPayment()]);
+    assert.equal(workers.filter(Boolean).length, 1);
+    assert.equal(http.mock.callCount(), calls + 1);
+    const late = await read(visit.id);
+    assert.deepEqual([late.status, late.paymentStatus, late.midtransReviewReason, late.midtransNextCheckAt],
+      ["CANCELLED", "REVIEW", "EXPIRED_DEPOSIT", null]);
+    assert.deepEqual(late.receipts.map(r => [r.source, r.amount]), [["MIDTRANS", 175000]]);
+    await Promise.all([recordMidtransPayment(visit.id, 175000, new Date()), recordMidtransPayment(visit.id, 175000, new Date())]);
+    assert.deepEqual(await read(visit.id), late);
+    assert.deepEqual(await read(replacement.id), { ...replacement, receipts: [] });
+    const checks = await history(visit.id);
+    assert.deepEqual(checks.map(c => [c.outcome, c.needsReview, c.scheduledFor]), [["PAID", false, visit.midtransNextCheckAt]]);
+    assert.equal(await reconcileNextMidtransPayment(), false);
+  });
+
+  await t.test("a missed check can expire a hold itself, or flag a cashier overpayment without reopening the slot", async () => {
+    for (const cash of [false, true]) {
+      const visit = await create();
+      if (cash) await recordCashBalance(visit.id, owner.id, 350000, "CASH");
+      await prisma.booking.update({ where: { id: visit.id }, data: {
+        paymentDueAt: new Date(Date.now() - 30 * 3600000), midtransNextCheckAt: new Date(Date.now() - 8 * 3600000),
+      } });
+      http.mock.mockImplementationOnce(async () => settlement(visit.id));
+      await reconcileNextMidtransPayment();
+      const updated = await read(visit.id);
+      assert.equal(updated.paymentStatus, "REVIEW");
+      assert.equal(updated.receipts.filter(r => r.source === "MIDTRANS").length, 1);
+      assert.equal(updated.midtransReviewReason, cash ? "OVERPAYMENT" : "EXPIRED_DEPOSIT");
+      if (!cash) assert.equal(updated.status, "CANCELLED");
+    }
+  });
+
+  await t.test("unverified status retries twice, then waits for owner or webhook without moving money", async () => {
+    for (const paid of [false, true]) {
+      const { id } = await missedCheckout();
+      await expireDepositHolds(prisma, scope);
+      const before = await read(id);
+      const replies = [settlement(id, 350000), new Response(null, { status: 404 }), new Response(null, { status: 503 })];
+      for (const [index, response] of replies.entries()) {
+        if (index) await due(id);
+        http.mock.mockImplementationOnce(async () => response);
+        assert.equal(await reconcileNextMidtransPayment(), true);
+        const booking = await read(id);
+        assert.deepEqual([booking.status, booking.paymentStatus, booking.receipts], [before.status, before.paymentStatus, []]);
+        const latest = (await history(id))[index];
+        assert.ok(latest.finishedAt);
+        assert.equal(latest.needsReview, index === 2);
+        if (index < 2) assert.equal(+booking.midtransNextCheckAt! - +latest.startedAt, [5, 15][index] * 60000);
+        else assert.equal(booking.midtransNextCheckAt, null);
+        assert.equal(await reconcileNextMidtransPayment(), false);
+      }
+      assert.deepEqual((await history(id)).map(c => c.outcome), ["UNAVAILABLE", "NOT_FOUND", "UNAVAILABLE"]);
+      await applyMidtransStatus(id, "PENDING");
+      assert.equal((await history(id))[2].needsReview, true);
+      if (paid) await recordMidtransPayment(id, 175000, new Date());
+      else await applyMidtransStatus(id, "EXPIRED", { ownerId: owner.id, organizationId: clinic.id });
+      assert.deepEqual((await history(id)).map(c => c.needsReview), [false, false, false]);
+      assert.equal((await read(id)).receipts.length, paid ? 1 : 0);
+    }
+  });
+
+  await t.test("on restart only an unfinished lease is retried and a stale result cannot overwrite it", async () => {
+    const { id } = await missedCheckout();
+    http.mock.mockImplementationOnce(async () => {
+      await due(id);
+      // The second worker receives the default 503 while this request is in flight.
+      await reconcileNextMidtransPayment();
+      return settlement(id);
+    });
+    await reconcileNextMidtransPayment();
+    assert.deepEqual((await history(id)).map(c => c.outcome), ["INTERRUPTED", "UNAVAILABLE"]);
+    assert.equal((await read(id)).receipts.length, 0);
+    await due(id);
+    http.mock.mockImplementationOnce(async () => settlement(id));
+    await reconcileNextMidtransPayment();
+    assert.deepEqual((await history(id)).map(c => c.outcome), ["INTERRUPTED", "UNAVAILABLE", "PAID"]);
+    assert.equal((await read(id)).receipts.length, 1);
+  });
+
+  await t.test("an interrupted final attempt goes to the owner instead of issuing a fourth lookup", async () => {
+    const { id } = await missedCheckout();
+    const calls = http.mock.callCount();
+    await prisma.midtransRecoveryCheck.createMany({ data: [1, 2, 3].map(attempt => ({
+      bookingId: id, attempt, scheduledFor: past, outcome: attempt === 3 ? "CHECKING" : "UNAVAILABLE",
+      finishedAt: attempt === 3 ? null : past,
+    })) });
+    await reconcileNextMidtransPayment();
+    assert.equal(http.mock.callCount(), calls);
+    const last = (await history(id))[2];
+    assert.deepEqual([last.outcome, last.needsReview, (await read(id)).midtransNextCheckAt], ["INTERRUPTED", true, null]);
+  });
+
+  await t.test("terminal statuses stop retries without a receipt, while reversals are shown to the owner", async () => {
+    for (const [status, outcome, review] of [
+      ["expire", "EXPIRED", false], ["deny", "DENIED_OR_CANCELLED", false], ["failure", "FAILED", false],
+      ["refund", "REFUND_NOTICE", true], ["reversal", "REVIEW", true],
+    ] as const) {
+      const { id } = await missedCheckout();
+      await expireDepositHolds(prisma, scope);
+      http.mock.mockImplementationOnce(async () => Response.json({ order_id: "NEXCAL-" + id, status_code: "200",
+        transaction_status: status, gross_amount: "175000.00", currency: "IDR" }));
+      await reconcileNextMidtransPayment();
+      const booking = await read(id);
+      assert.deepEqual([booking.status, booking.midtransNextCheckAt, booking.receipts], ["CANCELLED", null, []]);
+      assert.deepEqual((await history(id)).map(c => [c.outcome, c.needsReview]), [[outcome, review]]);
+    }
+  });
+
+  await t.test("do not revive completed polling, an unscheduled checkout or a disputed payment after an outage", async () => {
+    const calls = http.mock.callCount();
+    for (const data of [{ midtransNextCheckAt: new Date(Date.now() - 6 * 3600000) },
+      { midtransNextCheckAt: null }, { legacyPaymentReview: true }, { paymentStatus: "REVIEW" as const },
+      { paymentStatus: "REFUNDED" as const }, { paymentRefId: "" }, { paymentGateway: null }]) {
+      const { id } = await missedCheckout();
+      await prisma.booking.update({ where: { id }, data: { paymentDueAt: new Date(Date.now() - 31 * 3600000), ...data } });
+      await reconcileNextMidtransPayment();
+      assert.deepEqual(await history(id), []);
+      assert.equal((await read(id)).midtransNextCheckAt, null);
+    }
+    assert.equal(http.mock.callCount(), calls);
+  });
+
+  await t.test("a concurrent webhook or replaced checkout supersedes the in-flight recovery", async () => {
+    for (const ref of [undefined, null, randomUUID()]) {
+      const { id } = await missedCheckout();
+      http.mock.mockImplementationOnce(async () => {
+        if (ref === undefined) await recordMidtransPayment(id, 175000, new Date());
+        else await prisma.booking.update({ where: { id }, data: { paymentRefId: ref } });
+        return settlement(id);
+      });
+      await reconcileNextMidtransPayment();
+      assert.deepEqual((await history(id)).map(c => [c.outcome, c.needsReview]), [["SUPERSEDED", false]]);
+      assert.equal((await read(id)).receipts.length, ref === undefined ? 1 : 0);
+      const calls = http.mock.callCount();
+      await due(id);
+      await reconcileNextMidtransPayment();
+      assert.equal(http.mock.callCount(), calls);
     }
   });
 

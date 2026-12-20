@@ -8,6 +8,7 @@ interface PaymentDetailsProps {
     amountRefunded?: number;
     dpAmount: number;
     paymentUrl?: string | null;
+    midtransRecoveryChecks?: { needsReview: boolean }[];
   };
   showCheckout?: boolean;
 }
@@ -55,7 +56,9 @@ export function PaymentDetails({ booking, showCheckout = false }: PaymentDetails
   const initialCharge = isDeposit ? dpAmount : totalPrice;
   const remaining = Math.max(0, totalPrice - amountReceived);
   const canCheckout = status === "PENDING" && paymentStatus === "UNPAID" && amountReceived === 0 && initialCharge > 0;
-  const label = paymentLabels[paymentStatus] ?? paymentStatus;
+  const checkMidtrans = booking.midtransRecoveryChecks?.some(check => check.needsReview);
+  const label = checkMidtrans && !amountReceived && !needsReview
+    ? "Midtrans perlu diperiksa" : paymentLabels[paymentStatus] ?? paymentStatus;
   let reviewHint = "Jumlah akhir masih perlu diverifikasi.";
   if (showCheckout && status === "CANCELLED" && amountReceived > 0) {
     reviewHint = cancelledReturn
@@ -69,6 +72,7 @@ export function PaymentDetails({ booking, showCheckout = false }: PaymentDetails
   return (
     <div className="space-y-2 text-[var(--nc-ink)]">
       <p className={`inline-flex items-center gap-2 font-semibold ${statusColor}`}><span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />{label}</p>
+      {checkMidtrans && amountReceived > 0 && <p className="text-[var(--nc-danger)]">Midtrans perlu diperiksa</p>}
       <dl className="space-y-1.5">
         <Amount label="Total layanan" value={totalPrice} />
         {overpaid || cancelledReturn ? (

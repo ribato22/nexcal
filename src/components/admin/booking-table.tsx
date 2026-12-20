@@ -151,6 +151,37 @@ function DepositReview({ booking, timeZone, reception }: {
   </div>;
 }
 
+const recoveryLabels: Record<string, string> = {
+  CHECKING: "Sedang memeriksa transaksi",
+  INTERRUPTED: "Pemeriksaan terputus",
+  SUPERSEDED: "Data berubah saat pemeriksaan",
+  PAID: "Pembayaran terverifikasi",
+  PENDING: "Menunggu pembayaran",
+  FAILED: "Pembayaran gagal",
+  EXPIRED: "Transaksi kedaluwarsa",
+  DENIED_OR_CANCELLED: "Transaksi ditolak atau dibatalkan",
+  REFUND_NOTICE: "Midtrans melaporkan pengembalian",
+  REVIEW: "Transaksi perlu ditinjau",
+  NOT_FOUND: "Transaksi belum ditemukan",
+};
+
+function MidtransRecovery({ booking, timeZone }: { booking: BookingWithService; timeZone: string }) {
+  const checks = booking.midtransRecoveryChecks;
+  if (!checks?.length) return null;
+  return <div className="mt-3 border-t border-[var(--nc-line)] pt-3">
+    {checks.some(check => check.needsReview) &&
+      <p>Cocokkan transaksi di dasbor Midtrans, lalu cek statusnya di sini.</p>}
+    <details>
+      <summary className="ops-detail-trigger">Riwayat pemeriksaan otomatis</summary>
+      <p>Jadwal awal pemeriksaan · {reminderTimestamp(checks[0].scheduledFor, timeZone)}</p>
+      <ol className="ops-transfer-history mt-3">{checks.map(check => <li key={check.attempt}>
+        <strong>Pemeriksaan {check.attempt} · {recoveryLabels[check.outcome] ?? "Status belum terverifikasi"}</strong>
+        <p>{reminderTimestamp(check.startedAt, timeZone)}</p>
+      </li>)}</ol>
+    </details>
+  </div>;
+}
+
 function MidtransStatusCheck({ booking, keepInDetail }: {
   booking: BookingWithService; keepInDetail: (row: BookingWithService) => void;
 }) {
@@ -331,6 +362,7 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
       {!reviewFirst && scheduleForm}
       <section><h3>Pembayaran</h3><PaymentDetails booking={booking} />
         {(reception || keepCheckedInDetail) && <DepositReview booking={booking} timeZone={timeZone} reception={reception} />}
+        {keepCheckedInDetail && <MidtransRecovery booking={booking} timeZone={timeZone} />}
         {keepCheckedInDetail && booking.paymentGateway === "MIDTRANS" && booking.paymentStatus !== "REFUNDED" && <>
           <MidtransCheckoutLink booking={booking} keepInDetail={keepCheckedInDetail} />
           <MidtransStatusCheck booking={booking} keepInDetail={keepCheckedInDetail} />
@@ -849,7 +881,8 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
     return booking.canTransferAtDesk && <button type="button" className="ops-detail-trigger"
       aria-label={`Alihkan kunjungan ${booking.patientName}`} aria-haspopup="dialog" onClick={() => setTransferId(booking.id)}>Alihkan kunjungan</button>;
   }
-  const waiting = bookings.some(b => b.lifecycleJobs.some(j => j.state === "pending"))
+  const waiting = bookings.some(b => b.lifecycleJobs.some(j => j.state === "pending") ||
+    b.midtransRecoveryChecks?.some(check => check.outcome === "CHECKING"))
     || selected?.whatsappReminder?.status === "SENDING" || selected?.whatsappReminder?.status === "SCHEDULED";
   useEffect(() => {
     if (!waiting) return;
