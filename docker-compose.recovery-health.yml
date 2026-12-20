@@ -1,0 +1,10 @@
+# Optional. Only sanitized recovery reports belong in this directory.
+services:
+  app:
+    volumes:
+      - type: bind
+        source: ${NEXCAL_RECOVERY_HEALTH_DIR:?Set NEXCAL_RECOVERY_HEALTH_DIR to the dedicated recovery report directory}
+        target: /run/nexcal-recovery-health
+        read_only: true
+        bind:
+          create_host_path: false

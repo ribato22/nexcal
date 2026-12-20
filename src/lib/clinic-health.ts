@@ -1,5 +1,5 @@
 import { subMinutes } from "date-fns";
-import { readBackupHealth } from "./backup-health";
+import { readBackupHealth, readRecoveryHealth } from "./backup-health";
 import { getMidtransConfig } from "./payment/midtrans-config";
 import { prisma } from "./prisma";
 import { clinicReminderConfig, reminderConfigFields } from "./whatsapp";
@@ -21,8 +21,8 @@ export async function readClinicHealth(actorId: string) {
   const endpoint = organization?.outboundWebhook;
   const attention = { booking, state: { in: ["failed", "attention"] } };
   const now = new Date();
-  const [backup, merchant, review, overdue, linked, total, calendarJobs, messages, failed] = await Promise.all([
-    readBackupHealth(), getMidtransConfig(organizationId),
+  const [backup, recovery, merchant, review, overdue, linked, total, calendarJobs, messages, failed] = await Promise.all([
+    readBackupHealth(), readRecoveryHealth(), getMidtransConfig(organizationId),
     prisma.booking.count({ where: { ...booking, paymentStatus: "REVIEW" } }),
     prisma.booking.count({ where: { ...booking, midtransNextCheckAt: { lt: subMinutes(now, 10) } } }),
     prisma.user.count({ where: { ...practitioners, googleRefreshToken: { not: null }, googleCalendarGrantId: { not: null } } }),
@@ -39,7 +39,7 @@ export async function readClinicHealth(actorId: string) {
   const reminderMode = !organization?.whatsappRemindersEnabled ? "off"
     : clinicReminderConfig(organization) ? "configured" : "incomplete";
   return {
-    checkedAt: now, backup,
+    checkedAt: now, backup, recovery,
     midtrans: { mode, paused: paused || process.env.NEXCAL_MIDTRANS_RECONCILIATION_DISABLED === "true", overdue, review },
     calendar: { linked, total, failed: calendarJobs, paused },
     whatsapp: { mode: reminderMode, paused: paused || process.env.NEXCAL_REMINDER_DELIVERY_DISABLED === "true",

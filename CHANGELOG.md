@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.34.0
+
+- Pemilik dapat memeriksa **Cadangan lokal**, **Salinan di server pemulihan** dan **Uji pemulihan mingguan** secara terpisah di **Kesehatan sistem**. Uji yang lulus hari ini bisa memakai salinan yang sudah lama.
+- NexCal memperingatkan pemilik jika salinan atau laporan server pemulihan berusia lebih dari 26 jam, uji pulih gagal atau uji terakhir sudah lewat delapan hari. Hasil uji membedakan riwayat DP dan WhatsApp yang terverifikasi dari arsip lama tanpa pembanding.
+- Pemantauan ini opsional. Tanpa laporan, statusnya **Belum dipantau**. Tidak ada migrasi database. [Panduan pemantauan](https://github.com/ribato22/nexcal/blob/v2.34.0/docs/backup-and-restore.md#pantau-server-pemulihan-dari-nexcal) dan [panduan upgrade](https://github.com/ribato22/nexcal/blob/v2.34.0/docs/upgrades.md#upgrade-from-2330-to-2340).
+
 ## 2.33.0
 
 - **Hari ini → Serah terima** menampilkan kasus WhatsApp yang masih terbuka untuk kunjungan sebelumnya, hari ini dan mendatang. Petugas dapat melihat tanggal kunjungan, siapa yang menangani kasus dan sisa waktu penanganan.
