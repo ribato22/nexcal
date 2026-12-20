@@ -73,6 +73,12 @@ export async function closeUnpaidDeposit(bookingId: string, actorId: string, not
     await tx.depositRequestDecision.create({ data: {
       ...key, reviewedById: actorId, reviewedByName: owner.name, note: input.data.note,
     } });
+    // Closing the matching desk request resolves an inconclusive lookup only.
+    // Never dismiss a reported refund, dispute or pending transaction here.
+    await tx.midtransRecoveryCheck.updateMany({
+      where: { bookingId, needsReview: true, outcome: { in: ["NOT_FOUND", "UNAVAILABLE", "INTERRUPTED"] } },
+      data: { needsReview: false },
+    });
   });
 }
 

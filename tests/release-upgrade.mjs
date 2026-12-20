@@ -534,7 +534,7 @@ async function exerciseUpgradedSeries(page, original, owner, verifyLedger) {
 
 async function verifyClinicOperations(page, baseline, count, owner, boot, version, existingQueue, previousSeries, carriedFrom) {
   await page.goto(origin + "/admin/health");
-  if (version === "2.34.0") {
+  if (["2.34.0", "2.35.0"].includes(version)) {
     // The mounted directory starts empty. Missing evidence cannot imply a healthy archive or drill.
     const checks = ["Cadangan lokal", "Salinan di server pemulihan", "Uji pemulihan mingguan"];
     for (const name of checks) {
@@ -1049,6 +1049,7 @@ try {
     "2.32.0": { next: "2.32.1", migrations: [] },
     "2.32.1": { next: "2.33.0", migrations: [] },
     "2.33.0": { next: "2.34.0", migrations: [] },
+    "2.34.0": { next: "2.35.0", migrations: ["20261220130000_midtrans_outage_recovery"] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -1063,7 +1064,7 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkCrossDayHandoff = ["2.32.1", "2.33.0"].includes(before.version);
+  const checkCrossDayHandoff = ["2.32.1", "2.33.0", "2.34.0"].includes(before.version);
   const checkOperationsHistory = before.version === "2.32.0" || checkCrossDayHandoff;
   const checkExpiredRequest = before.version === "2.31.0" || checkOperationsHistory;
   const checkDepositRequest = before.version === "2.30.0" || checkExpiredRequest;
@@ -1285,7 +1286,7 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
-  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0", "2.34.0"].includes(after.version);
+  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0", "2.34.0", "2.35.0"].includes(after.version);
   if (checkDepositRequest) assert.equal(sql("SELECT count(*) FROM deposit_review_requests"), expiredRequest ? "1" : "0");
   if (checkHandling || ["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");

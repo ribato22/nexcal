@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.35.0
+
+- Setelah server aktif kembali, NexCal memeriksa pesanan Midtrans yang jadwal pemeriksaannya terlewat, sekalipun batas 24 jam sudah berlalu. DP terverifikasi masuk sekali. Reservasi kedaluwarsa tetap dibatalkan dan jadwal pasien pengganti tetap aman.
+- Jika hasilnya belum jelas, NexCal mencoba lagi setelah 5 menit dan 15 menit berikutnya. Pemilik dapat membuka **Dashboard → Tinjau pembayaran** dan melihat **Riwayat pemeriksaan otomatis** pada detail reservasi.
+- Migrasi menambahkan riwayat pemeriksaan. Jika versi lama sudah menghapus jadwal pemeriksaan, gunakan **Cek status Midtrans** untuk pesanan tersebut. [Panduan upgrade](https://github.com/ribato22/nexcal/blob/v2.35.0/docs/upgrades.md#upgrade-from-2340-to-2350).
+
 ## 2.34.0
 
 - Pemilik dapat memeriksa **Cadangan lokal**, **Salinan di server pemulihan** dan **Uji pemulihan mingguan** secara terpisah di **Kesehatan sistem**. Uji yang lulus hari ini bisa memakai salinan yang sudah lama.

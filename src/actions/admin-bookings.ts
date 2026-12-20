@@ -14,7 +14,7 @@ import { addDays, startOfWeek, endOfWeek } from "date-fns";
 import { getDashboardScope, getDataScope, getDeskBookingFilter } from "@/lib/rbac";
 import { auth } from "@/lib/auth";
 import { MidtransProvider } from "@/lib/payment/midtrans";
-import { openDepositRequest, pastDepositDeadline, paymentExpiredReason, pendingMidtransDeposit, withinDepositWindow } from "@/lib/payment/deposit-hold";
+import { openDepositRequest, ownerPaymentReviewFilter, pastDepositDeadline, paymentExpiredReason, pendingMidtransDeposit, withinDepositWindow } from "@/lib/payment/deposit-hold";
 import { checkoutOptions, missingMidtransCheckoutFilter, openBookingCheckout, ownerMidtransBookingFilter } from "@/lib/payment/booking-checkout";
 import { CalendarFeedError } from "@/lib/calendar-feed";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
@@ -49,6 +49,9 @@ export interface BookingWithService {
   };
   canRetryMidtransCheckout?: boolean;
   hasActiveMidtransCheckout?: boolean;
+  midtransRecoveryChecks?: {
+    attempt: number; scheduledFor: Date; startedAt: Date; outcome: string; needsReview: boolean;
+  }[];
   canRescheduleAtDesk: boolean;
   canTransferAtDesk: boolean;
   returnVisitServiceId: string | null;
@@ -128,7 +131,9 @@ export async function getBookings(filters?: BookingFilters) {
     if (scope?.role !== "OWNER") return { rows: [], total: 0, page: 1, pageCount: 1, hasInactiveUpcoming: false };
     conditions.push(missingMidtransCheckoutFilter(scope.currentUserId));
   }
-  if (filters?.reviewOnly === true) where.paymentStatus = "REVIEW";
+  if (filters?.reviewOnly === true) {
+    conditions.push(scope?.role === "OWNER" ? ownerPaymentReviewFilter : { paymentStatus: "REVIEW" });
+  }
   if (filters?.reminderAttention === true) where.whatsappFollowUps = { some: { kind: "reminder", reviewedAt: null } };
   const status = z.enum(BookingStatus).safeParse(filters?.status);
   if (status.success) where.status = status.data;
@@ -224,6 +229,10 @@ async function findBookingRows(
           } } },
       },
       midtransReviewReason: true,
+      midtransRecoveryChecks: owner && {
+        orderBy: { attempt: "asc" },
+        select: { attempt: true, scheduledFor: true, startedAt: true, outcome: true, needsReview: true },
+      },
       overpaymentReview: owner && { select: { reviewedAt: true, reviewedByName: true, note: true } },
       expiredDepositReview: owner && { select: { reviewedAt: true, reviewedByName: true, note: true } },
       transfers: { orderBy: [{ recordedAt: "desc" }, { requestId: "desc" }],
@@ -614,6 +623,7 @@ async function applyCashierAction(bookingId: string, action: { kind: "collect"; 
 export interface DashboardStats {
   pendingCount: number;
   missingCheckoutCount: number;
+  paymentReviewCount: number;
   todayCount: number;
   completedThisWeek: number;
 }
@@ -626,7 +636,7 @@ export async function getDashboardStats(): Promise<DashboardStats> {
   const weekStart = startOfWeek(now, { weekStartsOn: 1 });
   const weekEnd = endOfWeek(now, { weekStartsOn: 1 });
 
-  const [pendingCount, todayCount, completedThisWeek, missingCheckoutCount] =
+  const [pendingCount, todayCount, completedThisWeek, missingCheckoutCount, paymentReviewCount] =
     await Promise.all([
       // Reservasi PENDING — scope by role
       prisma.booking.count({
@@ -649,9 +659,10 @@ export async function getDashboardStats(): Promise<DashboardStats> {
         },
       }),
       scope.role === "OWNER" ? prisma.booking.count({ where: missingMidtransCheckoutFilter(scope.currentUserId, now) }) : 0,
+      scope.role === "OWNER" ? prisma.booking.count({ where: { ...scope.userFilter, ...ownerPaymentReviewFilter } }) : 0,
     ]);
 
-  return { pendingCount, todayCount, completedThisWeek, missingCheckoutCount };
+  return { pendingCount, todayCount, completedThisWeek, missingCheckoutCount, paymentReviewCount };
 }
 
 // ============================================================

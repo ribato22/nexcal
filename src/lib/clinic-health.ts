@@ -1,5 +1,6 @@
 import { subMinutes } from "date-fns";
 import { readBackupHealth, readRecoveryHealth } from "./backup-health";
+import { ownerPaymentReviewFilter } from "./payment/deposit-hold";
 import { getMidtransConfig } from "./payment/midtrans-config";
 import { prisma } from "./prisma";
 import { clinicReminderConfig, reminderConfigFields } from "./whatsapp";
@@ -23,7 +24,7 @@ export async function readClinicHealth(actorId: string) {
   const now = new Date();
   const [backup, recovery, merchant, review, overdue, linked, total, calendarJobs, messages, failed] = await Promise.all([
     readBackupHealth(), readRecoveryHealth(), getMidtransConfig(organizationId),
-    prisma.booking.count({ where: { ...booking, paymentStatus: "REVIEW" } }),
+    prisma.booking.count({ where: { ...booking, ...ownerPaymentReviewFilter } }),
     prisma.booking.count({ where: { ...booking, midtransNextCheckAt: { lt: subMinutes(now, 10) } } }),
     prisma.user.count({ where: { ...practitioners, googleRefreshToken: { not: null }, googleCalendarGrantId: { not: null } } }),
     prisma.user.count({ where: practitioners }),

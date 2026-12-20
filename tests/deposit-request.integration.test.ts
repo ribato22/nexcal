@@ -163,8 +163,13 @@ test("one owner request survives a shift change and ends on receipt without gran
   } });
   assert.equal((await session.run(b, () => requestDepositReviewAction({ ...input, bookingId: later.id }))).success, true);
   await applyMidtransStatus(later.id, "EXPIRED");
+  const recovery = await prisma.midtransRecoveryCheck.create({ data: {
+    bookingId: later.id, attempt: 3, scheduledFor: now, finishedAt: now, outcome: "NOT_FOUND", needsReview: true,
+  } });
   const decide = () => closeUnpaidDepositAction(later.id, later.paymentDueAt!.toISOString(), "Bukti belum ditemukan");
   assert.equal((await session.run(owner, decide)).success, true);
+  assert.deepEqual(await prisma.midtransRecoveryCheck.findFirst({ where: { bookingId: later.id } }),
+    { ...recovery, needsReview: false });
   assert.deepEqual((await session.run(owner, readDeskToday))?.depositTasks, []);
   await recordMidtransPayment(later.id, 175000, new Date());
   assert.equal((await session.run(owner, decide)).success, false);
