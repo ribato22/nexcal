@@ -102,6 +102,7 @@ model User {
   waitlistEvents         WaitlistEvent[]
   whatsappHandlingEvents WhatsAppHandlingEvent[]
   depositReviewRequests  DepositReviewRequest[]
+  depositDecisions       DepositRequestDecision[]
 
   @@map("users")
 }
@@ -309,10 +310,27 @@ model DepositReviewRequest {
   requestedBy     User?        @relation(fields: [requestedById], references: [id], onDelete: SetNull)
   requestedByName String       @map("requested_by_name")
   requestedAt     DateTime     @default(now()) @map("requested_at") @db.Timestamptz(3)
+  decisions       DepositRequestDecision[]
 
   @@index([organizationId])
   @@index([requestedById])
   @@map("deposit_review_requests")
+}
+
+// An owner found no receipt for this checkout. A later payment still needs review.
+model DepositRequestDecision {
+  bookingId      String               @map("booking_id")
+  request        DepositReviewRequest @relation(fields: [bookingId], references: [bookingId], onDelete: Cascade)
+  deadline       DateTime             @db.Timestamptz(3)
+  reviewedById   String?              @map("reviewed_by_id")
+  reviewedBy     User?                @relation(fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedByName String               @map("reviewed_by_name")
+  reviewedAt     DateTime             @default(now()) @map("reviewed_at") @db.Timestamptz(3)
+  note           String
+
+  @@id([bookingId, deadline])
+  @@index([reviewedById])
+  @@map("deposit_request_decisions")
 }
 
 enum BookingStatus {

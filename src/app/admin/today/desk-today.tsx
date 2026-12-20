@@ -12,6 +12,12 @@ const sameViewer = (a: TodaySnapshot, b: TodaySnapshot) => a.viewer === b.viewer
 const visitLink = (v: Pick<Visit, "id">) => "/admin/bookings?visit=" + encodeURIComponent(v.id);
 const queueLink = (o: TodaySnapshot["openings"][number]) => "/admin/waitlist?page=" + o.page + "#entry-" + o.entryId;
 const zones: Record<string, string> = { "Asia/Jakarta": "WIB", "Asia/Makassar": "WITA", "Asia/Jayapura": "WIT" };
+const depositNotes = {
+  pending: "belum tercatat",
+  expired: "belum tercatat · Reservasi kedaluwarsa",
+  late: "masuk terlambat",
+  check: "perlu ditinjau",
+};
 
 function followUps({ depositTasks, messages, openings, owner, timeZone }: TodaySnapshot) {
   const day = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone });
@@ -24,9 +30,11 @@ function followUps({ depositTasks, messages, openings, owner, timeZone }: TodayS
     })),
     ...depositTasks.map(v => ({
       key: v.id, start: v.start, href: visitLink(v),
-      title: v.requestedByName !== null ? "Permintaan cek DP" : "Periksa status DP",
+      title: v.state !== "pending" ? "Perlu pemeriksaan pemilik" :
+        v.requestedByName !== null ? "Permintaan cek DP" : "Periksa status DP",
       detail: (v.today ? "" : day.format(v.start) + " · ") + v.patient + " · " + v.practitioner +
-        " · DP " + formatRupiah(v.dpAmount) + " belum tercatat", action: "Buka detail", mine: false,
+        " · DP " + formatRupiah(v.dpAmount) + " " + depositNotes[v.state],
+      action: "Buka detail", mine: false,
       note: v.requestedByName !== null ? (owner ? "Ditandai oleh " + v.requestedByName : "Menunggu pemilik")
         : owner ? "Cek pembayaran di detail reservasi" : "Minta pemilik memeriksa pembayaran",
     })),

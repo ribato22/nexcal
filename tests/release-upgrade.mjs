@@ -159,7 +159,11 @@ function restoreFixtureBackup(expected) {
   } finally { rmSync(backups, { recursive: true, force: true }); }
 }
 
-async function requestDepositReview(ownerPage, id) {
+function readDepositRequest(id) {
+  return JSON.parse(sql(`SELECT row_to_json(d) FROM deposit_review_requests d WHERE booking_id = '${id}'`));
+}
+
+async function markDepositForOwner(id, patientName) {
   const desk = await browser.newContext({ timezoneId: "Asia/Jakarta", locale: "id-ID" });
   try {
     const page = await openAccount(desk, receptionistLogin);
@@ -167,29 +171,51 @@ async function requestDepositReview(ownerPage, id) {
     assert.equal(actor.role, "RECEPTIONIST");
     await page.goto(origin + "/admin/bookings?visit=" + id);
     const detail = page.getByRole("dialog", { name: "Detail reservasi" });
-    await detail.getByRole("heading", { name: "Simulasi otomatis" }).waitFor();
+    await detail.getByRole("heading", { name: patientName, exact: true }).waitFor();
     await detail.getByRole("button", { name: "Tandai untuk pemilik", exact: true }).click();
     await detail.getByText(/Menunggu pemilik/).waitFor();
-    const read = () => JSON.parse(sql("SELECT coalesce(json_agg(d), '[]') FROM deposit_review_requests d"));
-    const requests = read();
-    assert.deepEqual(requests.map(d => [d.booking_id, d.organization_id, d.requested_by_id, d.requested_by_name]),
-      [[id, actor.organizationId, actor.id, actor.name]]);
-    assert.ok(requests[0].requested_at);
-    const tasks = ownerPage.getByRole("link", { name: /Permintaan cek DP|Periksa status DP/ });
-    async function openTasks() {
-      await ownerPage.goto(origin + "/admin/today");
-      await ownerPage.getByRole("heading", { name: "Hari ini", exact: true }).waitFor();
-    }
-    await openTasks();
-    assert.equal(await tasks.count(), 1);
-    assert.match(await tasks.innerText(), /Permintaan cek DP/);
-    assert.equal(await tasks.getAttribute("href"), "/admin/bookings?visit=" + id);
-    return async () => {
-      assert.deepEqual(read(), requests);
-      await openTasks();
-      assert.equal(await tasks.count(), 0);
-    };
+    const request = readDepositRequest(id);
+    assert.deepEqual([request.booking_id, request.organization_id, request.requested_by_id, request.requested_by_name],
+      [id, actor.organizationId, actor.id, actor.name]);
+    assert.ok(request.requested_at);
+    return request;
   } finally { await desk.close(); }
+}
+
+async function openTasks(page) {
+  await page.goto(origin + "/admin/today");
+  await page.getByRole("heading", { name: "Hari ini", exact: true }).waitFor();
+}
+
+async function requestDepositReview(ownerPage, id) {
+  const request = await markDepositForOwner(id, "Simulasi otomatis");
+  const tasks = ownerPage.getByRole("link", { name: /Permintaan cek DP|Periksa status DP/ });
+  await openTasks(ownerPage);
+  assert.equal(await tasks.count(), 1);
+  assert.match(await tasks.innerText(), /Permintaan cek DP/);
+  assert.equal(await tasks.getAttribute("href"), "/admin/bookings?visit=" + id);
+  return async () => {
+    assert.deepEqual(readDepositRequest(id), request);
+    await openTasks(ownerPage);
+    assert.equal(await tasks.count(), 0);
+  };
+}
+
+async function verifyExpiredRequest(page, request, replacementId, phase) {
+  const id = request.booking_id;
+  assert.deepEqual(readDepositRequest(id), request);
+  const slot = sql(`SELECT b.status, b.payment_status, b.payment_expired_at IS NOT NULL,
+    (SELECT count(*) FROM payment_receipts WHERE booking_id = b.id),
+    (SELECT count(*) FROM deposit_request_decisions WHERE booking_id = b.id),
+    (SELECT string_agg(id, ',') FROM bookings WHERE user_id = b.user_id AND start_time = b.start_time
+      AND end_time = b.end_time AND status IN ('PENDING', 'CONFIRMED'))
+    FROM bookings b WHERE b.id = '${id}'`);
+  assert.equal(slot, "CANCELLED|FAILED|t|0|0|" + replacementId);
+  await openTasks(page);
+  const task = page.getByRole("link", { name: /Perlu pemeriksaan pemilik/ });
+  assert.equal(await task.count(), 1);
+  assert.equal(await task.getAttribute("href"), "/admin/bookings?visit=" + id);
+  console.log(JSON.stringify({ phase, open: 1, sameRequest: true, receipts: 0, decisions: 0, replacementKeptSlot: true }));
 }
 
 async function checkDailyDeposit(page, practitioner, id, pending) {
@@ -261,14 +287,14 @@ async function prepareWhatsAppHandoff(page, ownerId) {
   };
 }
 
-async function verifyUpgradedSeriesBackup(baseline, boot) {
+async function verifyUpgradedSeriesBackup(baseline, boot, bookingCount) {
   const visits = weeklyVisits();
   const history = seriesAudit();
   assert.equal(visits.length, 2);
   assert.equal(history.length, 3);
   // Whole-clinic totals include the additional overpayment and missed deposit fixtures.
   // Compare the original booking independently, down to both receipt IDs and times.
-  const recovered = restoreFixtureBackup(["5", "1050000", "--receipts", "5", "--refunds", "1",
+  const recovered = restoreFixtureBackup([String(bookingCount), "1050000", "--receipts", "5", "--refunds", "1",
     "--net", "875000", "--series-visits", "2", "--waitlist-entries", "2", "--require-series-history"]);
   env.POSTGRES_DB = recovered;
   boot();
@@ -277,7 +303,7 @@ async function verifyUpgradedSeriesBackup(baseline, boot) {
   const verify = () => {
     assert.deepEqual(weeklyVisits(), visits);
     assert.deepEqual(seriesAudit(), history);
-    assert.deepEqual(snapshot(5), baseline);
+    assert.deepEqual(snapshot(bookingCount), baseline);
   };
   verify();
   await callback();
@@ -968,6 +994,7 @@ try {
     "2.28.1": { next: "2.29.0", migrations: ["20261215210000_whatsapp_handling"] },
     "2.29.0": { next: "2.30.0", migrations: [] },
     "2.30.0": { next: "2.31.0", migrations: ["20261216010000_deposit_review_requests"] },
+    "2.31.0": { next: "2.32.0", migrations: ["20261220010000_deposit_request_decisions"] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -982,7 +1009,8 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkDepositRequest = before.version === "2.30.0";
+  const checkExpiredRequest = before.version === "2.31.0";
+  const checkDepositRequest = before.version === "2.30.0" || checkExpiredRequest;
   const checkToday = before.version === "2.29.0" || checkDepositRequest;
   const checkSeriesManagement = checkToday || ["2.24.0", "2.25.0", "2.25.1", "2.26.0", "2.27.0", "2.27.1", "2.28.0", "2.28.1"].includes(before.version);
   const hasWaitingList = checkSeriesManagement || ["2.22.0", "2.22.1", "2.23.0", "2.23.1"].includes(before.version);
@@ -1126,9 +1154,11 @@ try {
     verifyStaleReview = await prepareStaleReview({ browser, origin, password, practitionerLogin, patient, bookingId, baseline, sql, appNode });
   }
   const missedId = "upgrade-missed-webhook";
+  let expiredRequest;
   if (closedBeforeUpgrade) {
-    // Simulate an issued Snap order on the old image whose callback never arrived.
-    appNode(`
+    // Use the same slot for both orders even if the rehearsal crosses local midnight.
+    const fixtureDay = Date.now();
+    const issueOrder = (id, name, phone) => appNode(`
       const { PrismaClient } = require("@prisma/client");
       const { PrismaPg } = require("@prisma/adapter-pg");
       const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
@@ -1136,21 +1166,32 @@ try {
         const first = await db.booking.findUniqueOrThrow({ where: { id: ${JSON.stringify(bookingId)} } });
         const startTime = new Date(+first.startTime + 7200000);
         if (${checkToday}) {
-          const today = new Date();
+          const today = new Date(${fixtureDay});
           startTime.setFullYear(today.getFullYear(), today.getMonth(), today.getDate());
         }
         const date = new Date(Date.UTC(startTime.getFullYear(), startTime.getMonth(), startTime.getDate()));
-        await db.booking.create({ data: { id: ${JSON.stringify(missedId)}, userId: first.userId,
+        await db.booking.create({ data: { id: ${JSON.stringify(id)}, userId: first.userId,
           serviceTypeId: first.serviceTypeId, date, startTime, endTime: new Date(+startTime + 1800000),
-          patientName: "Simulasi otomatis", patientPhone: "0000000002", paymentGateway: "MIDTRANS",
-          paymentRefId: "fixture-issued", paymentDueAt: new Date(Date.now() + 1800000),
+          patientName: ${JSON.stringify(name)}, patientPhone: ${JSON.stringify(phone)}, paymentGateway: "MIDTRANS",
+          paymentRefId: ${JSON.stringify("fixture-" + id)}, paymentDueAt: new Date(Date.now() + 1800000),
           ${checkClinicOperations ? "midtransNextCheckAt: new Date(Date.now() + 120000)," : ""}
           totalPrice: 350000, dpAmount: 175000 } });
       })().finally(() => db.$disconnect());
     `);
+    if (checkExpiredRequest) {
+      // The old UI stops showing this real receptionist request once the hold expires.
+      const id = "upgrade-expired-request";
+      issueOrder(id, "Simulasi kedaluwarsa", "0000000003");
+      expiredRequest = await markDepositForOwner(id, "Simulasi kedaluwarsa");
+      sql(`UPDATE bookings SET status = 'CANCELLED', payment_status = 'FAILED',
+        payment_due_at = CURRENT_TIMESTAMP, payment_expired_at = CURRENT_TIMESTAMP, midtrans_next_check_at = NULL,
+        cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.' WHERE id = '${id}'`);
+    }
+    // The next patient's issued Snap order has no callback before the upgrade.
+    issueOrder(missedId, "Simulasi otomatis", "0000000002");
   }
   const bookingCount = (closedBeforeUpgrade ? 3 : missingCheckout || occupiedBefore || overpayment ? 2 : 1)
-    + (previousSeries?.length ?? 0);
+    + (previousSeries?.length ?? 0) + (expiredRequest ? 1 : 0);
   if (hasWaitingList) {
     sql(`INSERT INTO waitlist_entries (id, organization_id, service_type_id, patient_name, patient_phone, start_time)
       SELECT 'upgrade-queue', u.organization_id, b.service_type_id, 'Pasien Antrean Awal', '+6281200000122', b.start_time
@@ -1180,8 +1221,8 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
-  const checkHandling = ["2.29.0", "2.30.0", "2.31.0"].includes(after.version);
-  if (checkDepositRequest) assert.equal(sql("SELECT count(*) FROM deposit_review_requests"), "0");
+  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0"].includes(after.version);
+  if (checkDepositRequest) assert.equal(sql("SELECT count(*) FROM deposit_review_requests"), expiredRequest ? "1" : "0");
   if (checkHandling || ["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
     assert.equal(sql("SELECT count(*) FROM whatsapp_restored_pending"), "0", "A live upgrade must keep pending messages active");
@@ -1216,6 +1257,7 @@ try {
   assert.deepEqual(snapshot(bookingCount), baseline);
   await waitForPublicWebhook();
   const reportPage = await context.newPage();
+  if (expiredRequest) await verifyExpiredRequest(reportPage, expiredRequest, missedId, "upgraded-expired-request");
   assert.deepEqual(await reports(reportPage, baseline), grossExport);
   if (before.version !== "2.8.0") await checkCashierReport(reportPage, baseline);
   const dashboardAfter = supportsCashierMethod ? await checkDashboard(reportPage, dashboardLedger) : undefined;
@@ -1422,9 +1464,10 @@ try {
   }
   if (checkSeriesManagement) {
     const checkHandoff = checkHandling && await prepareWhatsAppHandoff(reportPage, originalOwner.id);
-    await verifyUpgradedSeriesBackup(baseline, boot);
+    await verifyUpgradedSeriesBackup(baseline, boot, bookingCount);
     if (checkHandoff) await checkHandoff();
     if (verifyRestoredRequest) await verifyRestoredRequest();
+    if (expiredRequest) await verifyExpiredRequest(reportPage, expiredRequest, missedId, "recovered-expired-request");
   }
 } finally {
   try { await browser?.close(); }

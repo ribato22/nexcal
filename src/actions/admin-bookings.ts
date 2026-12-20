@@ -14,11 +14,11 @@ import { addDays, startOfWeek, endOfWeek } from "date-fns";
 import { getDashboardScope, getDataScope, getDeskBookingFilter } from "@/lib/rbac";
 import { auth } from "@/lib/auth";
 import { MidtransProvider } from "@/lib/payment/midtrans";
-import { pendingMidtransDeposit } from "@/lib/payment/deposit-hold";
+import { openDepositRequest, pastDepositDeadline, paymentExpiredReason, pendingMidtransDeposit, withinDepositWindow } from "@/lib/payment/deposit-hold";
 import { checkoutOptions, missingMidtransCheckoutFilter, openBookingCheckout, ownerMidtransBookingFilter } from "@/lib/payment/booking-checkout";
 import { CalendarFeedError } from "@/lib/calendar-feed";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
-import { canCloseOverpayment, closeExpiredDeposit, closeOverpayment, expiredDepositState, reviewReceipts } from "@/lib/payment/overpayment";
+import { canCloseOverpayment, closeExpiredDeposit, closeOverpayment, closeUnpaidDeposit, expiredDepositState, reviewReceipts } from "@/lib/payment/overpayment";
 import { applyMidtransStatus, PaymentActionError, recordCashBalance, recordMidtransPayment, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
 // ============================================================
@@ -42,7 +42,10 @@ export interface BookingFilters {
 export interface BookingWithService {
   canRequestDepositReview?: boolean;
   depositReviewRequest?: {
-    requestedByName: string; requestedAt: Date; state: "pending" | "received" | "closed";
+    requestedByName: string; requestedAt: Date;
+    state: "pending" | "received" | "closed" | NonNullable<ReturnType<typeof openDepositRequest>>;
+    deadline?: string;
+    noReceiptDecision?: { reviewedByName: string; reviewedAt: Date; note: string };
   };
   canRetryMidtransCheckout?: boolean;
   hasActiveMidtransCheckout?: boolean;
@@ -214,8 +217,11 @@ async function findBookingRows(
       dpAmount: true,
       legacyPaymentReview: true,
       receipts: reviewReceipts,
-      depositReviewRequest: access !== "STAFF" && {
-        select: { organizationId: true, requestedByName: true, requestedAt: true },
+      depositReviewRequest: {
+        select: { organizationId: true, requestedByName: access !== "STAFF", requestedAt: access !== "STAFF",
+          decisions: { orderBy: { reviewedAt: "desc" }, select: {
+            deadline: true, reviewedByName: owner, reviewedAt: owner, note: owner,
+          } } },
       },
       midtransReviewReason: true,
       overpaymentReview: owner && { select: { reviewedAt: true, reviewedByName: true, note: true } },
@@ -238,10 +244,16 @@ async function findBookingRows(
   return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentExpiredAt, paymentRefId, rescheduleCount, updatedAt,
     midtransReviewReason, overpaymentReview, expiredDepositReview, depositReviewRequest, seriesSource, _count, whatsappFollowUps, ...booking }) => {
     const amountRefunded = totalReceived(receipts.flatMap(row => row.refunds));
-    const upcoming = ["PENDING", "CONFIRMED"].includes(booking.status) && +booking.startTime > Date.now();
     const { organizationId, ...user } = booking.user;
-    const pending = pendingMidtransDeposit({ ...booking, paymentDueAt }, receipts.length, new Date());
-    const request = depositReviewRequest?.organizationId === organizationId ? depositReviewRequest : null;
+    const now = new Date();
+    // Until the expiry sweep runs, hide actions that would attempt to collect or move a released slot.
+    const released = booking.paymentGateway === "MIDTRANS" && pastDepositDeadline({ ...booking, paymentDueAt }, receipts.length, now);
+    const upcoming = !released && ["PENDING", "CONFIRMED"].includes(booking.status) && booking.startTime > now;
+    const pending = pendingMidtransDeposit({ ...booking, paymentDueAt }, receipts.length, now);
+    const request = access !== "STAFF" && depositReviewRequest?.organizationId === organizationId ? depositReviewRequest : null;
+    const expired = request && openDepositRequest({ ...booking, paymentDueAt, paymentExpiredAt, midtransReviewReason },
+      receipts.length, now, request.decisions);
+    const decision = owner && request?.decisions[0];
     // A follow-up can itself be the starting point of a separate series.
     const seriesSummaryIds: string[] = [];
     if (canScheduleSeries && organizationId) {
@@ -252,11 +264,16 @@ async function findBookingRows(
     const canBookReturn = serviceType.isActive && serviceProviderId === booking.user.id
       && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
     return { ...booking, user, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
+      ...(released && { status: "CANCELLED", paymentStatus: "FAILED", cancelReason: paymentExpiredReason }),
       canRequestDepositReview: access === "DESK" && !!organizationId && pending && !depositReviewRequest,
       ...(request && { depositReviewRequest: {
         requestedByName: request.requestedByName, requestedAt: request.requestedAt,
-        state: pending ? "pending" :
-          ["PARTIAL", "PAID"].includes(booking.paymentStatus) && receipts.some(r => r.source === "MIDTRANS") ? "received" : "closed",
+        ...(owner && expired === "expired" && { deadline: (paymentDueAt ?? paymentExpiredAt)?.toISOString() }),
+        ...(decision && { noReceiptDecision: {
+          reviewedByName: decision.reviewedByName, reviewedAt: decision.reviewedAt, note: decision.note,
+        } }),
+        state: expired ?? (pending ? "pending" :
+          ["PARTIAL", "PAID"].includes(booking.paymentStatus) && receipts.some(r => r.source === "MIDTRANS") ? "received" : "closed"),
       } }),
       lifecycleJobs: booking.lifecycleJobs.flatMap(job => {
         if (job.channel !== "whatsapp" || job.state === "pending") return [job];
@@ -504,6 +521,8 @@ export async function updateBookingStatus(
       const requiresMeet = status === "CONFIRMED" && booking.serviceType.isVirtual;
       const updated = await tx.booking.updateMany({
         where: {
+          // A stale cancellation must not replace a payment expiry with an ordinary cancellation.
+          ...withinDepositWindow(),
           id: bookingId, status: booking.status, rescheduleCount: scheduleRevision,
           ...(status === "CONFIRMED" && { paymentStatus: booking.paymentStatus, serviceType: { isVirtual: booking.serviceType.isVirtual } }),
         },
@@ -548,6 +567,10 @@ export async function closeExpiredDepositAction(bookingId: string, note: string)
   return closeReviewAction(bookingId, note, closeExpiredDeposit);
 }
 
+export async function closeUnpaidDepositAction(bookingId: string, deadline: string, note: string) {
+  return closeReviewAction(bookingId, note, (id, actor, reason) => closeUnpaidDeposit(id, actor, reason, deadline));
+}
+
 async function closeReviewAction(bookingId: string, note: string, close: typeof closeOverpayment): Promise<
   { success: true; booking: BookingWithService } | { success: false; error: string }
 > {
@@ -555,6 +578,7 @@ async function closeReviewAction(bookingId: string, note: string, close: typeof 
     const ownerId = (await auth())?.user?.id;
     if (!ownerId) return { success: false, error: "Masuk sebagai pemilik untuk menutup peninjauan." };
     await close(bookingId, ownerId, note);
+    revalidatePath("/admin/today");
     revalidatePath("/admin/bookings");
     revalidatePath("/admin/dashboard");
     revalidatePath("/admin/reports");

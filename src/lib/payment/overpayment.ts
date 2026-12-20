@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { authorizedBookingUsers } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
-import { hasExpiredDeposit, type DepositReviewBooking } from "./deposit-hold";
+import { expiredRequestState, hasExpiredDeposit, type DepositReviewBooking } from "./deposit-hold";
 import { hasFullCashierPayment, PaymentActionError, totalReceived } from "./receipts";
 
 const reviewInput = z.object({
@@ -39,6 +39,41 @@ export function closeOverpayment(bookingId: string, actorId: string, note: strin
 
 export function closeExpiredDeposit(bookingId: string, actorId: string, note: string) {
   return closeReview("EXPIRED_DEPOSIT", bookingId, actorId, note);
+}
+
+export async function closeUnpaidDeposit(bookingId: string, actorId: string, note: string, deadline: string) {
+  const input = reviewInput.safeParse({ bookingId, note });
+  if (!input.success) throw new PaymentActionError("Isi catatan pemeriksaan sepanjang 1–500 karakter.");
+  await prisma.$transaction(async tx => {
+    // Serialize with the gateway and checkout retry. Never change the booking or its ledger here.
+    const [owner] = await tx.$queryRaw<{ name: string }[]>`
+      SELECT actor.name FROM bookings b ${authorizedBookingUsers(actorId)}
+      JOIN deposit_review_requests r ON r.booking_id = b.id AND r.organization_id = actor.organization_id
+      WHERE b.id = ${bookingId} AND actor.role = 'OWNER'
+      FOR SHARE OF actor, practitioner FOR UPDATE OF b`;
+    if (!owner) throw new PaymentActionError("Permintaan tidak ditemukan atau akses pemilik diperlukan.");
+    const visit = await tx.booking.findUniqueOrThrow({
+      where: { id: bookingId }, select: {
+        status: true, paymentGateway: true, paymentStatus: true, paymentDueAt: true, paymentExpiredAt: true,
+        cancelReason: true, legacyPaymentReview: true, dpAmount: true, totalPrice: true, midtransReviewReason: true,
+        _count: { select: { receipts: true } },
+      },
+    });
+    const current = visit.paymentDueAt ?? visit.paymentExpiredAt;
+    if (!current || current.toISOString() !== deadline ||
+        expiredRequestState(visit, visit._count.receipts, new Date()) !== "expired") {
+      throw new PaymentActionError("Status pembayaran berubah. Periksa kembali detail reservasi.");
+    }
+    const key = { bookingId, deadline: current };
+    const previous = await tx.depositRequestDecision.findUnique({ where: { bookingId_deadline: key } });
+    if (previous) {
+      if (previous.reviewedById === actorId && previous.note === input.data.note) return;
+      throw new PaymentActionError("Permintaan ini sudah ditutup. Periksa riwayat pemeriksaan.");
+    }
+    await tx.depositRequestDecision.create({ data: {
+      ...key, reviewedById: actorId, reviewedByName: owner.name, note: input.data.note,
+    } });
+  });
 }
 
 async function closeReview(kind: "EXPIRED_DEPOSIT" | "OVERPAYMENT", bookingId: string, actorId: string, note: string) {
