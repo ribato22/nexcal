@@ -36,7 +36,8 @@ export function NotificationCenter({ data: initial, handlingMinutes }: { data: L
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
-  const endpoint = initial.history ? null : `/api/admin/notifications?filter=${initial.filter}&page=${initial.page}`;
+  const endpoint = initial.history ? null : `/api/admin/notifications?filter=${initial.filter}&page=${initial.page}`
+    + (initial.caseId ? "&case=" + initial.caseId : "");
   const { data, syncError, retry } = useDeskSync(initial, pending, endpoint, sameViewer);
   const { rows, history, filter, page, pageCount, total, timeZone } = data;
   const blocked = pending || !!syncError;
@@ -112,7 +113,8 @@ export function NotificationCenter({ data: initial, handlingMinutes }: { data: L
           </nav>
           <span>{total} notifikasi · {timeZone}</span>
         </div>
-        <p className="wa-feedback" role="status">{notice}</p>
+        <p className="wa-feedback" role="status">{notice || (!error && !stale && (initial.caseMissing || data.caseMissing)
+          && "Notifikasi ini tidak lagi tersedia di antrean. Periksa Riwayat atau pilih notifikasi lain.")}</p>
         {syncError ? <div className="wa-feedback" role="alert">
           <span>{syncError}</span>
           <button type="button" onClick={retry}>Perbarui daftar</button>

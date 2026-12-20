@@ -10,18 +10,27 @@ import { getDeskBookingFilter } from "./rbac";
 
 export type TodaySnapshot = NonNullable<Awaited<ReturnType<typeof readDeskToday>>>;
 
-export async function readDeskToday() {
+export async function readDeskToday(pages?: { previous: number; upcoming: number }) {
   const [session, scope] = await Promise.all([auth(), getDeskBookingFilter()]);
   const actor = session?.user;
   if (!actor?.id || !scope) return null;
   const now = new Date();
   const day = bookingDayRange(now);
-  const today = { ...scope, startTime: day };
+  const message = (m: Parameters<typeof handlingState>[0]) => {
+    const { handler } = handlingState(m, actor.id, now);
+    return {
+      id: m.id, start: +m.booking.startTime, patient: m.booking.patientName, practitioner: m.booking.user.name,
+      reminder: m.kind === "reminder", cancelled: m.booking.status === "CANCELLED",
+      handler: handler && !handler.expired ? handler.name : null,
+      expiresAt: handler && !handler.expired ? +handler.expiresAt : null,
+      mine: !!handler?.mine && !handler.expired, expired: !!handler?.expired,
+    };
+  };
   // Keep calendar feed requests outside the database transaction. A dashboard
   // refresh must not expire holds, claim a case or change delivery state.
-  const [[bookings, earlier, messages], availability] = await Promise.all([
-    prisma.$transaction([
-      prisma.booking.findMany({
+  const [{ bookings, messages, otherCount, handoff }, availability] = await Promise.all([
+    prisma.$transaction(async tx => {
+      const bookings = await tx.booking.findMany({
         // Only explicit requests carry over. Keep tomorrow's agenda and ordinary reminders out of today's view.
         where: { ...scope, OR: [
           { startTime: day, ...withinDepositWindow(), status: { in: ["PENDING", "CONFIRMED"] } },
@@ -38,21 +47,36 @@ export async function readDeskToday() {
             decisions: { select: { deadline: true } } } },
           _count: { select: { receipts: true } },
         },
-      }),
-      // The open queue includes older visits and unresolved cancellations.
-      // Use the same ordering as readNotifications for links to its unfiltered pages.
-      prisma.whatsAppFollowUp.count({
-        where: { reviewedAt: null, booking: { ...scope, startTime: { lt: day.gte } } },
-      }),
-      prisma.whatsAppFollowUp.findMany({
-        where: { reviewedAt: null, booking: today }, select: notificationFields,
-        orderBy: [{ booking: { startTime: "asc" } }, { openedAt: "asc" }, { id: "asc" }],
-      }),
-    ], { isolationLevel: "RepeatableRead" }),
+      });
+      const open = (startTime: { lt?: Date; gte?: Date }) =>
+        ({ reviewedAt: null, booking: { ...scope, startTime } });
+      const orderBy = [{ booking: { startTime: "asc" } }, { openedAt: "asc" }, { id: "asc" }] as const;
+      const messages = await tx.whatsAppFollowUp.findMany({
+        where: open(day), select: notificationFields, orderBy: [...orderBy],
+      });
+      // Keep the regular polling payload small. Only fetch other dates when the shift dialog is open.
+      if (!pages) {
+        const otherCount = await tx.whatsAppFollowUp.count({
+          where: { reviewedAt: null, booking: { ...scope, NOT: { startTime: day } } },
+        });
+        return { bookings, messages, otherCount, handoff: null };
+      }
+      const group = async (period: keyof typeof pages) => {
+        const where = open(period === "previous" ? { lt: day.gte } : { gte: day.lt });
+        const total = await tx.whatsAppFollowUp.count({ where });
+        const { page, pageCount, take, skip } = pageWindow(total, pages[period]);
+        const rows = total ? await tx.whatsAppFollowUp.findMany({
+          where, select: notificationFields, orderBy: [...orderBy], skip, take,
+        }) : [];
+        return { total, page, pageCount, items: rows.map(message) };
+      };
+      const previous = await group("previous");
+      const upcoming = await group("upcoming");
+      return { bookings, messages, otherCount: previous.total + upcoming.total, handoff: { previous, upcoming } };
+    }, { isolationLevel: "RepeatableRead" }),
     actor.organizationId ? readDeskOpenings(actor.id, actor.organizationId, now)
       : { openings: [], availabilityUnknown: false },
   ]);
-  const { take } = pageWindow(earlier + messages.length, 1);
   const visits = [];
   const depositTasks = [];
   for (const v of bookings) {
@@ -72,17 +96,8 @@ export async function readDeskToday() {
   return {
     viewer: createHash("sha256").update(JSON.stringify([actor.id, actor.role, actor.organizationId])).digest("hex"),
     now: +now, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, owner: actor.role === "OWNER",
-    visits, depositTasks,
-    messages: messages.map((m, index) => {
-      const { handler } = handlingState(m, actor.id, now);
-      return {
-        id: m.id, start: +m.booking.startTime, patient: m.booking.patientName, practitioner: m.booking.user.name,
-        reminder: m.kind === "reminder", cancelled: m.booking.status === "CANCELLED",
-        handler: handler && !handler.expired ? handler.name : null,
-        mine: !!handler?.mine && !handler.expired, expired: !!handler?.expired,
-        page: Math.floor((earlier + index) / take) + 1,
-      };
-    }),
+    visits, depositTasks, messages: messages.map(message), otherCount, handoff,
+    dayStart: +day.gte, dayEnd: +day.lt,
     ...availability,
   };
 }

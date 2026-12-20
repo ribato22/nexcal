@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.33.0
+
+- **Hari ini → Serah terima** menampilkan kasus WhatsApp yang masih terbuka untuk kunjungan sebelumnya, hari ini dan mendatang. Petugas dapat melihat tanggal kunjungan, siapa yang menangani kasus dan sisa waktu penanganan.
+- Pilih **Tinjau** untuk membuka kasus yang dimaksud meskipun urutan antrean sudah berubah. Pergantian tanggal tidak melepaskan tugas atau mengirim ulang pesan.
+- Tidak ada migrasi database. [Panduan pergantian sif](https://github.com/ribato22/nexcal/blob/v2.33.0/docs/daily-operations-design.md#saat-berganti-sif) dan [panduan upgrade](https://github.com/ribato22/nexcal/blob/v2.33.0/docs/upgrades.md#upgrade-from-2321-to-2330).
+
 ## 2.32.1
 
 - Uji pulih mingguan kini mendeteksi permintaan cek DP, keputusan pemilik dan riwayat serah terima WhatsApp yang hilang atau berubah, termasuk saat jumlah catatan tetap sama. Status kembali sehat setelah cadangan valid lulus uji pulih.

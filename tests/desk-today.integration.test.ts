@@ -51,7 +51,8 @@ test("Hari ini shows only the current clinic's local day and never changes a res
       startTime, date: toDatabaseDate(startTime), endTime: addMinutes(startTime, 30),
       userId: doctor.id, serviceTypeId: service.id, totalPrice: 350000 };
   }
-  const earlier = Array.from({ length: 24 }, (_, i) => visit("Kemarin", -1440 + i * 30));
+  const earlier = Array.from({ length: 26 }, (_, i) => visit("Kemarin", -1500 + i * 30));
+  const nextDay = visit("Besok", 720);
   const morning = visit("Lunas", -720); // Midnight in Jakarta is still yesterday in UTC.
   const pending = visit("Menunggu DP", 60);
   const expired = visit("Lewat batas", 90);
@@ -65,7 +66,7 @@ test("Hari ini shows only the current clinic's local day and never changes a res
     { ...morning, ...deposit, status: "CONFIRMED", paymentStatus: "PAID" },
     { ...cancelled, status: "CANCELLED" }, { ...visit("Selesai", 150), status: "COMPLETED" },
     { ...visit("Pembayaran penuh", 180), ...deposit, dpAmount: 350000 },
-    { ...visit("Manual", 210), dpAmount: 175000 }, { ...received, ...deposit }, visit("Besok", 720),
+    { ...visit("Manual", 210), dpAmount: 175000 }, { ...received, ...deposit }, nextDay,
     { ...other, userId: solo.id, serviceTypeId: outside.id },
   ] });
   await prisma.paymentReceipt.createMany({ data: [
@@ -76,6 +77,7 @@ test("Hari ini shows only the current clinic's local day and never changes a res
   ] });
   await prisma.whatsAppFollowUp.createMany({ data: [...earlier, other, cancelled].map(b =>
     ({ bookingId: b.id, kind: "cancelled" })) });
+  const upcoming = await prisma.whatsAppFollowUp.create({ data: { bookingId: nextDay.id, kind: "reminder" } });
   const first = await prisma.whatsAppFollowUp.create({ data: {
     bookingId: morning.id, kind: "confirmed", openedAt: addMinutes(now, -10),
   } });
@@ -104,12 +106,25 @@ test("Hari ini shows only the current clinic's local day and never changes a res
   assert.deepEqual(today.visits.map(v => [v.patient, v.pendingDeposit]), [
     ["Lunas", false], ["Menunggu DP", true], ["Pembayaran penuh", false], ["Manual", false], ["Ada kuitansi", false],
   ]);
-  assert.deepEqual(today.messages.map(m => [m.patient, m.reminder, m.handler, m.mine, m.expired, m.page]), [
-    ["Lunas", false, desk.name, true, false, 1], ["Lunas", true, null, false, true, 2],
-    ["Batal", false, null, false, false, 2],
+  assert.deepEqual(today.messages.map(m => [m.patient, m.reminder, m.handler, m.mine, m.expired, m.expiresAt]), [
+    ["Lunas", false, desk.name, true, false, +addMinutes(now, 5)], ["Lunas", true, null, false, true, null],
+    ["Batal", false, null, false, false, null],
   ]);
-  for (const { id, page } of today.messages) {
-    assert.ok((await readNotifications({ page }))?.rows.some(row => row.id === id));
+  assert.equal(today.otherCount, 27);
+  assert.equal(today.handoff, null);
+  const shift = await readDeskToday({ previous: 1, upcoming: 1 });
+  assert.ok(shift?.handoff);
+  assert.deepEqual(shift.visits, today.visits);
+  assert.equal(shift.handoff.previous.total, 26);
+  assert.equal(shift.handoff.previous.items.length, 25);
+  assert.deepEqual(shift.handoff.upcoming.items.map(row => row.id), [upcoming.id]);
+  const last = await readDeskToday({ previous: 99, upcoming: 1 });
+  assert.equal(last?.handoff?.previous.page, 2);
+  assert.equal(last?.handoff?.previous.items.length, 1);
+  assert.equal(new Set([...shift.handoff.previous.items, ...last!.handoff!.previous.items].map(m => m.id)).size, 26);
+  assert.doesNotMatch(JSON.stringify(shift), /080000000000|Catatan privat|token-checkout|managementToken|paymentRefId|Klinik lain/);
+  for (const { id } of [...today.messages, ...shift.handoff.upcoming.items]) {
+    assert.ok((await readNotifications({ caseId: id }))?.rows.some(row => row.id === id));
   }
   assert.doesNotMatch(JSON.stringify(today), /080000000000|Catatan privat|token-checkout|managementToken|paymentRefId|Klinik lain/);
   actor = owner;
@@ -126,6 +141,7 @@ test("Hari ini shows only the current clinic's local day and never changes a res
   const personal = await readDeskToday();
   assert.deepEqual(personal?.visits.map(v => v.patient), ["Klinik lain"]);
   assert.deepEqual(personal?.messages.map(m => m.patient), ["Klinik lain"]);
+  assert.equal(personal?.otherCount, 0);
   assert.deepEqual(personal?.openings, []);
   assert.equal(personal?.availabilityUnknown, false);
   assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: expired.id } })).status, "PENDING");

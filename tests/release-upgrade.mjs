@@ -262,7 +262,7 @@ async function checkDailyDeposit(page, practitioner, id, pending) {
   console.log(JSON.stringify({ phase: "daily-deposit", pending, status: visit.status, practitionerDenied: true }));
 }
 
-async function prepareWhatsAppHandoff(page, ownerId) {
+async function prepareWhatsAppHandoff(page, ownerId, checkCrossDayHandoff) {
   // The failed reminder enters the ordinary follow-up queue without sending a message.
   sql(`INSERT INTO booking_reminders (booking_id, status, scheduled_for, next_attempt_at, failure_reason)
     VALUES ('${bookingId}', 'FAILED', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'restore_review')`);
@@ -283,11 +283,27 @@ async function prepareWhatsAppHandoff(page, ownerId) {
   assert.ok(history.every(event => event.actor_id === ownerId));
   return async () => {
     assert.deepEqual(read(), history);
-    await page.goto(url);
+    if (checkCrossDayHandoff) {
+      // The original visit is three days ahead, outside today's agenda even after a midnight rollover.
+      await openTasks(page);
+      await page.getByRole("button", { name: "Serah terima", exact: true }).click();
+      const handoff = page.getByRole("dialog", { name: "Serah terima" });
+      await handoff.getByRole("heading", { name: "Mendatang", level: 3 }).waitFor();
+      const caseId = history[0].follow_up_id;
+      const task = handoff.locator(`a[href$="#case-${caseId}"]`);
+      assert.ok((await task.innerText()).includes(patient));
+      await task.click();
+      await page.waitForURL(target => target.pathname === "/admin/notifications" &&
+        target.searchParams.get("case") === caseId && target.hash === "#case-" + caseId);
+    } else {
+      await page.goto(url);
+    }
     await action("Tinjau").waitFor();
     await issue.getByText("Riwayat penanganan", { exact: true }).click();
     assert.equal(await issue.getByRole("listitem").count(), history.length);
-    console.log(JSON.stringify({ phase: "recovered-handoff", events: history.length, sameOwner: true, open: true }));
+    assert.deepEqual(read(), history);
+    console.log(JSON.stringify({ phase: "recovered-handoff", events: history.length, sameOwner: true, open: true,
+      crossDay: checkCrossDayHandoff }));
   };
 }
 
@@ -1001,6 +1017,7 @@ try {
     "2.30.0": { next: "2.31.0", migrations: ["20261216010000_deposit_review_requests"] },
     "2.31.0": { next: "2.32.0", migrations: ["20261220010000_deposit_request_decisions"] },
     "2.32.0": { next: "2.32.1", migrations: [] },
+    "2.32.1": { next: "2.33.0", migrations: [] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -1015,7 +1032,8 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkOperationsHistory = before.version === "2.32.0";
+  const checkCrossDayHandoff = before.version === "2.32.1";
+  const checkOperationsHistory = before.version === "2.32.0" || checkCrossDayHandoff;
   const checkExpiredRequest = before.version === "2.31.0" || checkOperationsHistory;
   const checkDepositRequest = before.version === "2.30.0" || checkExpiredRequest;
   const checkToday = before.version === "2.29.0" || checkDepositRequest;
@@ -1228,7 +1246,7 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
-  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1"].includes(after.version);
+  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0"].includes(after.version);
   if (checkDepositRequest) assert.equal(sql("SELECT count(*) FROM deposit_review_requests"), expiredRequest ? "1" : "0");
   if (checkHandling || ["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
@@ -1470,7 +1488,7 @@ try {
       legacyRefund: entries[0].amount, method: entries[0].method, cashRefund: entries[1].amount, net: baseline.gross - 75000 }));
   }
   if (checkSeriesManagement) {
-    const checkHandoff = checkHandling && await prepareWhatsAppHandoff(reportPage, originalOwner.id);
+    const checkHandoff = checkHandling && await prepareWhatsAppHandoff(reportPage, originalOwner.id, checkCrossDayHandoff);
     await verifyUpgradedSeriesBackup(baseline, boot, bookingCount, checkOperationsHistory);
     if (checkHandoff) await checkHandoff();
     if (verifyRestoredRequest) await verifyRestoredRequest();

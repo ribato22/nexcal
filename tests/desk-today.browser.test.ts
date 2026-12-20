@@ -129,7 +129,7 @@ test("today keeps handoffs inside the clinic, opens the selected visit and refre
     await page.getByRole("heading", { name: "Tindak lanjut" }).waitFor();
     await appointment(page, "Sinta Pratiwi").waitFor();
     await appointment(page, "Nadia Putri").waitFor();
-    assert.match(await task(page).getAttribute("href") ?? "", /^\/admin\/notifications\?page=\d+#case-[\da-f-]+$/);
+    assert.match(await task(page).getAttribute("href") ?? "", /^\/admin\/notifications\?case=([\da-f-]+)#case-\1$/);
     assert.ok((await task(page).innerText()).includes(doctor.name));
     const response = await page.request.get(api);
     assert.equal(response.status(), 200);

@@ -19,14 +19,18 @@ const depositNotes = {
   check: "perlu ditinjau",
 };
 
-function followUps({ depositTasks, messages, openings, owner, timeZone }: TodaySnapshot) {
+function followUps({ depositTasks, messages, openings, owner, timeZone, now }: TodaySnapshot, expanded = false) {
   const day = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone });
+  const clock = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   return [
     ...messages.map(m => ({
-      key: m.id, start: m.start, href: "/admin/notifications?page=" + m.page + "#case-" + m.id,
+      key: m.id, start: m.start, href: "/admin/notifications?case=" + m.id + "#case-" + m.id,
       title: m.reminder ? "Periksa pengingat WhatsApp" : "Periksa pesan WhatsApp",
-      detail: m.patient + " · " + m.practitioner + (m.cancelled ? " · Dibatalkan" : ""), action: "Tinjau", mine: m.mine,
-      note: m.mine ? "Anda tangani" : m.handler ? "Ditangani " + m.handler : m.expired ? "Perlu diambil alih" : "Belum ditangani",
+      detail: (expanded ? day.format(m.start) + " · " : "") + m.patient + " · " + m.practitioner +
+        (m.cancelled ? " · Dibatalkan" : ""), action: "Tinjau", mine: m.mine,
+      note: m.expiresAt ? (m.mine ? "Anda tangani" : "Ditangani " + m.handler) +
+        " hingga " + clock.format(m.expiresAt).replace(":", ".") + " · " + Math.ceil((m.expiresAt - now) / 60000) + " menit lagi"
+        : m.expired ? "Perlu diambil alih" : "Belum ditangani",
     })),
     ...depositTasks.map(v => ({
       key: v.id, start: v.start, href: visitLink(v),
@@ -47,9 +51,11 @@ function followUps({ depositTasks, messages, openings, owner, timeZone }: TodayS
 }
 
 export function DeskToday({ initial }: { initial: TodaySnapshot }) {
-  const { data, syncError, retry } = useDeskSync(initial, false, "/api/admin/today", sameViewer);
+  const [pages, setPages] = useState<{ previous: number; upcoming: number } | null>(null);
+  const openHandoff = () => setPages({ previous: 1, upcoming: 1 });
+  const endpoint = "/api/admin/today" + (pages ? `?handoff=1&previous=${pages.previous}&upcoming=${pages.upcoming}` : "");
+  const { data, syncError, retry } = useDeskSync(initial, false, endpoint, sameViewer, !!pages);
   const [filter, setFilter] = useState("");
-  const [handoff, setHandoff] = useState(false);
   const { timeZone, now, visits, openings } = data;
   const date = new Intl.DateTimeFormat("id-ID", { dateStyle: "full", timeZone });
   const clock = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -62,20 +68,52 @@ export function DeskToday({ initial }: { initial: TodaySnapshot }) {
   const next = visits.find(v => v.end > now && (!practitioner || v.practitionerId === practitioner));
   const remaining = visible.filter(row => row !== next);
   const tasks = followUps(data);
-  const mine = tasks.filter(t => t.mine).length;
+  const total = tasks.length + data.otherCount;
 
-  function taskList() {
-    return <>
-      {data.availabilityUnknown && <p className="today-note">Sebagian kalender belum bisa diperiksa. <Link href="/admin/waitlist" prefetch={false}>Periksa daftar tunggu</Link></p>}
-      {tasks.length ? <ul className="today-tasks">{tasks.map(t => <li key={t.key}>
+  const calendarNotice = data.availabilityUnknown && <p className="today-note">Sebagian kalender belum bisa diperiksa. <Link href="/admin/waitlist" prefetch={false}>Periksa daftar tunggu</Link></p>;
+  function taskList(rows: typeof tasks) {
+    return <ul className="today-tasks">{rows.map(t => <li key={t.key}>
         {/* Native navigation applies :target to the exact case in the refreshed queue. */}
         <a href={t.href}>
           <strong>{time(t.start)} {t.title}</strong>
           <span>{t.detail}</span>
           <span className="today-task-action"><span>{t.note}</span><b>{t.action} <span aria-hidden="true">→</span></b></span>
         </a>
-      </li>)}</ul> : <p className="today-note">{data.availabilityUnknown
-        ? "Tidak ada tugas lain yang tercatat." : "Tidak ada tindak lanjut untuk hari ini."}</p>}
+      </li>)}</ul>;
+  }
+
+  function handoffGroups() {
+    if (!pages) return null;
+    const { handoff, messages, dayStart, dayEnd } = data;
+    const all = followUps({ ...data, messages: [...(handoff?.previous.items ?? []), ...messages,
+      ...(handoff?.upcoming.items ?? [])] }, true);
+    const periods = [
+      ["previous", "Sebelumnya", all.filter(t => t.start < dayStart)],
+      ["today", "Hari ini", all.filter(t => t.start >= dayStart && t.start < dayEnd)],
+      ["upcoming", "Mendatang", all.filter(t => t.start >= dayEnd)],
+    ] as const;
+    return <>
+      <p className="today-note" role="status">{total} tugas terbuka di seluruh klinik.
+        {all.some(t => t.mine) && " Simpan hasil atau lepas penanganan Anda sebelum berganti sif."}
+      </p>
+      {calendarNotice}
+      {!handoff && !syncError && <p className="today-note">Memeriksa WhatsApp untuk tanggal lain…</p>}
+      {periods.map(([key, label, rows]) => {
+        const group = key === "today" ? null : handoff?.[key];
+        if (!rows.length) return null;
+        const count = rows.length + (group ? group.total - group.items.length : 0);
+        return <section key={key} className="shift-group" aria-labelledby={"shift-" + key}>
+          <header><h3 id={"shift-" + key}>{label}</h3><span>{count} tugas</span></header>
+          {group && group.pageCount > 1 && <nav aria-label={"WhatsApp · " + label}>
+            <span>WhatsApp {group.page} dari {group.pageCount}</span>
+            <button className="today-button" type="button" disabled={group.page === 1}
+              onClick={() => setPages({ ...pages, [key]: group.page - 1 })}>Sebelumnya</button>
+            <button className="today-button" type="button" disabled={group.page === group.pageCount}
+              onClick={() => setPages({ ...pages, [key]: group.page + 1 })}>Berikutnya</button>
+          </nav>}
+          {taskList(rows)}
+        </section>;
+      })}
     </>;
   }
 
@@ -84,7 +122,7 @@ export function DeskToday({ initial }: { initial: TodaySnapshot }) {
       <div><h1 className="nc-title">Hari ini</h1>
         <p>{date.format(now)} · {time(now)} {zones[timeZone] ?? timeZone}</p>
       </div>
-      <button type="button" className="today-button" aria-haspopup="dialog" onClick={() => setHandoff(true)}>
+      <button type="button" className="today-button" aria-haspopup="dialog" onClick={openHandoff}>
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M3 7h17l-4-4M21 17H4l4 4" /></svg>
         Serah terima
       </button>
@@ -106,7 +144,12 @@ export function DeskToday({ initial }: { initial: TodaySnapshot }) {
       <section className="today-sheet today-follow">
         <header><h2>Tindak lanjut</h2><span>{tasks.length} terbuka</span></header>
         {practitioner && <p className="today-note">Tugas mencakup semua praktisi.</p>}
-        {taskList()}
+        {calendarNotice}
+        {data.otherCount > 0 && <button type="button" className="today-cross-day" aria-haspopup="dialog" onClick={openHandoff}>
+          {data.otherCount} tugas WhatsApp di tanggal lain <span aria-hidden="true">→</span>
+        </button>}
+        {tasks.length ? taskList(tasks) : <p className="today-note">{data.availabilityUnknown
+          ? "Tidak ada tugas lain yang tercatat." : "Tidak ada tindak lanjut untuk hari ini."}</p>}
       </section>
       <section className="today-sheet today-agenda">
         <header><h2>Jadwal hari ini</h2>
@@ -131,13 +174,10 @@ export function DeskToday({ initial }: { initial: TodaySnapshot }) {
         <Link className="today-more" href="/admin/bookings?day=today" prefetch={false}>Semua reservasi hari ini <span aria-hidden="true">→</span></Link>
       </section>
     </div>
-    {handoff && <OperationsDialog label="Serah terima" className="today-handoff" onClose={() => setHandoff(false)}>
-      <header><h2>Serah terima</h2><button className="today-button" type="button" onClick={() => setHandoff(false)}>Tutup</button></header>
-      {syncError && <p className="today-sync" role="status">{syncError}</p>}
-      <p className="today-note">{tasks.length} tugas terbuka di seluruh klinik.
-        {data.depositTasks.some(v => !v.today) && " Termasuk permintaan cek DP untuk tanggal lain."}
-        {mine > 0 && " Anda menangani " + mine + " notifikasi. Simpan hasil atau lepas penanganan sebelum berganti sif."}</p>
-      {taskList()}
+    {pages && <OperationsDialog label="Serah terima" className="today-handoff" onClose={() => setPages(null)}>
+      <header><h2>Serah terima</h2><button className="today-button" type="button" onClick={() => setPages(null)}>Tutup</button></header>
+      {syncError && <p className="today-sync" role="status">{syncError} <button type="button" onClick={retry}>Coba lagi</button></p>}
+      {handoffGroups()}
       <Link className="today-more" href="/admin/notifications?history=1" prefetch={false}>Riwayat notifikasi <span aria-hidden="true">→</span></Link>
     </OperationsDialog>}
   </div>;
