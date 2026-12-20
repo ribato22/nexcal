@@ -82,7 +82,9 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for entry in directory.iterdir():
-            if entry.name != "recovery.json" or entry.is_symlink() or not entry.is_file():
+            # An interrupted atomic write may leave a staging file. Never read or publish it.
+            staging = re.fullmatch(r"\.recovery-[a-z0-9_]{8}", entry.name)
+            if (entry.name != "recovery.json" and not staging) or entry.is_symlink() or not entry.is_file():
                 raise ValueError()
         try:
             data = fetch(args.host)
