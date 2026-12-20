@@ -53,7 +53,7 @@ async def check_healthy(command):
     assert any(line.split() == ["status", "OK"] for line in status.splitlines()), status
 
 
-def publish(root, hours_ago, dump, corrupt=False, with_history=False):
+def publish(root, hours_ago, dump, corrupt=False, history=None):
     stamp = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
     name = f"nexcal-{stamp:%Y%m%dT%H%M%SZ}-fixture0"
     partial = root / (".partial-" + name)
@@ -65,13 +65,13 @@ def publish(root, hours_ago, dump, corrupt=False, with_history=False):
         f"{hashlib.sha256(dump).hexdigest()}  clinic.dump\n"
         f"{hashlib.sha256(timestamp).hexdigest()}  backup-started-at.utc\n"
     )
-    if with_history:
+    if history:
         summary = b"4 " + hashlib.sha256(b"history").hexdigest().encode() + b"\n"
-        (partial / "series-history.v1").write_bytes(summary)
+        (partial / history).write_bytes(summary)
         with (partial / "SHA256SUMS").open("a") as manifest:
-            manifest.write(f"{hashlib.sha256(summary).hexdigest()}  series-history.v1\n")
+            manifest.write(f"{hashlib.sha256(summary).hexdigest()}  {history}\n")
     if corrupt:
-        with (partial / ("series-history.v1" if with_history else "clinic.dump")).open("ab") as archive:
+        with (partial / (history or "clinic.dump")).open("ab") as archive:
             archive.write(b"altered in transit")
     partial.rename(root / name)
     return root / name
@@ -131,11 +131,12 @@ async def exercise(work, dump):
         publish(backups, 1, dump)
         await inbox.expect("Status succeeded", "Cadangan terverifikasi")
         await check_healthy(command)
-        publish(backups, 0.5, dump, corrupt=True, with_history=True)
-        await inbox.expect("Status failed", "Checksum")
-        publish(backups, 0.25, dump, with_history=True)
-        await inbox.expect("Status succeeded", "Cadangan terverifikasi")
-        await check_healthy(command)
+        for age, history in [(0.5, "series-history.v1"), (0.2, "midtrans-history.v1")]:
+            publish(backups, age, dump, corrupt=True, history=history)
+            await inbox.expect("Status failed", "Checksum")
+            publish(backups, age / 2, dump, history=history)
+            await inbox.expect("Status succeeded", "Cadangan terverifikasi")
+            await check_healthy(command)
 
 
 async def weekly(work):
@@ -154,7 +155,7 @@ async def weekly(work):
     rule = rule.replace("/var/lib/nexcal/weekly-restore", str(state))
     assert subprocess.run(run).returncode != 0
     (archive / "restore-succeeds").touch()
-    for name in ("series-history.v1", "operations-history.v1"):
+    for name in ("series-history.v1", "operations-history.v1", "midtrans-history.v1"):
         history = archive / name
         history.symlink_to("clinic.dump")
         assert subprocess.run(run).returncode != 0

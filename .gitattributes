@@ -1,5 +1,6 @@
 *.sh text eol=lf
 scripts/series-history.sql text eol=lf
 scripts/operations-history.sql text eol=lf
+scripts/midtrans-history.sql text eol=lf
 deploy/cron/* text eol=lf
 .env.production.example text eol=lf

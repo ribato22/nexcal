@@ -71,6 +71,8 @@ const recoveryReport = z.strictObject({
     at: z.iso.datetime().nullable(),
     lastSuccessAt: z.iso.datetime().nullable(),
     operationsVerified: z.boolean(),
+    // Older reports verify desk requests and WhatsApp only.
+    midtransVerified: z.boolean().default(false),
   }),
 });
 
@@ -81,11 +83,13 @@ type RecoveryHealth = {
     state: z.infer<typeof recoveryReport>["weekly"]["state"] | "unverified" | "stale" | "offline" | "disconnected";
     at: Date | null;
     lastSuccessAt: Date | null;
+    midtransVerified: boolean;
   };
 };
 
 function unavailable(state: "unknown" | "invalid" | "disconnected"): RecoveryHealth {
-  return { checkedAt: null, copy: { state, startedAt: null }, weekly: { state, at: null, lastSuccessAt: null } };
+  return { checkedAt: null, copy: { state, startedAt: null },
+    weekly: { state, at: null, lastSuccessAt: null, midtransVerified: false } };
 }
 
 const delivered = z.union([recoveryReport, z.strictObject({ unavailable: z.literal(true) })]);
@@ -102,7 +106,7 @@ function parseRecoveryReport(text: string, now: number): RecoveryHealth {
   const noAttempt = weekly.state === "unknown" || weekly.state === "invalid";
   if (+checkedAt > now || (copy.state === "failed") !== (startedAt === null) || (startedAt && startedAt > checkedAt)
     || noAttempt !== (at === null) || (at && at > checkedAt) || (lastSuccessAt && (!at || lastSuccessAt > at))
-    || (success ? at?.getTime() !== lastSuccessAt?.getTime() : weekly.operationsVerified)) {
+    || (success ? at?.getTime() !== lastSuccessAt?.getTime() : weekly.operationsVerified || weekly.midtransVerified)) {
     return unavailable("invalid");
   }
 
@@ -112,12 +116,12 @@ function parseRecoveryReport(text: string, now: number): RecoveryHealth {
   let restoreState: RecoveryHealth["weekly"]["state"] = weekly.state;
   if (success && at) {
     if (now - +at > maxRestoreAge) restoreState = "stale";
-    else if (!weekly.operationsVerified) restoreState = "unverified";
+    else if (!weekly.operationsVerified || !weekly.midtransVerified) restoreState = "unverified";
   }
   return {
     checkedAt,
     copy: { state: offline ? "offline" : copyState, startedAt },
-    weekly: { state: offline ? "offline" : restoreState, at, lastSuccessAt },
+    weekly: { state: offline ? "offline" : restoreState, at, lastSuccessAt, midtransVerified: weekly.midtransVerified },
   };
 }
 

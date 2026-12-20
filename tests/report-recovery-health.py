@@ -54,14 +54,14 @@ class RecoveryReport(unittest.TestCase):
         self.assertEqual(set(data), {"checkedAt", "copy", "weekly"})
         self.assertTrue(start <= data["checkedAt"] <= ago(0))
         self.assertEqual(set(data["copy"]), {"state", "startedAt"})
-        self.assertEqual(set(data["weekly"]), {"state", "at", "lastSuccessAt", "operationsVerified"})
+        self.assertEqual(set(data["weekly"]), {"state", "at", "lastSuccessAt", "operationsVerified", "midtransVerified"})
         return data
 
     def test_copy_checks_are_independent_of_the_weekly_drill(self):
         data = self.report()
         self.assertEqual(data["copy"], {"state": "failed", "startedAt": None})
         self.assertEqual(data["weekly"], {"state": "unknown", "at": None,
-                                          "lastSuccessAt": None, "operationsVerified": False})
+                                          "lastSuccessAt": None, "operationsVerified": False, "midtransVerified": False})
         old = self.snapshot(27)
         self.assertEqual(self.report()["copy"], {"state": "stale", "startedAt": old})
         self.snapshot(2)
@@ -84,15 +84,40 @@ class RecoveryReport(unittest.TestCase):
         subprocess.run(strict, check=True, capture_output=True)
         last = json.loads(self.status.read_text())["last_success_at"]
         self.assertEqual(self.report()["weekly"], {"state": "success", "at": last,
-                                                  "lastSuccessAt": last, "operationsVerified": True})
+                                                  "lastSuccessAt": last, "operationsVerified": True, "midtransVerified": False})
         drill.write_text("exit 1\n")
         self.assertEqual(subprocess.run(strict, capture_output=True).returncode, 1)
         failed = json.loads(self.status.read_text())["last"]["finished_at"]
         self.assertEqual(self.report()["weekly"], {"state": "failed", "at": failed,
-                                                  "lastSuccessAt": last, "operationsVerified": False})
+                                                  "lastSuccessAt": last, "operationsVerified": False, "midtransVerified": False})
         drill.write_text("exit 0\n")
         subprocess.run(strict, check=True, capture_output=True)
         self.assertTrue(self.report()["weekly"]["operationsVerified"])
+
+    def test_weekly_writer_requires_the_midtrans_proof_when_present(self):
+        self.snapshot(1)
+        proof = self.latest / "midtrans-history.v1"
+        runner = self.root / "weekly-restore.py"
+        shutil.copyfile(SCRIPTS / runner.name, runner)
+        drill = self.root / "restore-drill.sh"
+        # Require exactly one flag. The real comparison is exercised by the PostgreSQL drill.
+        drill.write_text('test "$#" = 2 && test "$2" = "--require-midtrans-history" && test -f "$1/midtrans-history.v1"\n')
+        run = [sys.executable, runner, "run", self.copies, self.state]
+        strict = [*run, "--require-midtrans-history"]
+        self.assertEqual(subprocess.run(strict, capture_output=True).returncode, 1)
+        proof.symlink_to("clinic.dump")
+        self.assertEqual(subprocess.run(strict, capture_output=True).returncode, 1)
+        proof.unlink()
+        proof.write_text("private")
+        for command in (run, strict):
+            subprocess.run(command, check=True, capture_output=True)
+            weekly = self.report()["weekly"]
+            self.assertTrue(weekly["midtransVerified"])
+            self.assertFalse(weekly["operationsVerified"])
+        drill.write_text("exit 1\n")
+        self.assertEqual(subprocess.run(run, capture_output=True).returncode, 1)
+        self.assertFalse(self.report()["weekly"]["midtransVerified"])
+        self.assertNotIn("private patient", self.status.read_text())
 
     def test_legacy_proof_running_and_interrupted(self):
         self.state.mkdir()
@@ -102,7 +127,7 @@ class RecoveryReport(unittest.TestCase):
         state = {"last": previous, "last_success_at": last, "active": None}
         self.status.write_text(json.dumps(state))
         self.assertEqual(self.report()["weekly"], {"state": "success", "at": last,
-                                                  "lastSuccessAt": last, "operationsVerified": False})
+                                                  "lastSuccessAt": last, "operationsVerified": False, "midtransVerified": False})
         check = [sys.executable, SCRIPTS / "weekly-restore.py", "check", self.state]
         stale = subprocess.run(check, capture_output=True, text=True)
         self.assertEqual(stale.returncode, 1)
@@ -115,13 +140,13 @@ class RecoveryReport(unittest.TestCase):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.assertEqual(self.report()["weekly"], {"state": "running", "at": start,
-                                                      "lastSuccessAt": last, "operationsVerified": False})
+                                                      "lastSuccessAt": last, "operationsVerified": False, "midtransVerified": False})
             # The Monit check continues to report the previous completed result.
             subprocess.run(check, check=True, timeout=5, capture_output=True)
         finally:
             os.close(lock)
         self.assertEqual(self.report()["weekly"], {"state": "interrupted", "at": start,
-                                                  "lastSuccessAt": last, "operationsVerified": False})
+                                                  "lastSuccessAt": last, "operationsVerified": False, "midtransVerified": False})
         interrupted = subprocess.run(check, capture_output=True, text=True)
         self.assertEqual(interrupted.returncode, 1)
         self.assertIn("terputus", interrupted.stderr)
@@ -133,7 +158,7 @@ class RecoveryReport(unittest.TestCase):
         def invalid():
             data = self.report()
             self.assertEqual(data["weekly"], {"state": "invalid", "at": None,
-                                             "lastSuccessAt": None, "operationsVerified": False})
+                                             "lastSuccessAt": None, "operationsVerified": False, "midtransVerified": False})
             self.assertEqual(data["copy"], {"state": "ok", "startedAt": fresh})
 
         empty = '{"active":null,"last":null,"last_success_at":null}'
@@ -142,7 +167,7 @@ class RecoveryReport(unittest.TestCase):
             invalid()
         record = {"snapshot": "nexcal-20260101T010000Z-private0", "status": "success",
                   "started_at": fresh, "finished_at": fresh, "duration_seconds": 0}
-        for change in ({"operations_verified": "yes"}, {"started_at": ago(-2)},
+        for change in ({"operations_verified": "yes"}, {"midtrans_verified": 1}, {"started_at": ago(-2)},
                        {"started_at": ago(0)}, {"duration_seconds": -1}):
             self.status.write_text(json.dumps({"active": None, "last": {**record, **change}, "last_success_at": fresh}))
             invalid()

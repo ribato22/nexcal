@@ -23,7 +23,7 @@ stage=$(mktemp -d "$root/.partial-nexcal-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
 cleanup() {
   if [ -d "$stage" ]; then
     rm -f "$stage/clinic.dump" "$stage/backup-started-at.utc" "$stage/SHA256SUMS" \
-      "$stage/series-history.v1" "$stage/operations-history.v1" "$stage/messages"
+      "$stage/series-history.v1" "$stage/operations-history.v1" "$stage/midtrans-history.v1" "$stage/messages"
     rmdir "$stage"
   fi
 }
@@ -32,6 +32,7 @@ trap 'exit 1' HUP INT TERM
 
 history_sql=$(cat "$(dirname "$0")/series-history.sql")
 operations_sql=$(cat "$(dirname "$0")/operations-history.sql")
+midtrans_sql=$(cat "$(dirname "$0")/midtrans-history.sql")
 date -u +%Y-%m-%dT%H:%M:%SZ > "$stage/backup-started-at.utc"
 # Keep the read-only transaction open while pg_dump imports its snapshot. Only
 # pg_dump writes to stdout. Emit the proofs on stderr only after a successful dump.
@@ -43,19 +44,22 @@ SELECT pg_export_snapshot() AS snapshot
 \gset
 $history_sql
 $operations_sql
+$midtrans_sql
 \setenv NEXCAL_SNAPSHOT :snapshot
 \setenv NEXCAL_HISTORY :history
 \setenv NEXCAL_OPERATIONS :operations
-\! pg_dump -Fc -w -U "\$POSTGRES_USER" -d "\$POSTGRES_DB" --snapshot="\$NEXCAL_SNAPSHOT" --exclude-table-data=public.whatsapp_delivery_guard && printf 'NEXCAL_HISTORY=%s\nNEXCAL_OPERATIONS=%s\n' "\$NEXCAL_HISTORY" "\$NEXCAL_OPERATIONS" >&2
+\setenv NEXCAL_MIDTRANS :midtrans
+\! pg_dump -Fc -w -U "\$POSTGRES_USER" -d "\$POSTGRES_DB" --snapshot="\$NEXCAL_SNAPSHOT" --exclude-table-data=public.whatsapp_delivery_guard && printf 'NEXCAL_HISTORY=%s\nNEXCAL_OPERATIONS=%s\nNEXCAL_MIDTRANS=%s\n' "\$NEXCAL_HISTORY" "\$NEXCAL_OPERATIONS" "\$NEXCAL_MIDTRANS" >&2
 COMMIT;
 SQL
 then
-  sed '/^NEXCAL_HISTORY=/d; /^NEXCAL_OPERATIONS=/d' "$stage/messages" >&2
+  sed '/^NEXCAL_HISTORY=/d; /^NEXCAL_OPERATIONS=/d; /^NEXCAL_MIDTRANS=/d' "$stage/messages" >&2
   fail 'Pencadangan database gagal.'
 fi
-sed '/^NEXCAL_HISTORY=/d; /^NEXCAL_OPERATIONS=/d' "$stage/messages" >&2
+sed '/^NEXCAL_HISTORY=/d; /^NEXCAL_OPERATIONS=/d; /^NEXCAL_MIDTRANS=/d' "$stage/messages" >&2
 history=$(sed -n 's/^NEXCAL_HISTORY=//p' "$stage/messages")
 operations=$(sed -n 's/^NEXCAL_OPERATIONS=//p' "$stage/messages")
+midtrans=$(sed -n 's/^NEXCAL_MIDTRANS=//p' "$stage/messages")
 rm -f "$stage/messages"
 case "$history" in
   -) ;;
@@ -75,12 +79,21 @@ case "$operations" in
        LC_ALL=C grep -Exq '(0|[1-9][0-9]{0,18}) [0-9a-f]{64} (0|[1-9][0-9]{0,18}) [0-9a-f]{64}' "$stage/operations-history.v1" ||
        fail 'Pencadangan atau pemeriksaan riwayat DP dan WhatsApp gagal.' ;;
 esac
+case "$midtrans" in
+  -) ;;
+  missing) fail 'Tabel riwayat Midtrans tidak ditemukan setelah migrasi.' ;;
+  *) printf '%s\n' "$midtrans" > "$stage/midtrans-history.v1"
+     [ "$(wc -l < "$stage/midtrans-history.v1")" -eq 1 ] &&
+       LC_ALL=C grep -Exq '(0|[1-9][0-9]{0,18}) [0-9a-f]{64}' "$stage/midtrans-history.v1" ||
+       fail 'Pencadangan atau pemeriksaan riwayat Midtrans gagal.' ;;
+esac
 docker compose "$@" exec -T db pg_restore --list < "$stage/clinic.dump" > /dev/null
 (
   cd "$stage"
   set -- clinic.dump backup-started-at.utc
   if [ -f series-history.v1 ]; then set -- "$@" series-history.v1; fi
   if [ -f operations-history.v1 ]; then set -- "$@" operations-history.v1; fi
+  if [ -f midtrans-history.v1 ]; then set -- "$@" midtrans-history.v1; fi
   sha256sum "$@" > SHA256SUMS
 )
 

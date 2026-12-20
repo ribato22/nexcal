@@ -20,13 +20,14 @@ Untuk instalasi dengan nama proyek, file lingkungan, atau file Compose khusus, t
 sh scripts/backup.sh "$HOME/nexcal-backups" -p nexcal-demo --env-file .env -f docker-compose.prod.yml -f docker-compose.image.yml
 ```
 
-Saat berhasil, skrip mencetak lokasi direktori privat berisi `clinic.dump`, `backup-started-at.utc` dan `SHA256SUMS`. Salin seluruh direktori, termasuk `series-history.v1` dan `operations-history.v1` jika skema klinik mendukungnya. Setiap eksekusi membuat direktori baru. Jika database tidak dapat dibaca atau arsip gagal diperiksa, perintah berakhir dengan kode galat. Untuk membuktikan arsip bisa dipulihkan, gunakan perintah uji pulih di bawah.
+Saat berhasil, skrip mencetak lokasi direktori privat berisi `clinic.dump`, `backup-started-at.utc` dan `SHA256SUMS`. Salin seluruh direktori, termasuk `series-history.v1`, `operations-history.v1` dan `midtrans-history.v1` jika skema mendukungnya. Setiap eksekusi membuat direktori baru. Jika database tidak dapat dibaca atau arsip gagal diperiksa, perintah berakhir dengan kode galat. Gunakan uji pulih untuk memastikan arsip dapat dipakai.
 
-**Urutan pembaruan untuk instalasi lama.** Penarik SSH lama akan menolak entri tambahan di manifest. Klinik v2.32.0 dapat memperbarui skrip tanpa migrasi atau penggantian image aplikasi.
+**Urutan pembaruan untuk instalasi lama.** Penarik SSH lama menolak berkas tambahan di manifest. Aplikasi dan penerima laporan lama menolak kolom baru. Klinik v2.35.0 dapat memakai pemeriksaan Midtrans tanpa migrasi database.
 
-1. Di server pemulihan, perbarui `pull-backups.py`, `check-backup.sh`, `weekly-restore.py` dan `restore-drill.sh`. Pasang `series-history.sql` dan `operations-history.sql` di samping `restore-drill.sh`.
-2. Di server klinik, perbarui `check-backup.sh` dan `backup.sh`. Letakkan kedua berkas SQL yang sama di samping `backup.sh`.
-3. Buat dan salin cadangan baru. Setelah uji pulih menunjukkan **isi terverifikasi** untuk DP dan WhatsApp, aktifkan `--require-operations-history` pada [jadwal mingguan](#jadwalkan-uji-pulih-mingguan).
+1. Jika memakai laporan untuk pemilik, perbarui aplikasi klinik dan `pull-recovery-health.py` sebelum mengirim laporan baru.
+2. Di server pemulihan, perbarui `pull-backups.py`, `check-backup.sh`, `weekly-restore.py`, `restore-drill.sh` dan `report-recovery-health.py` jika digunakan. Pasang `series-history.sql`, `operations-history.sql` dan `midtrans-history.sql` di samping `restore-drill.sh`.
+3. Di server klinik, perbarui `check-backup.sh` dan `backup.sh`. Letakkan ketiga berkas SQL yang sama di samping `backup.sh`. Perbarui izin baca akun SFTP seperti contoh di bawah.
+4. Buat dan salin cadangan baru. Setelah uji pulih menunjukkan **isi terverifikasi** untuk DP, WhatsApp dan Midtrans, aktifkan `--require-operations-history --require-midtrans-history` pada [jadwal mingguan](#jadwalkan-uji-pulih-mingguan).
 
 Untuk menjadwalkan backup harian pukul 02.00 menurut waktu server, sesuaikan path berikut lalu masukkan ke crontab akun operator. Sertakan opsi Compose instalasi Anda bila diperlukan.
 
@@ -48,6 +49,7 @@ snapshot=$(sh scripts/backup.sh /srv/nexcal-backups) &&
   setfacl -m u:nexcal-backup-read:r-- "$snapshot/clinic.dump" "$snapshot/backup-started-at.utc" "$snapshot/SHA256SUMS" &&
   { [ ! -f "$snapshot/series-history.v1" ] || setfacl -m u:nexcal-backup-read:r-- "$snapshot/series-history.v1"; } &&
   { [ ! -f "$snapshot/operations-history.v1" ] || setfacl -m u:nexcal-backup-read:r-- "$snapshot/operations-history.v1"; } &&
+  { [ ! -f "$snapshot/midtrans-history.v1" ] || setfacl -m u:nexcal-backup-read:r-- "$snapshot/midtrans-history.v1"; } &&
   setfacl -m u:nexcal-backup-read:rx "$snapshot"
 ```
 
@@ -142,7 +144,7 @@ sudo install -m 0755 scripts/check-backup.sh scripts/report-backup-health.sh scr
 sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/report-recovery-health.py /srv/cadangan/klinik /var/lib/nexcal/weekly-restore
 ```
 
-Perintah terakhir memeriksa checksum salinan terbaru dan membaca catatan uji mingguan. Keluaran hanya memuat status, waktu UTC, dan penanda verifikasi riwayat DP serta WhatsApp. Laporan yang berhasil dibuat tetap dapat berisi hasil uji **Gagal**. Setelah mengganti skrip lama, jalankan uji dengan `--require-operations-history` untuk menghasilkan bukti verifikasi baru.
+Perintah terakhir memeriksa checksum salinan terbaru dan membaca catatan uji mingguan. Keluaran hanya memuat status, waktu UTC, dan penanda verifikasi riwayat DP, WhatsApp serta Midtrans. Laporan yang berhasil dibuat tetap dapat berisi hasil uji **Gagal**. Laporan lama tanpa bukti Midtrans ditandai **Riwayat belum terverifikasi**.
 
 **2. Batasi akses laporan.** Gunakan kunci SSH khusus dari akun operator klinik. Pisahkan dari kunci penarik cadangan yang bekerja ke arah sebaliknya. Pada server pemulihan, daftarkan kunci publik itu sebagai satu baris berikut di `authorized_keys` akun `nexcal-recovery`. Ganti bagian kunci contoh. Pastikan hanya administrator yang dapat mengubah skrip yang dijalankan.
 
@@ -187,7 +189,7 @@ Kontainer aplikasi hanya membaca direktori ringkasan. Simpan kunci SSH, arsip, `
 | Belum dipantau / Belum diuji | Periksa pemasangan direktori dan pengambilan laporan pertama. Jalankan uji mingguan jika belum ada hasil. |
 | Lewat 26 jam | Umur salinan dihitung dari awal pencadangan, termasuk bila transfer baru selesai. Periksa jadwal dan transfer. |
 | Gagal / Terputus | Periksa hasil percobaan terbaru. Waktu lulus sebelumnya tetap terlihat. Ulangi pemulihan setelah memperbaiki penyebabnya. |
-| Lewat 8 hari / Riwayat belum terverifikasi | Jalankan uji mingguan terbaru dengan `--require-operations-history`. |
+| Lewat 8 hari / Riwayat belum terverifikasi | Jalankan uji mingguan terbaru dengan `--require-operations-history --require-midtrans-history`. |
 | Laporan tidak masuk / Laporan terlambat | Jika SSH atau validasi gagal, penarik menulis penanda gangguan dan keluar dengan kode 1. Bila penarik berhenti, kedua pemeriksaan jarak jauh memberi peringatan setelah 26 jam tanpa laporan. Periksa SSH, hak tulis dan cron. |
 | Salinan valid / Lulus | Checksum salinan cocok dan uji mingguan berhasil dengan verifikasi riwayat. Kedua hasil dapat berasal dari cadangan berbeda. |
 
@@ -308,6 +310,16 @@ sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 1 1750
 
 Tanpa pembanding pun, uji gagal jika riwayat penutupan hilang dari pembayaran kedaluwarsa yang sudah berstatus **Dikembalikan**, kasus dibuka kembali tanpa sengketa, atau pengembalian salah kuitansi meski total neto klinik cocok.
 
+### Periksa riwayat Midtrans
+
+Mulai v2.35.1, skrip membuat `midtrans-history.v1` dari snapshot yang sama dengan arsip PostgreSQL pada skema v2.35.0 atau lebih baru. Berkas ini hanya memuat jumlah percobaan dan satu sidik jari SHA-256. Pemeriksaan mencakup waktu, urutan, hasil, penanda tinjauan, rincian tagihan dan kuitansi terkait, serta jadwal pemeriksaan yang masih menunggu, termasuk yang belum pernah dijalankan.
+
+```sh
+sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN" --require-midtrans-history
+```
+
+Uji memakai PostgreSQL terisolasi dan tidak menghubungi Midtrans. Jika isi berbeda, simpan cadangan terakhir yang lulus, periksa sumber, buat salinan baru lalu jalankan kembali uji mingguan. Setelah salinan valid lolos, periksa laporan baru di **Kesehatan sistem**. Jangan membuat pembanding dari arsip yang gagal. Untuk arsip lama, hilangkan opsi ini saat pemeriksaan manual. Hasil **tanpa pembanding** atau **tidak tersedia** tidak membuktikan riwayat cocok.
+
 ### Periksa tugas DP dan serah terima WhatsApp
 
 Sejak skrip v2.32.1, `backup.sh` membaca snapshot PostgreSQL yang sama dengan `pg_dump` pada klinik berskema v2.32.0 atau lebih baru. Berkas `operations-history.v1` memuat dua jumlah dan dua sidik jari SHA-256. Nama, nomor telepon, ID dan isi catatan tetap berada di dalam database dan arsip. Setelah pemulihan, skrip menghitung ulang kedua riwayat dan membandingkannya dengan sumber.
@@ -363,17 +375,18 @@ sudo install -D -m 0755 scripts/weekly-restore.py /usr/local/lib/nexcal/weekly-r
 sudo install -m 0755 scripts/restore-drill.sh /usr/local/lib/nexcal/restore-drill.sh
 sudo install -m 0644 scripts/series-history.sql /usr/local/lib/nexcal/series-history.sql
 sudo install -m 0644 scripts/operations-history.sql /usr/local/lib/nexcal/operations-history.sql
+sudo install -m 0644 scripts/midtrans-history.sql /usr/local/lib/nexcal/midtrans-history.sql
 sudo install -d -m 0700 -o nexcal-recovery /var/lib/nexcal/weekly-restore
 sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py run /srv/cadangan/klinik /var/lib/nexcal/weekly-restore
 sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py check /var/lib/nexcal/weekly-restore
 ```
 
-Jika uji mingguan sudah terpasang, ikuti urutan pembaruan di awal panduan. Perintah `run` meneruskan opsi setelah direktori status ke `restore-drill.sh`. Contoh cron mewajibkan pembanding DP dan WhatsApp. Pasang setelah menerima salinan baru yang memuat `operations-history.v1`. Pertahankan `--require-series-history` jika sudah aktif. Hindari angka tetap pada jadwal karena transaksi terus berubah.
+Jika uji mingguan sudah terpasang, ikuti urutan pembaruan di awal panduan. Perintah `run` meneruskan opsi setelah direktori status ke `restore-drill.sh`. Pasang contoh cron setelah menerima salinan dengan `operations-history.v1` dan `midtrans-history.v1`. Pertahankan `--require-series-history` jika sudah aktif. Hindari angka tetap pada jadwal karena transaksi terus berubah.
 
 Ketika salinan terbaru gagal, `check` melaporkan kegagalan meskipun salinan sebelumnya lolos. Setelah salinan pengganti tiba, ulangi kedua perintah berikut atau tunggu jadwal mingguan. Status kembali sehat setelah salinan terbaru berhasil dipulihkan dan diperiksa.
 
 ```sh
-sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py run /srv/cadangan/klinik /var/lib/nexcal/weekly-restore --require-operations-history
+sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py run /srv/cadangan/klinik /var/lib/nexcal/weekly-restore --require-operations-history --require-midtrans-history
 sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py check /var/lib/nexcal/weekly-restore
 ```
 

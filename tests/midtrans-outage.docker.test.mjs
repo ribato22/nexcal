@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,14 +9,15 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { clinicDocker } from "./fixtures/clinic-docker.mjs";
 
-async function prepare(t, directory, paidAt) {
-  const override = join(directory, "outage.json");
+async function prepare(t, directory, paidAt, stall = false) {
+  const override = join(directory, stall ? "stalled.json" : "outage.json");
   const mock = fileURLToPath(new URL("./fixtures/outage-midtrans.cjs", import.meta.url));
   const wib = new Date((paidAt + 7 * 3600) * 1000).toISOString().slice(0, 19).replace("T", " ");
   await writeFile(override, JSON.stringify({
     services: { app: {
       configs: [{ source: "gateway", target: "/tmp/outage-midtrans.cjs" }],
       environment: { NODE_OPTIONS: "--require=/tmp/outage-midtrans.cjs", NEXCAL_TEST_SETTLED_WIB: wib,
+        NEXCAL_TEST_STALL_STATUS: String(stall),
         NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "false", NEXCAL_MIDTRANS_RECONCILIATION_DISABLED: "false" },
     } },
     configs: { gateway: { file: mock } },
@@ -90,22 +92,23 @@ function slotSnapshot({ sql }) {
   return snapshot;
 }
 
-function ledger(clinic, { slot, paidAt, scheduledFor }) {
+function ledger(clinic, { slot, paidAt, scheduledFor, resumedFor }) {
   assert.equal(slotSnapshot(clinic), slot);
   const state = JSON.parse(clinic.sql(`SELECT json_build_object(
     'booking', (SELECT json_build_array(status, payment_status, midtrans_review_reason, midtrans_next_check_at)
       FROM bookings WHERE id = 'outage-visit'),
     'receipts', (SELECT json_agg(r) FROM payment_receipts r),
     'refunds', (SELECT count(*) FROM payment_refunds),
-    'checks', (SELECT json_agg(c) FROM midtrans_recovery_checks c))`));
+    'checks', (SELECT json_agg(c ORDER BY attempt) FROM midtrans_recovery_checks c))`));
   const { booking, receipts, refunds, checks } = state;
   assert.deepEqual(booking, ["CANCELLED", "REVIEW", "EXPIRED_DEPOSIT", null]);
   assert.deepEqual(receipts.map(r => [r.booking_id, r.source, r.amount]), [["outage-visit", "MIDTRANS", 175000]]);
   assert.equal(Date.parse(receipts[0].received_at + "Z"), paidAt * 1000, "Use the settlement time during the outage");
   assert.equal(refunds, 0);
-  assert.deepEqual(checks?.map(c => [c.booking_id, c.attempt, c.scheduled_for, c.outcome, c.needs_review]),
-    [["outage-visit", 1, scheduledFor, "PAID", false]]);
-  assert.ok(checks[0].finished_at);
+  assert.deepEqual(checks?.map(c => [c.booking_id, c.attempt, c.scheduled_for, c.outcome, c.needs_review]), resumedFor
+    ? [["outage-visit", 1, scheduledFor, "INTERRUPTED", false], ["outage-visit", 2, resumedFor, "PAID", false]]
+    : [["outage-visit", 1, scheduledFor, "PAID", false]]);
+  assert.ok(checks.every(c => c.finished_at));
   return state;
 }
 
@@ -120,20 +123,71 @@ async function callback(port) {
   assert.equal((await response.json()).status, "ok");
 }
 
-test("Midtrans recovers a missed deposit after 30 hours offline before any webhook", { timeout: 360_000 }, async t => {
+async function restoreInFlight(source, target, directory, expected) {
+  start(source);
+  const deadline = Date.now() + 45000;
+  while (source.sql("SELECT count(*) FROM midtrans_recovery_checks WHERE outcome = 'CHECKING'") !== "1") {
+    assert.ok(Date.now() < deadline, "The source worker must claim the missed checkout");
+    await delay(1000);
+  }
+  const snapshot = ({ sql }) => JSON.parse(sql(`SELECT json_build_object(
+    'check', (SELECT row_to_json(c) FROM midtrans_recovery_checks c),
+    'retry', (SELECT midtrans_next_check_at FROM bookings WHERE id = 'outage-visit'),
+    'receipts', (SELECT count(*) FROM payment_receipts))`));
+  const pending = snapshot(source);
+  assert.deepEqual([
+    pending.check.booking_id, pending.check.attempt, pending.check.scheduled_for,
+    pending.check.outcome, pending.check.finished_at, pending.receipts,
+  ], ["outage-visit", 1, expected.scheduledFor, "CHECKING", null, 0]);
+  assert.equal(Date.parse(pending.retry) - Date.parse(pending.check.started_at), 5 * 60000);
+  const original = source.identifyDb();
+  const root = join(directory, "copies");
+  const run = args => execFileSync("sh", args.map(s => s.replaceAll("\\", "/")), {
+    encoding: "utf8", env: { ...source.env, MSYS_NO_PATHCONV: "1" }, timeout: 150000,
+  });
+  run(["scripts/backup.sh", root, ...source.args.slice(1)]);
+  const copies = await readdir(root);
+  assert.equal(copies.length, 1);
+  const archive = join(root, copies[0]);
+  source.down();
+  assert.equal(source.compose(["ps", "-a", "-q"]), "");
+  const proof = await readFile(join(archive, "midtrans-history.v1"), "utf8");
+  assert.match(proof, /^1 [0-9a-f]{64}\n$/);
+  const report = run(["scripts/restore-drill.sh", archive, "2", "0", "--receipts", "0", "--require-midtrans-history"]);
+  assert.match(report, /Pemeriksaan Midtrans: 1 \(isi terverifikasi\)/);
+
+  target.up("db");
+  assert.notEqual(target.identifyDb().volume, original.volume);
+  assert.equal(target.sql("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"), "0");
+  const dump = await readFile(join(archive, "clinic.dump"));
+  target.compose(["exec", "-T", "db", "pg_restore", "--exit-on-error", "--single-transaction",
+    "--no-owner", "--no-privileges", "-U", "clinic", "-d", "clinic"], dump);
+  assert.deepEqual(snapshot(target), pending);
+  assert.equal(slotSnapshot(target), expected.slot);
+  // Only after comparing the untouched archive, simulate the five-minute retry deadline.
+  return JSON.parse(target.sql(`UPDATE bookings SET midtrans_next_check_at = now() - interval '1 second'
+    WHERE id = 'outage-visit' RETURNING to_json(midtrans_next_check_at)`));
+}
+
+async function exerciseOutage(t, restore) {
   const directory = await mkdtemp(join(tmpdir(), "nexcal-outage-"));
   const paidAt = Math.floor(Date.now() / 1000) - 29 * 3600; // One hour into the simulated outage.
-  let clinic;
+  let source, clinic;
   try {
-    clinic = await prepare(t, directory, paidAt);
+    source = await prepare(t, directory, paidAt, restore);
+    clinic = restore ? await prepare(t, directory, paidAt) : source;
   } finally {
     t.after(() => rm(directory, { recursive: true, force: true }));
   }
-  start(clinic);
-  seed(clinic);
-  simulateOutage(clinic);
-  const scheduledFor = JSON.parse(clinic.sql("SELECT to_json(midtrans_next_check_at) FROM bookings WHERE id = 'outage-visit'"));
-  const expected = { slot: slotSnapshot(clinic), paidAt, scheduledFor };
+  start(source);
+  seed(source);
+  simulateOutage(source);
+  const scheduledFor = JSON.parse(source.sql("SELECT to_json(midtrans_next_check_at) FROM bookings WHERE id = 'outage-visit'"));
+  const expected = { slot: slotSnapshot(source), paidAt, scheduledFor };
+  if (restore) {
+    expected.resumedFor = await restoreInFlight(source, clinic, directory, expected);
+    t.diagnostic("Riwayat pemeriksaan yang terputus dan waktu percobaan berikutnya identik pada volume baru.");
+  }
   start(clinic);
   // No request to NexCal between startup and this assertion. Only the production worker can collect the DP.
   const deadline = Date.now() + 45000;
@@ -155,8 +209,13 @@ test("Midtrans recovers a missed deposit after 30 hours offline before any webho
   assert.deepEqual(ledger(clinic, expected), recovered);
   await callback(clinic.locateUpstream());
   assert.deepEqual(ledger(clinic, expected), recovered);
-  t.diagnostic("Tiga webhook bertanda tangan dan restart aplikasi mempertahankan satu kuitansi, satu pemeriksaan dan slot pengganti.");
+  t.diagnostic("Tiga webhook bertanda tangan dan restart aplikasi mempertahankan satu kuitansi, riwayat pemeriksaan dan slot pengganti.");
   t.diagnostic(JSON.stringify({ image: clinic.expectedImage, offlineHours: 30, checks: recovered.checks.length,
-    result: recovered.checks[0].outcome, receipts: recovered.receipts.length, amount: recovered.receipts[0].amount,
+    result: recovered.checks.at(-1).outcome, receipts: recovered.receipts.length, amount: recovered.receipts[0].amount,
     reason: recovered.booking[2], signedCallbacks: 3 }));
-});
+}
+
+test("Midtrans recovers a missed deposit after 30 hours offline before any webhook",
+  { timeout: 360_000 }, t => exerciseOutage(t, false));
+test("a fresh volume resumes an interrupted Midtrans check after 30 hours offline before any webhook",
+  { timeout: 360_000 }, t => exerciseOutage(t, true));

@@ -309,7 +309,7 @@ async function prepareWhatsAppHandoff(page, ownerId, checkCrossDayHandoff) {
   };
 }
 
-async function verifyUpgradedSeriesBackup(baseline, boot, bookingCount, checkOperationsHistory) {
+async function verifyUpgradedSeriesBackup(baseline, boot, bookingCount, checkOperationsHistory, checkMidtransHistory) {
   const visits = weeklyVisits();
   const history = seriesAudit();
   assert.equal(visits.length, 2);
@@ -318,7 +318,8 @@ async function verifyUpgradedSeriesBackup(baseline, boot, bookingCount, checkOpe
   // Compare the original booking independently, down to both receipt IDs and times.
   const recovered = restoreFixtureBackup([String(bookingCount), "1050000", "--receipts", "5", "--refunds", "1",
     "--net", "875000", "--series-visits", "2", "--waitlist-entries", "2", "--require-series-history",
-    ...(checkOperationsHistory ? ["--require-operations-history"] : [])]);
+    ...(checkOperationsHistory ? ["--require-operations-history"] : []),
+    ...(checkMidtransHistory ? ["--require-midtrans-history"] : [])]);
   env.POSTGRES_DB = recovered;
   boot();
   await waitForPublicWebhook();
@@ -534,7 +535,7 @@ async function exerciseUpgradedSeries(page, original, owner, verifyLedger) {
 
 async function verifyClinicOperations(page, baseline, count, owner, boot, version, existingQueue, previousSeries, carriedFrom) {
   await page.goto(origin + "/admin/health");
-  if (["2.34.0", "2.35.0"].includes(version)) {
+  if (["2.34.0", "2.35.0", "2.35.1"].includes(version)) {
     // The mounted directory starts empty. Missing evidence cannot imply a healthy archive or drill.
     const checks = ["Cadangan lokal", "Salinan di server pemulihan", "Uji pemulihan mingguan"];
     for (const name of checks) {
@@ -550,6 +551,7 @@ async function verifyClinicOperations(page, baseline, count, owner, boot, versio
     const weekly = { state: "failed", at, lastSuccessAt: null, operationsVerified: false };
     for (const success of [false, true]) {
       const result = success ? { state: "success", at, lastSuccessAt: at, operationsVerified: true } : weekly;
+      if (version === "2.35.1") result.midtransVerified = success;
       writeFileSync(recoveryFile, JSON.stringify({ checkedAt: at, copy, weekly: result }), { mode: 0o644 });
       await page.getByRole("button", { name: "Periksa lagi" }).click();
       await page.getByText("Salinan valid", { exact: true }).waitFor();
@@ -1050,6 +1052,7 @@ try {
     "2.32.1": { next: "2.33.0", migrations: [] },
     "2.33.0": { next: "2.34.0", migrations: [] },
     "2.34.0": { next: "2.35.0", migrations: ["20261220130000_midtrans_outage_recovery"] },
+    "2.35.0": { next: "2.35.1", migrations: [] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -1064,7 +1067,7 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkCrossDayHandoff = ["2.32.1", "2.33.0", "2.34.0"].includes(before.version);
+  const checkCrossDayHandoff = ["2.32.1", "2.33.0", "2.34.0", "2.35.0"].includes(before.version);
   const checkOperationsHistory = before.version === "2.32.0" || checkCrossDayHandoff;
   const checkExpiredRequest = before.version === "2.31.0" || checkOperationsHistory;
   const checkDepositRequest = before.version === "2.30.0" || checkExpiredRequest;
@@ -1286,7 +1289,7 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
-  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0", "2.34.0", "2.35.0"].includes(after.version);
+  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0", "2.34.0", "2.35.0", "2.35.1"].includes(after.version);
   if (checkDepositRequest) assert.equal(sql("SELECT count(*) FROM deposit_review_requests"), expiredRequest ? "1" : "0");
   if (checkHandling || ["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
@@ -1529,7 +1532,7 @@ try {
   }
   if (checkSeriesManagement) {
     const checkHandoff = checkHandling && await prepareWhatsAppHandoff(reportPage, originalOwner.id, checkCrossDayHandoff);
-    await verifyUpgradedSeriesBackup(baseline, boot, bookingCount, checkOperationsHistory);
+    await verifyUpgradedSeriesBackup(baseline, boot, bookingCount, checkOperationsHistory, after.version === "2.35.1");
     if (checkHandoff) await checkHandoff();
     if (verifyRestoredRequest) await verifyRestoredRequest();
     if (expiredRequest) await verifyExpiredRequest(reportPage, expiredRequest, missedId, "recovered-expired-request");

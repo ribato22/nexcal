@@ -264,7 +264,7 @@ Jika aplikasi belum siap setelah upgrade atau pemulihan, [periksa status Postgre
 Siapkan server Linux dengan Git, Docker Compose v2, dan OpenSSL. Di Windows, jalankan perintah di direktori home WSL dengan integrasi Docker Desktop. Langkah berikut memasang rilis stabil, membuat basis data kosong untuk klinik, lalu membuat akun pemilik. Setelah masuk, buka **Layanan** untuk menambah layanan pertama dan **Jadwal** untuk mengatur jam praktik. [Panduan instalasi Docker Compose](https://docs.docker.com/compose/install/)
 
 ```bash
-git clone --branch v2.35.0 --depth 1 https://github.com/ribato22/nexcal.git
+git clone --branch v2.35.1 --depth 1 https://github.com/ribato22/nexcal.git
 cd nexcal
 sh scripts/init-env.sh
 ```
@@ -273,16 +273,16 @@ The setup script creates a private `.env` with a new database password and sessi
 
 Before first startup, edit `NEXCAL_TIMEZONE` to match the practice. New configurations use `Asia/Jakarta` (WIB). Use `Asia/Makassar` for WITA or `Asia/Jayapura` for WIT. For patients accessing the site remotely, set `NEXT_PUBLIC_APP_URL` to the clinic’s public HTTPS address and configure a reverse proxy before sharing the booking page. For a local trial, the supplied URL works as written.
 
-Once the clinic is running, use the HTTPS checker from another network to verify database readiness and see the exact Google Calendar and Midtrans callback URLs. The v2.35.0 Docker image includes the checker. [Set up and verify public HTTPS](docs/public-https.md)
+Once the clinic is running, use the HTTPS checker from another network to verify database readiness and see the exact Google Calendar and Midtrans callback URLs. The v2.35.1 Docker image includes the checker. [Set up and verify public HTTPS](docs/public-https.md)
 
 On an x86-64 Linux host with Docker Compose 2.24.4 or later, start the versioned application image with the release override. Keep both Compose files in the same checkout. The override uses the same network, PostgreSQL volume and environment as the source build.
 
 ```bash
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
-release=https://github.com/ribato22/nexcal/releases/download/v2.35.0
-curl -fLO "$release/nexcal-2.35.0-linux-amd64.tar.gz"
+release=https://github.com/ribato22/nexcal/releases/download/v2.35.1
+curl -fLO "$release/nexcal-2.35.1-linux-amd64.tar.gz"
 curl -fLO "$release/SHA256SUMS"
-sha256sum -c SHA256SUMS && docker load -i nexcal-2.35.0-linux-amd64.tar.gz
+sha256sum -c SHA256SUMS && docker load -i nexcal-2.35.1-linux-amd64.tar.gz
 docker pull postgres:16-alpine
 nexcal up -d --no-build --pull never --wait
 nexcal exec app node prisma/first-owner.mjs
@@ -290,7 +290,7 @@ nexcal exec app node prisma/first-owner.mjs
 
 To build locally, including on ARM64 hosts, run `docker compose -f docker-compose.prod.yml up -d --build --wait` in the tagged checkout. On a new installation, run `docker compose -f docker-compose.prod.yml exec app node prisma/first-owner.mjs` once the application is healthy. [Release notes](CHANGELOG.md) · [Upgrades and rollback](docs/upgrades.md)
 
-Hosts with registry access can use `nexcal pull app` to fetch `ghcr.io/ribato22/nexcal:2.35.0`. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.35.0)
+Hosts with registry access can use `nexcal pull app` to fetch `ghcr.io/ribato22/nexcal:2.35.1`. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.35.1)
 
 The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
 
@@ -298,7 +298,7 @@ If an existing owner loses access, the host operator can run `nexcal exec app no
 
 For a first check, book a free test service from the public page in a private browser window. Open the patient’s management link and compare the appointment time with **Admin → Reservasi**. Before accepting real bookings, practice restoring the database on a separate instance. [Backup and restore guide](docs/backup-and-restore.md)
 
-The v2.35.0 image exposes `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
+The v2.35.1 image exposes `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
 
 The booking migration uses PostgreSQL's `btree_gist` extension. For an existing deployment, ensure the migration role can install it or ask the database administrator to install it first. Resolve overlapping active bookings for the same provider before upgrading.
 
@@ -317,7 +317,7 @@ Untuk melatih resepsionis menangani pasien yang ingin kembali saat jam pilihanny
 Jalankan NexCal di komputer sendiri untuk melihat jadwal dan reservasi pasien fiktif. Gunakan Bash di Linux x86-64 atau WSL dengan integrasi Docker Desktop. Siapkan Git, OpenSSL, dan Docker Compose 2.24.4 atau lebih baru. Mulai dari direktori baru.
 
 ```bash
-git clone --branch v2.35.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
+git clone --branch v2.35.1 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
 cd nexcal-demo &&
 sh scripts/init-env.sh
 ```
@@ -356,7 +356,7 @@ Kamu juga bisa masuk sebagai `dr.budi@kliniku.com` atau `bidan.sari@kliniku.com`
 Di komputer fasilitator, siapkan Git, Docker lokal dengan Compose 2.24.4 atau lebih baru, Google Chrome, dan Node.js 22 LTS (minimal 22.12) atau 24 LTS. Image rilis memakai Linux x86-64. Dari folder kosong, ambil tag rilis dan pasang dependensi satu kali.
 
 ```sh
-git clone --branch v2.35.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-latihan
+git clone --branch v2.35.1 --depth 1 https://github.com/ribato22/nexcal.git nexcal-latihan
 cd nexcal-latihan
 npm ci
 ```
@@ -505,7 +505,7 @@ Set up the optional [local backup report](docs/backup-and-restore.md#tampilkan-s
 | --- | --- |
 | **Cadangan lokal** | The clinic's backup fails verification or is over 26 hours old. |
 | **Salinan di server pemulihan** | The recovery copy fails verification, or the copy or report is over 26 hours old. |
-| **Uji pemulihan mingguan** | The latest drill failed, is over eight days old or could not verify deposit reviews and WhatsApp handoffs against the source. |
+| **Uji pemulihan mingguan** | The latest drill failed, is over eight days old or could not verify deposit reviews, Midtrans checks and WhatsApp handoffs against the source. |
 
 Use the matching `scripts/backup.sh` on the backup host. NexCal holds old WhatsApp deliveries after restoring these backups. For older archives and manual copies, [prepare the recovery database before starting the app](docs/backup-and-restore.md#restore-into-a-fresh-volume).
 
@@ -515,7 +515,7 @@ The recovery host can pull completed backups over SSH on a schedule. Operators c
 
 The weekly PostgreSQL restore drill checks overpayment closures against receipts and refunds. It compares series changes, deposit review requests and owner decisions, and WhatsApp handoffs with the original backup snapshot. Operators can receive an email when a drill fails or becomes overdue and again when a valid backup passes.
 
-[Update the recovery host first](docs/backup-and-restore.md#back-up-the-running-clinic), then the clinic’s backup scripts. Install `series-history.sql` and `operations-history.sql` alongside the scripts on both hosts. Once new backups include `operations-history.v1`, add `--require-operations-history` to the [weekly restore command](docs/backup-and-restore.md#jadwalkan-uji-pulih-mingguan) to reject backups missing that file.
+The drill also compares automatic Midtrans checks and outstanding retries. [Update the clinic’s report reader and the recovery host](docs/backup-and-restore.md#back-up-the-running-clinic) before updating the backup writer. Install `series-history.sql`, `operations-history.sql` and `midtrans-history.sql` on both hosts. Once both proofs arrive, use `--require-operations-history --require-midtrans-history` in the [weekly restore command](docs/backup-and-restore.md#jadwalkan-uji-pulih-mingguan). Older copies can still be restored manually without these flags.
 
 The recovery host can email the operator when free space runs low on the backup disk or on a separate disk used for PostgreSQL restore drills. [Set up disk space alerts](docs/backup-and-restore.md#pantau-ruang-disk-server-pemulihan)
 
@@ -541,7 +541,7 @@ Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fit
 
 ## 💡 Roadmap
 
-### Completed through v2.35.0
+### Completed through v2.35.1
 
 - [x] Multi-provider support (organizations with OWNER/STAFF roles)
 - [x] Staff management UI & provider-aware booking wizard
@@ -595,6 +595,7 @@ Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fit
 - [x] Hand off unresolved WhatsApp cases across appointment dates without losing the current assignment at midnight (v2.33.0)
 - [x] Show local backup health, recovery copy freshness and weekly restore results separately for owners (v2.34.0)
 - [x] Check missed Midtrans deposits after long outages and keep expired appointments closed when a payment arrives (v2.35.0)
+- [x] Verify automatic Midtrans checks and pending retries during weekly restore drills (v2.35.1)
 
 The [roadmap](ROADMAP.md) lists workflows under consideration and the questions clinics can help answer.
 
