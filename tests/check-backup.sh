@@ -10,7 +10,7 @@ cleanup() {
   for dir in "$root"/nexcal-*; do
     [ -d "$dir" ] || continue
     rm -f "$dir/clinic.dump" "$dir/backup-started-at.utc" "$dir/SHA256SUMS" \
-      "$dir/series-history.v1" "$dir/operations-history.v1"
+      "$dir/series-history.v1" "$dir/operations-history.v1" "$dir/midtrans-history.v1"
     rmdir "$dir"
   done
   rmdir "$root/.partial-nexcal-test" "$root"
@@ -152,4 +152,39 @@ printf '1234567890123456789 %s 1234567890123456789 %s\n' "$hash" "$wa_hash" > "$
 seal_all
 report
 grep -q '"state":"ok"' status/backup.json
-printf '%s\n' 'Usia, checksum, riwayat seri, tugas DP, serah terima WhatsApp, salinan parsial, dan pemulihan status lulus.'
+
+# New backups include a separate proof for automatic Midtrans checks.
+midtrans="$newest/midtrans-history.v1"
+seal_midtrans() {
+  seal_all
+  (cd "$newest" && sha256sum midtrans-history.v1 >> SHA256SUMS)
+}
+printf '3 %s\n' "$hash" > "$midtrans"
+reject 'manifest' "$root"
+seal_midtrans
+check "$root"
+printf '2 %s\n' "$hash" > "$midtrans"
+reject 'Checksum' "$root"
+if report; then exit 1; fi
+grep -q '"state":"failed"' status/backup.json
+seal_midtrans
+(cd "$newest" && sha256sum midtrans-history.v1 >> SHA256SUMS)
+reject 'manifest' "$root"
+for invalid in "01 $hash\n" "0 $hash" "1 $hash 2 $wa_hash\n" "1 A$(printf '%s' "$hash" | cut -c2-)\n"; do
+  printf '%b' "$invalid" > "$midtrans"
+  seal_midtrans
+  reject 'Midtrans' "$root"
+done
+rm -f "$midtrans"
+reject 'manifest' "$root"
+if [ "$(uname -s)" = Linux ]; then
+  ln -s clinic.dump "$midtrans"
+  seal_midtrans
+  reject 'biasa' "$root"
+  rm -f "$midtrans"
+fi
+printf '0 %s\n' "$hash" > "$midtrans"
+seal_midtrans
+report
+grep -q '"state":"ok"' status/backup.json
+printf '%s\n' 'Usia, checksum, riwayat seri, tugas DP, serah terima WhatsApp, pemeriksaan Midtrans, salinan parsial, dan pemulihan status lulus.'

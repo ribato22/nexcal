@@ -11,6 +11,9 @@ globalThis.fetch = async (input, options) => {
   if (headers.get("authorization") !== "Basic " + Buffer.from("SB-Mid-server-outage-fixture:").toString("base64")) {
     return new Response(null, { status: 401 });
   }
+  // Park the source worker after it persists the claim. The test destroys this
+  // container while the request is in flight. Only the restored clinic gets a reply.
+  if (process.env.NEXCAL_TEST_STALL_STATUS === "true") return new Promise(() => {});
   return Response.json({
     order_id: "NEXCAL-outage-visit", currency: "IDR", gross_amount: "175000.00", status_code: "200",
     payment_type: "bank_transfer", transaction_status: "settlement", settlement_time: process.env.NEXCAL_TEST_SETTLED_WIB,

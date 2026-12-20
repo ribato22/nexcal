@@ -103,7 +103,7 @@ test("only owners can distinguish local backups, recovery copies and weekly rest
 
     const now = new Date();
     const ago = (hours: number) => subHours(now, hours);
-    const passed = (at: Date) => ({ state: "success", at, lastSuccessAt: at, operationsVerified: true });
+    const passed = (at: Date) => ({ state: "success", at, lastSuccessAt: at, operationsVerified: true, midtransVerified: true });
     async function checkRecovery(report: object, expectedCopy: string, expectedWeekly: string) {
       await writeFile(recovery, JSON.stringify(report));
       await refresh.click();
@@ -135,9 +135,17 @@ test("only owners can distinguish local backups, recovery copies and weekly rest
     }, "Salinan valid", "Riwayat belum terverifikasi");
     assert.equal(await weekly.getByText(/Terakhir lulus/).count(), 0);
     await checkRecovery({
+      checkedAt: now, copy: { state: "ok", startedAt: ago(1) },
+      weekly: { ...passed(ago(2)), midtransVerified: undefined },
+    }, "Salinan valid", "Riwayat belum terverifikasi");
+    await weekly.getByText(/riwayat pemeriksaan Midtrans/).waitFor();
+    assert.equal(await weekly.getByText(/Terakhir lulus/).count(), 0);
+    await capture("pemulihan-tanpa-bukti-midtrans");
+    await checkRecovery({
       checkedAt: now, copy: { state: "ok", startedAt: ago(2) }, weekly: passed(ago(1)),
     }, "Salinan valid", "Lulus");
     await weekly.getByText(/Riwayat DP dan WhatsApp terverifikasi/).waitFor();
+    await weekly.getByText(/Pemeriksaan Midtrans juga cocok/).waitFor();
     await capture("pemulihan-sehat");
     await page.close();
   }

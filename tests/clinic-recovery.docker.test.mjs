@@ -263,11 +263,14 @@ async function restore(target, archive) {
   const history = await readFile(join(archive, "series-history.v1"), "utf8");
   assert.match(history, /^4 [0-9a-f]{64}\n$/);
   const operations = await readFile(join(archive, "operations-history.v1"), "utf8");
+  const midtrans = await readFile(join(archive, "midtrans-history.v1"), "utf8");
+  assert.match(midtrans, /^0 [0-9a-f]{64}\n$/);
   assert.match(operations, /^0 [0-9a-f]{64} 0 [0-9a-f]{64}\n$/);
   const digest = data => createHash("sha256").update(data).digest("hex");
   assert.deepEqual(manifest.trim().replaceAll(" *", "  ").split(/\r?\n/), [
     digest(dump) + "  clinic.dump", digest(started) + "  backup-started-at.utc", digest(history) + "  series-history.v1",
     digest(operations) + "  operations-history.v1",
+    digest(midtrans) + "  midtrans-history.v1",
   ]);
   target.compose(["exec", "-T", "db", "pg_restore", "--exit-on-error", "--single-transaction",
     "--no-owner", "--no-privileges", "-U", "clinic", "-d", "clinic"], dump);

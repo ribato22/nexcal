@@ -39,9 +39,13 @@ exit "$RESULT"
         assert set(store.iterdir()) == {file, *leftovers}
 
     attempt(valid, True)
+    for coverage in [True, False]:
+        attempt({**valid, "weekly": {**valid["weekly"], "midtransVerified": coverage}}, True)
     attempt(valid, False, 255)
     for bad in ["{", " " * 2048, {**valid, "path": "PRIVATE"},
                 {**valid, "weekly": {**valid["weekly"], "at": "PRIVATE"}},
+                {**valid, "weekly": {**valid["weekly"], "midtransVerified": 1}},
+                {**valid, "weekly": {**valid["weekly"], "midtransVerified": True, "note": "PRIVATE"}},
                 {**valid, "copy": {**valid["copy"], "state": "PRIVATE"}}]:
         attempt(bad, False)
     attempt({**valid, "copy": {"state": "failed", "startedAt": None},

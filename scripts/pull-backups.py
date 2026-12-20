@@ -22,6 +22,7 @@ PAIR = rb"(?:0|[1-9][0-9]{0,18}) [0-9a-f]{64}"
 SUMMARIES = {
     "series-history.v1": (85, PAIR + rb"\n"),
     "operations-history.v1": (170, PAIR + b" " + PAIR + rb"\n"),
+    "midtrans-history.v1": (85, PAIR + rb"\n"),
 }
 MANIFEST = "SHA256SUMS"
 FILES = (DUMP, TIME, *SUMMARIES, MANIFEST)

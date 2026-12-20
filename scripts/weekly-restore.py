@@ -60,7 +60,8 @@ def read_state(lock):
         utc_time(state["last_success_at"])
     if last is not None and last.get("status") != "interrupted":
         if (last.get("status") not in ("success", "failed") or type(last.get("duration_seconds")) is not int
-                or last["duration_seconds"] < 0 or type(last.get("operations_verified", False)) is not bool):
+                or last["duration_seconds"] < 0 or type(last.get("operations_verified", False)) is not bool
+                or type(last.get("midtrans_verified", False)) is not bool):
             raise ValueError("hasil uji pulih tidak valid")
         if utc_time(last.get("finished_at")) < utc_time(last["started_at"]):
             raise ValueError("waktu hasil uji pulih tidak valid")
@@ -113,13 +114,16 @@ def run(root, directory, lock, options):
         backup = latest_backup(root)
         attempt["snapshot"] = backup.name
         write_state(directory, lock, state)
-        optional = ("backup-started-at.utc", "series-history.v1", "operations-history.v1")
+        optional = ("backup-started-at.utc", "series-history.v1", "operations-history.v1", "midtrans-history.v1")
         for filename in ("clinic.dump", "SHA256SUMS", *optional):
             path = backup / filename
             if filename in optional and not os.path.lexists(path):
                 continue  # The drill checks the manifest and any required proofs.
             if not stat.S_ISREG(path.lstat().st_mode):
                 raise ValueError(f"{filename} bukan berkas biasa")
+            # Require the observed proof throughout the drill, even with an older timer.
+            if filename == "midtrans-history.v1" and "--require-midtrans-history" not in options:
+                options = [*options, "--require-midtrans-history"]
         print(f"Menguji pemulihan {backup.name}.", flush=True)
         subprocess.run(["/bin/sh", RESTORE, backup.absolute(), *options], check=True)
         result = "success"
@@ -135,6 +139,7 @@ def run(root, directory, lock, options):
         state["last_success_at"] = finished
         # Only a strict drill guarantees the DP and WhatsApp proofs were required.
         state["last"]["operations_verified"] = "--require-operations-history" in options
+        state["last"]["midtrans_verified"] = "--require-midtrans-history" in options
     write_state(directory, lock, state)
     return int(result != "success")
 

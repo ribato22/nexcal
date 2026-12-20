@@ -25,9 +25,10 @@ def summary(raw):
     copy, weekly = data["copy"], data["weekly"]
     if (set(data) != {"checkedAt", "copy", "weekly"} or not timestamp(data["checkedAt"])
             or set(copy) != {"state", "startedAt"} or copy["state"] not in ("ok", "stale", "failed")
-            or set(weekly) != {"state", "at", "lastSuccessAt", "operationsVerified"}
+            or set(weekly) - {"midtransVerified"} != {"state", "at", "lastSuccessAt", "operationsVerified"}
             or weekly["state"] not in ("success", "failed", "running", "interrupted", "unknown", "invalid")
-            or type(weekly["operationsVerified"]) is not bool):
+            or type(weekly["operationsVerified"]) is not bool
+            or type(weekly.get("midtransVerified", False)) is not bool):
         raise ValueError()
     for date in [copy["startedAt"], weekly["at"], weekly["lastSuccessAt"]]:
         if date is not None and not timestamp(date):

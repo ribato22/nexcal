@@ -54,8 +54,10 @@ function checks(data: NonNullable<Awaited<ReturnType<typeof readClinicHealth>>>)
     interrupted: ["Terputus", "Uji berhenti sebelum hasil tersimpan. Jalankan ulang uji pemulihan."],
     running: ["Sedang diuji", "Periksa lagi setelah pengujian selesai dan laporan berikutnya masuk."],
     stale: ["Lewat 8 hari", "Periksa jadwal mingguan dan jalankan uji pemulihan terbaru."],
-    unverified: ["Riwayat belum terverifikasi", "Ulangi uji dengan pemeriksaan riwayat DP dan WhatsApp."],
-    success: ["Lulus", "Riwayat DP dan WhatsApp terverifikasi."],
+    unverified: ["Riwayat belum terverifikasi", weekly.midtransVerified
+      ? "Ulangi uji dengan pemeriksaan riwayat DP dan WhatsApp."
+      : "Ulangi uji dengan cadangan baru yang menyertakan pembanding riwayat pemeriksaan Midtrans."],
+    success: ["Lulus", "Riwayat DP dan WhatsApp terverifikasi. Pemeriksaan Midtrans juga cocok."],
     offline, disconnected,
   }[weekly.state];
   const merchant = { invalid: "Kunci tidak sesuai", off: "Belum diatur", sandbox: "Sandbox", production: "Produksi" }[midtrans.mode];

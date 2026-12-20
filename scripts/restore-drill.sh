@@ -8,7 +8,7 @@ usage() {
   [--net IDR] [--overpayment-reviews N] [--closed-overpayments N]
   [--expired-payment-reviews N] [--closed-expired-payments N]
   [--waitlist-entries N] [--waitlist-events N] [--series-visits N] [--require-series-history]
-  [--require-operations-history] [--closings N] [--reviews N] [--closing-variance IDR]'
+  [--require-operations-history] [--require-midtrans-history] [--closings N] [--reviews N] [--closing-variance IDR]'
 }
 nonnegative() {
   case "$1" in ''|*[!0-9]*|0[0-9]*) fail "Pembanding $2 harus bilangan bulat nonnegatif tanpa nol di depan." ;; esac
@@ -36,6 +36,7 @@ while [ "$#" -gt 0 ]; do
 done
 require_history=0
 require_operations=0
+require_midtrans=0
 seen=' '
 while [ "$#" -gt 0 ]; do
   option=$1
@@ -44,6 +45,7 @@ while [ "$#" -gt 0 ]; do
   case "$option" in
     --require-series-history) require_history=1; shift; continue ;;
     --require-operations-history) require_operations=1; shift; continue ;;
+    --require-midtrans-history) require_midtrans=1; shift; continue ;;
   esac
   [ "$#" -ge 2 ] || usage
   value=$2
@@ -82,6 +84,7 @@ done
 case "$backup" in -*) backup=./$backup ;; esac
 history_sql=$(cat "$(dirname "$0")/series-history.sql")
 operations_sql=$(cat "$(dirname "$0")/operations-history.sql")
+midtrans_sql=$(cat "$(dirname "$0")/midtrans-history.sql")
 CDPATH= cd -P "$backup" || exit 1
 [ -f clinic.dump ] && [ -f SHA256SUMS ] || fail 'Cadangan memerlukan clinic.dump dan SHA256SUMS.'
 
@@ -93,22 +96,27 @@ checksum() {
   ' SHA256SUMS
 }
 digest=$(checksum clinic.dump) || fail 'Checksum untuk clinic.dump tidak valid atau tidak ditemukan.'
-proof=''
-if [ -e series-history.v1 ] || [ -L series-history.v1 ] || grep -q 'series-history\.v1' SHA256SUMS; then
-  [ -f series-history.v1 ] && [ ! -L series-history.v1 ] || fail 'Berkas pembanding riwayat perubahan seri tidak tersedia.'
-  history_digest=$(checksum series-history.v1) || fail 'Checksum riwayat perubahan seri tidak valid.'
-  bytes=$(wc -c < series-history.v1)
-  proof=$(head -c 86 series-history.v1)
-  [ "$bytes" -eq "$((${#proof} + 1))" ] && [ "$bytes" -le 85 ] &&
-    printf '%s\n' "$proof" | LC_ALL=C awk '
-      NR != 1 || $0 !~ /^(0|[1-9][0-9]*) [0-9a-f]+$/ || length($2) != 64 { exit 1 }
-    ' || fail 'Format pembanding riwayat perubahan seri tidak valid.'
-  # Hash the value that will actually be compared, without reopening the file.
-  actual_digest=$(printf '%s\n' "$proof" | sha256sum)
-  [ "${actual_digest%% *}" = "$history_digest" ] || fail 'Checksum riwayat perubahan seri tidak cocok.'
-elif [ "$require_history" = 1 ]; then
-  fail 'Cadangan tidak memiliki pembanding riwayat perubahan seri.'
-fi
+read_history() {
+  file=$1 title=$2 required=$3
+  if [ -e "$file" ] || [ -L "$file" ] || grep -Fq "$file" SHA256SUMS; then
+    [ -f "$file" ] && [ ! -L "$file" ] || fail "Berkas pembanding $title tidak tersedia."
+    history_digest=$(checksum "$file") || fail "Checksum $title tidak valid."
+    bytes=$(wc -c < "$file")
+    value=$(head -c 86 "$file")
+    [ "$bytes" -eq "$((${#value} + 1))" ] && [ "$bytes" -le 85 ] &&
+      printf '%s\n' "$value" | LC_ALL=C awk '
+        NR != 1 || $0 !~ /^(0|[1-9][0-9]*) [0-9a-f]+$/ || length($1) > 19 || length($2) != 64 { exit 1 }
+      ' || fail "Format pembanding $title tidak valid."
+    # Hash the value used for comparison, without reopening the file.
+    actual_digest=$(printf '%s\n' "$value" | sha256sum)
+    [ "${actual_digest%% *}" = "$history_digest" ] || fail "Checksum $title tidak cocok."
+    printf '%s' "$value"
+  elif [ "$required" = 1 ]; then
+    fail "Cadangan tidak memiliki pembanding $title."
+  fi
+}
+proof=$(read_history series-history.v1 'riwayat perubahan seri' "$require_history")
+midtrans_proof=$(read_history midtrans-history.v1 'riwayat Midtrans' "$require_midtrans")
 operations_proof=''
 if [ -e operations-history.v1 ] || [ -L operations-history.v1 ] || grep -q 'operations-history\.v1' SHA256SUMS; then
   [ -f operations-history.v1 ] && [ ! -L operations-history.v1 ] || fail 'Berkas pembanding riwayat DP dan WhatsApp tidak tersedia.'
@@ -204,6 +212,24 @@ EOF
   fi
   printf 'Permintaan cek DP: %s (%s)\n' "$requests" "$verification"
   printf 'Serah terima WhatsApp: %s (%s)\n' "$handovers" "$verification"
+fi
+
+midtrans=$(docker exec -i "$container" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres <<SQL
+$midtrans_sql
+\echo :midtrans
+SQL
+)
+case "$midtrans" in
+  missing) fail 'Tabel riwayat Midtrans hilang setelah migrasi.' ;;
+  '') fail 'Riwayat Midtrans tidak dapat diperiksa.' ;;
+esac
+if [ -n "$midtrans_proof" ]; then
+  [ "$midtrans" = "$midtrans_proof" ] || fail 'Riwayat Midtrans berbeda dari cadangan asal. Periksa hasil dan jadwal pemeriksaan.'
+  printf 'Pemeriksaan Midtrans: %s (isi terverifikasi)\n' "${midtrans%% *}"
+elif [ "$midtrans" = - ]; then
+  printf 'Pemeriksaan Midtrans: tidak tersedia\n'
+else
+  printf 'Pemeriksaan Midtrans: %s (tanpa pembanding)\n' "${midtrans%% *}"
 fi
 
 # Older archives predate several ledger tables. An absent figure is distinct from

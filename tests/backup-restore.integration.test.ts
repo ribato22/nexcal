@@ -145,16 +145,18 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     const operations = join(dir, "operations-history.v1");
     const emptyOperations = `0 ${digest("")} 0 ${digest("")}\n`;
     assert.equal(readFileSync(operations, "utf8"), emptyOperations);
+    const midtrans = join(dir, "midtrans-history.v1");
+    assert.equal(readFileSync(midtrans, "utf8"), emptyHistory);
     assert.equal(readFileSync(manifest, "utf8").replaceAll(" *", "  "),
       archiveEntry + digest(startTime) + "  backup-started-at.utc\n" + digest(emptyHistory) + "  series-history.v1\n" +
-      digest(emptyOperations) + "  operations-history.v1\n");
+      digest(emptyOperations) + "  operations-history.v1\n" + digest(emptyHistory) + "  midtrans-history.v1\n");
     const run = (...args: string[]) => runDrill(dir, ...args);
     try {
       const restored = run("1", "350000", "--paid-bookings", "1", "--receipts", "2", "--refunds", "1",
         "--refund-total", "175000", "--closings", "1", "--closing-variance", "-5000", "--reviews", "1",
         "--overpayment-reviews", "0", "--closed-overpayments", "0", "--net", "175000",
         "--expired-payment-reviews", "0", "--closed-expired-payments", "0", "--waitlist-entries", "0", "--series-visits", "0",
-        "--require-series-history", "--require-operations-history");
+        "--require-series-history", "--require-operations-history", "--require-midtrans-history");
       assert.equal(restored.status, 0, restored.stderr);
       assert.ok(restored.stdout.includes(startTime.trim()));
       assert.match(restored.stdout, /Jumlah reservasi: 1\b/);
@@ -166,6 +168,13 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
       }
 
       const validManifest = readFileSync(manifest, "utf8");
+      writeFileSync(midtrans, emptyHistory + "0\n");
+      assert.match(run().stderr, /Format pembanding riwayat Midtrans/);
+      writeFileSync(midtrans, "0 " + "0".repeat(64) + "\n");
+      assert.match(run().stderr, /Checksum riwayat Midtrans tidak cocok/);
+      rmSync(midtrans);
+      assert.match(run().stderr, /Berkas pembanding riwayat Midtrans tidak tersedia/);
+      writeFileSync(midtrans, emptyHistory);
       const withoutOperations = validManifest.split("\n").filter(line => !line.endsWith("operations-history.v1")).join("\n");
       const extraLine = emptyOperations + "0\n";
       writeFileSync(operations, extraLine);
@@ -180,13 +189,16 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
       assert.match(run().stderr, /Berkas pembanding riwayat DP dan WhatsApp tidak tersedia/);
       rmSync(metadata);
       rmSync(proof);
+      rmSync(midtrans);
       writeFileSync(manifest, archiveEntry);
+      assert.equal(run("--require-midtrans-history").status, 1);
       assert.equal(run("--require-operations-history").status, 1);
       // Gross still matches. The operator needs each difference, including the shortage's sign.
       const mismatched = run("1", "350000", "--receipts", "1", "--closing-variance", "5000", "--reviews", "2");
       assert.equal(mismatched.status, 1, mismatched.stderr);
       assert.match(mismatched.stdout, /Waktu modifikasi clinic.dump/);
       assert.match(mismatched.stdout, /Permintaan cek DP: 0 \(tanpa pembanding\)/);
+      assert.match(mismatched.stdout, /Pemeriksaan Midtrans: 0 \(tanpa pembanding\)/);
       assert.match(mismatched.stdout, /Serah terima WhatsApp: 0 \(tanpa pembanding\)/);
       assert.match(mismatched.stderr, /Jumlah kuitansi berbeda dari pembanding 1.*hasil pemulihan: 2/);
       assert.match(mismatched.stderr, /Total selisih asli tutup kas \(IDR\) berbeda dari pembanding 5000.*hasil pemulihan: -5000/);
@@ -415,7 +427,7 @@ test("series history survives backups and weekly monitoring detects omissions an
     assert.match(compatible.stdout, /tanpa pembanding/);
   });
 
-test("weekly restore detects missing or edited deposit reviews and WhatsApp handovers and recovers on a valid copy",
+test("weekly restore detects missing or edited Midtrans checks, deposit reviews and WhatsApp handovers and recovers on a valid copy",
   { skip: !hasShell }, async t => {
     const root = mkdtempSync(join(tmpdir(), "nexcal-operations-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -437,6 +449,11 @@ test("weekly restore detects missing or edited deposit reviews and WhatsApp hand
       id: "booking-privat", userId: owner.id, serviceTypeId: service.id, date: at(60), startTime: at(60), endTime: at(90),
       patientName: "Pasien Privat", patientPhone: "080000000000", status: "CANCELLED", paymentStatus: "FAILED",
       totalPrice: 350000, dpAmount: 175000, paymentGateway: "MIDTRANS", paymentDueAt: deadline, paymentExpiredAt: at(16),
+      paymentRefId: "checkout-privat", midtransNextCheckAt: at(1820),
+      midtransRecoveryChecks: { create: [
+        { attempt: 1, scheduledFor: at(25), startedAt: at(1800), finishedAt: at(1801), outcome: "UNAVAILABLE" },
+        { attempt: 2, scheduledFor: at(1805), startedAt: at(1805), outcome: "CHECKING" },
+      ] },
       depositReviewRequest: { create: {
         organizationId: clinic.id, requestedById: desk.id, requestedByName: desk.name, requestedAt: at(5),
         decisions: { create: { deadline, reviewedById: owner.id, reviewedByName: owner.name, reviewedAt: at(20), note } },
@@ -459,16 +476,29 @@ test("weekly restore detects missing or edited deposit reviews and WhatsApp hand
       { encoding: "utf8", env: source.env }).trim();
     const good = join(root, basename(published));
     const proof = "operations-history.v1";
+    const recovery = "midtrans-history.v1";
+    assert.match(readFileSync(join(good, recovery), "utf8"), /^2 [a-f0-9]{64}\n$/);
     assert.match(readFileSync(join(good, proof), "utf8"), /^1 [a-f0-9]{64} 2 [a-f0-9]{64}\n$/);
     const snapshot = snapshots(root, source);
     const altered = (name: string, ...args: string[]) => {
       // A readable dump and matching archive checksum, with the clinic's original independent proofs.
       const dir = snapshot(name, "--exclude-table-data=public.whatsapp_delivery_guard", ...args);
-      for (const file of ["backup-started-at.utc", "series-history.v1", proof]) cpSync(join(good, file), join(dir, file));
+      for (const file of ["backup-started-at.utc", "series-history.v1", proof, recovery]) cpSync(join(good, file), join(dir, file));
       const metadata = readFileSync(join(good, "SHA256SUMS"), "utf8").split("\n").filter(line => !line.endsWith("clinic.dump"));
       writeFileSync(join(dir, "SHA256SUMS"), readFileSync(join(dir, "SHA256SUMS"), "utf8") + metadata.join("\n"));
       return dir;
     };
+    const missingTable = altered("missing-checks-table", "--exclude-table=public.midtrans_recovery_checks");
+    const missingChecks = altered("missing-checks", "--exclude-table-data=public.midtrans_recovery_checks");
+    const attempt = { bookingId_attempt: { bookingId: booking.id, attempt: 1 } };
+    await db.midtransRecoveryCheck.update({ where: attempt, data: { outcome: "PAID" } });
+    const changedResult = altered("changed-result");
+    await db.midtransRecoveryCheck.update({ where: attempt, data: { outcome: "UNAVAILABLE", needsReview: true } });
+    const changedReview = altered("changed-review");
+    await db.midtransRecoveryCheck.update({ where: attempt, data: { needsReview: false } });
+    await db.booking.update({ where: { id: booking.id }, data: { midtransNextCheckAt: null } });
+    const lostRetry = altered("lost-retry");
+    await db.booking.update({ where: { id: booking.id }, data: { midtransNextCheckAt: at(1820) } });
     const missingRequest = altered("missing-request", "--exclude-table-data=public.deposit_request_decisions",
       "--exclude-table-data=public.deposit_review_requests");
     const missingDecision = altered("missing-decision", "--exclude-table-data=public.deposit_request_decisions");
@@ -492,7 +522,8 @@ test("weekly restore detects missing or edited deposit reviews and WhatsApp hand
     await db.$disconnect();
     execFileSync("docker", ["stop", "--timeout", "5", source.name]);
 
-    const strict = ["1", "0", "--receipts", "0", "--require-series-history", "--require-operations-history"];
+    const strict = ["1", "0", "--receipts", "0", "--require-series-history", "--require-operations-history", "--require-midtrans-history"];
+    const mt = /riwayat Midtrans/i;
     const copies = join(root, "copies");
     const state = join(root, "state");
     const dp = /riwayat pemeriksaan DP/i;
@@ -502,7 +533,8 @@ test("weekly restore detects missing or edited deposit reviews and WhatsApp hand
     let index = 0;
     for (const [dir, error] of [
       [good, null], [changedEligibility, dp], [missingRequest, dp], [missingDecision, dp], [changedRequest, dp], [changedDecision, dp],
-      [changedOutcome, wa], [changedEvent, wa], [missingEvent, wa], [good, null],
+      [changedOutcome, wa], [changedEvent, wa], [missingEvent, wa], [missingTable, mt], [missingChecks, mt],
+      [changedResult, mt], [changedReview, mt], [lostRetry, mt], [good, null],
     ] as const) {
       const expected = error ? 1 : 0;
       let result;
@@ -527,6 +559,7 @@ test("weekly restore detects missing or edited deposit reviews and WhatsApp hand
           assert.equal(report.weekly.state, error ? "failed" : "success");
           assert.equal(report.weekly.lastSuccessAt, lastSuccess);
           assert.equal(report.weekly.operationsVerified, !error);
+          assert.equal(report.weekly.midtransVerified, !error);
       } else {
         result = runDrill(dir, ...strict);
       }
@@ -537,6 +570,7 @@ test("weekly restore detects missing or edited deposit reviews and WhatsApp hand
         assert.doesNotMatch(result.stdout, /Latihan pemulihan berhasil/);
       } else {
         assert.match(result.stdout, /Permintaan cek DP: 1 \(isi terverifikasi\)/);
+        assert.match(result.stdout, /Pemeriksaan Midtrans: 2 \(isi terverifikasi\)/);
         assert.match(result.stdout, /Serah terima WhatsApp: 2 \(isi terverifikasi\)/);
         assert.match(result.stdout, /Latihan pemulihan berhasil/);
       }

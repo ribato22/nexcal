@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.35.1
+
+- Uji pemulihan mingguan kini membandingkan riwayat pemeriksaan Midtrans dan jadwal percobaan berikutnya dengan cadangan asal. Perubahan hasil, waktu atau tanda perlu ditinjau membuat uji gagal meskipun jumlah catatan tetap sama.
+- **Kesehatan sistem** menampilkan **Riwayat belum terverifikasi** jika laporan lama belum memuat bukti pemeriksaan Midtrans. Arsip lama tetap bisa dipulihkan.
+- Tanpa migrasi database. [Perbarui penerima laporan dan skrip pemulihan](https://github.com/ribato22/nexcal/blob/v2.35.1/docs/upgrades.md#upgrade-from-2350-to-2351) sebelum mengaktifkan cadangan baru.
+
 ## 2.35.0
 
 - Setelah server aktif kembali, NexCal memeriksa pesanan Midtrans yang jadwal pemeriksaannya terlewat, sekalipun batas 24 jam sudah berlalu. DP terverifikasi masuk sekali. Reservasi kedaluwarsa tetap dibatalkan dan jadwal pasien pengganti tetap aman.

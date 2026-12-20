@@ -9,7 +9,7 @@ const now = Date.parse("2026-12-14T12:00:00Z");
 const hour = 3600000;
 const ago = (hours: number) => new Date(now - hours * hour).toISOString();
 const success = (hours: number) => ({
-  state: "success", at: ago(hours), lastSuccessAt: ago(hours), operationsVerified: true,
+  state: "success", at: ago(hours), lastSuccessAt: ago(hours), operationsVerified: true, midtransVerified: true,
 });
 const copy = { state: "ok", startedAt: ago(1) };
 const weekly = success(18);
@@ -41,6 +41,9 @@ test("the owner sees independent restore, copy and report ages even when the rep
   await check(["disconnected", "disconnected"], { unavailable: true });
   await check(["failed", "success"], { ...report, copy: { state: "failed", startedAt: null } });
   await check(["ok", "unverified"], { ...report, weekly: { ...weekly, operationsVerified: false } });
+  await check(["ok", "unverified"], { ...report, weekly: { ...weekly, midtransVerified: false } });
+  // Reports from v2.35.0 only cover desk requests and WhatsApp handoffs.
+  await check(["ok", "unverified"], { ...report, weekly: { ...weekly, midtransVerified: undefined } });
   for (const state of ["failed", "interrupted", "running"]) {
     const result = await check(["stale", state], { ...report, copy: { ...copy, startedAt: ago(27) },
       weekly: { state, at: ago(1), lastSuccessAt: ago(48), operationsVerified: false } });
@@ -56,6 +59,8 @@ test("the owner sees independent restore, copy and report ages even when the rep
     { ...report, copy: { ...copy, startedAt: null } }, { ...report, copy: { ...copy, state: "failed" } },
     { ...report, weekly: { ...weekly, lastSuccessAt: ago(24) } },
     { ...report, weekly: { ...weekly, state: "failed" } },
+    { ...report, weekly: { ...weekly, state: "failed", operationsVerified: false } },
+    { ...report, weekly: { ...weekly, midtransVerified: "PRIVATE" } },
     { ...report, weekly: { ...weekly, state: "running", operationsVerified: false, lastSuccessAt: ago(1) } },
     { ...report, weekly: success(-1) }, { ...report, weekly: { ...weekly, path: "PRIVATE" } },
     { ...report, private: "PRIVATE" },

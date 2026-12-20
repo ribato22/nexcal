@@ -37,7 +37,8 @@ def copy_report(root):
 
 
 def weekly_report(directory):
-    empty = {"state": "unknown", "at": None, "lastSuccessAt": None, "operationsVerified": False}
+    empty = {"state": "unknown", "at": None, "lastSuccessAt": None,
+             "operationsVerified": False, "midtransVerified": False}
     try:
         try:
             lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -58,7 +59,8 @@ def weekly_report(directory):
         if success is not None and timestamp(success) > at:
             raise ValueError("invalid order")
         return {"state": outcome, "at": at, "lastSuccessAt": success,
-                "operationsVerified": outcome == "success" and record.get("operations_verified", False)}
+                "operationsVerified": outcome == "success" and record.get("operations_verified", False),
+                "midtransVerified": outcome == "success" and record.get("midtrans_verified", False)}
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return {**empty, "state": "invalid"}
 
