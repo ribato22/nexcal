@@ -159,6 +159,39 @@ function restoreFixtureBackup(expected) {
   } finally { rmSync(backups, { recursive: true, force: true }); }
 }
 
+async function requestDepositReview(ownerPage, id) {
+  const desk = await browser.newContext({ timezoneId: "Asia/Jakarta", locale: "id-ID" });
+  try {
+    const page = await openAccount(desk, receptionistLogin);
+    const actor = await account(desk);
+    assert.equal(actor.role, "RECEPTIONIST");
+    await page.goto(origin + "/admin/bookings?visit=" + id);
+    const detail = page.getByRole("dialog", { name: "Detail reservasi" });
+    await detail.getByRole("heading", { name: "Simulasi otomatis" }).waitFor();
+    await detail.getByRole("button", { name: "Tandai untuk pemilik", exact: true }).click();
+    await detail.getByText(/Menunggu pemilik/).waitFor();
+    const read = () => JSON.parse(sql("SELECT coalesce(json_agg(d), '[]') FROM deposit_review_requests d"));
+    const requests = read();
+    assert.deepEqual(requests.map(d => [d.booking_id, d.organization_id, d.requested_by_id, d.requested_by_name]),
+      [[id, actor.organizationId, actor.id, actor.name]]);
+    assert.ok(requests[0].requested_at);
+    const tasks = ownerPage.getByRole("link", { name: /Permintaan cek DP|Periksa status DP/ });
+    async function openTasks() {
+      await ownerPage.goto(origin + "/admin/today");
+      await ownerPage.getByRole("heading", { name: "Hari ini", exact: true }).waitFor();
+    }
+    await openTasks();
+    assert.equal(await tasks.count(), 1);
+    assert.match(await tasks.innerText(), /Permintaan cek DP/);
+    assert.equal(await tasks.getAttribute("href"), "/admin/bookings?visit=" + id);
+    return async () => {
+      assert.deepEqual(read(), requests);
+      await openTasks();
+      assert.equal(await tasks.count(), 0);
+    };
+  } finally { await desk.close(); }
+}
+
 async function checkDailyDeposit(page, practitioner, id, pending) {
   const api = origin + "/api/admin/today";
   assert.equal((await practitioner.request.get(api)).status(), 403);
@@ -525,7 +558,8 @@ async function openAccount(context, email, secret = password) {
   await page.getByLabel("Email", { exact: true }).fill(email);
   await page.getByLabel("Kata sandi", { exact: true }).fill(secret);
   await page.getByRole("button", { name: "Masuk", exact: true }).click();
-  await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+  const heading = email === receptionistLogin ? "Reservasi" : "Dashboard";
+  await page.getByRole("heading", { name: heading, exact: true }).waitFor();
   return page;
 }
 
@@ -933,6 +967,7 @@ try {
     "2.28.0": { next: "2.28.1", migrations: [] },
     "2.28.1": { next: "2.29.0", migrations: ["20261215210000_whatsapp_handling"] },
     "2.29.0": { next: "2.30.0", migrations: [] },
+    "2.30.0": { next: "2.31.0", migrations: ["20261216010000_deposit_review_requests"] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -947,7 +982,8 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkToday = before.version === "2.29.0";
+  const checkDepositRequest = before.version === "2.30.0";
+  const checkToday = before.version === "2.29.0" || checkDepositRequest;
   const checkSeriesManagement = checkToday || ["2.24.0", "2.25.0", "2.25.1", "2.26.0", "2.27.0", "2.27.1", "2.28.0", "2.28.1"].includes(before.version);
   const hasWaitingList = checkSeriesManagement || ["2.22.0", "2.22.1", "2.23.0", "2.23.1"].includes(before.version);
   const checkClinicOperations = before.version === "2.21.0" || hasWaitingList;
@@ -972,6 +1008,8 @@ try {
         midtransServerKey:"SB-Mid-server-upgrade-fixture",midtransSignatureSecretKey:"upgrade-signature-fixture"}});
       const hashedPassword = await require("bcryptjs").hash(process.env.FIXTURE_PASSWORD,4);
       await db.user.create({data:{name:"Kasir Simulasi",email:${JSON.stringify(login)},role:"OWNER",hashedPassword,organizationId:org.id}});
+      if (${checkDepositRequest}) await db.user.create({data:{name:"Resepsionis Simulasi",email:${JSON.stringify(receptionistLogin)},
+        role:"RECEPTIONIST",hashedPassword,organizationId:org.id}});
       const user = await db.user.create({data:{name:${JSON.stringify(practitionerName)},email:${JSON.stringify(practitionerLogin)},
         role:"STAFF",hashedPassword,organizationId:org.id}});
       const svc = await db.serviceType.create({data:{userId:user.id,name:"Konsultasi Simulasi",price:350000,duration:30,dpPercentage:${simulateCheckout || overpayment ? 50 : 0}}});
@@ -1142,7 +1180,8 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
-  const checkHandling = ["2.29.0", "2.30.0"].includes(after.version);
+  const checkHandling = ["2.29.0", "2.30.0", "2.31.0"].includes(after.version);
+  if (checkDepositRequest) assert.equal(sql("SELECT count(*) FROM deposit_review_requests"), "0");
   if (checkHandling || ["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
     assert.equal(sql("SELECT count(*) FROM whatsapp_restored_pending"), "0", "A live upgrade must keep pending messages active");
@@ -1288,8 +1327,10 @@ try {
     assert.equal(sql("SELECT count(*) FROM users WHERE role = 'STAFF' AND deactivated_at IS NOT NULL"), "1");
   }
   console.log(JSON.stringify({ phase: "after-retries-and-restart", ...snapshot(bookingCount), reports: grossExport, addedMigrations: added, ...migrated }));
+  let verifyRestoredRequest;
   if (closedBeforeUpgrade) {
     if (checkToday) await checkDailyDeposit(reportPage, practitionerContext, missedId, true);
+    const verifyClosedRequest = checkDepositRequest && await requestDepositReview(reportPage, missedId);
     // Speed up the persisted retry, then enable the production worker on restart.
     // No callback or owner status check is allowed before the receipt appears.
     assert.equal(sql(`SELECT payment_status, midtrans_next_check_at IS NOT NULL,
@@ -1309,6 +1350,15 @@ try {
     await Promise.all([callback(missedId), callback(missedId)]);
     assert.equal(result(), recovered);
     if (checkToday) await checkDailyDeposit(reportPage, practitionerContext, missedId, false);
+    if (verifyClosedRequest) {
+      await verifyClosedRequest();
+      verifyRestoredRequest = async () => {
+        assert.equal(result(), recovered);
+        await verifyClosedRequest();
+        console.log(JSON.stringify({ phase: "recovered-deposit-request", requests: 1, open: 0, receipts: 1,
+          amount: 175000, sameReceipt: true, sameRequest: true }));
+      };
+    }
     assert.deepEqual(snapshot(bookingCount), baseline);
     assert.deepEqual(lateDepositLedger(refundSource), latePaid);
     assert.deepEqual(readOwnerReview(originalOwner), closedReview);
@@ -1374,6 +1424,7 @@ try {
     const checkHandoff = checkHandling && await prepareWhatsAppHandoff(reportPage, originalOwner.id);
     await verifyUpgradedSeriesBackup(baseline, boot);
     if (checkHandoff) await checkHandoff();
+    if (verifyRestoredRequest) await verifyRestoredRequest();
   }
 } finally {
   try { await browser?.close(); }

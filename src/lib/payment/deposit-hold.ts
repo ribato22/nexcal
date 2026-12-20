@@ -13,6 +13,14 @@ export function withinDepositWindow(): Prisma.BookingWhereInput {
   return { OR: [{ paymentDueAt: null }, { paymentGateway: null }, { NOT: expiredDepositWhere() }] };
 }
 
+// One source of truth for the desk, the owner and the final write under the payment lock.
+export function pendingMidtransDeposit(booking: Pick<Booking, "status" | "paymentGateway" | "paymentStatus" |
+  "dpAmount" | "totalPrice" | "paymentDueAt" | "legacyPaymentReview">, receiptCount: number, now: Date) {
+  return booking.paymentGateway === "MIDTRANS" && booking.status === "PENDING" && booking.paymentStatus === "UNPAID" &&
+    !booking.legacyPaymentReview && receiptCount === 0 && booking.dpAmount > 0 && booking.dpAmount < booking.totalPrice &&
+    (!booking.paymentDueAt || booking.paymentDueAt > now);
+}
+
 export function expireDepositHolds(db: Prisma.TransactionClient, scope: { userId: string } | { managementToken: string } | Record<string, never>) {
   return db.booking.updateMany({
     where: { ...scope, ...expiredDepositWhere() },

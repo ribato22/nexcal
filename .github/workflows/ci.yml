@@ -50,12 +50,14 @@ jobs:
       - run: npm run test:clinic
       - run: node --import tsx --test tests/notification-center.integration.test.ts
       - run: node --import tsx --test --test-concurrency=1 tests/desk-today.integration.test.ts tests/desk-openings.integration.test.ts
+      - run: node --import tsx --test tests/deposit-request.integration.test.ts
       - run: node --import tsx --test tests/booking-transfer.integration.test.ts
       - run: node --import tsx --test tests/first-booking-browser.test.ts
       - run: npm run test:booking-browser
       - run: npm run test:clinic-browser
       - run: node --import tsx --test tests/notification-center.browser.test.ts
       - run: node --import tsx --test tests/desk-today.browser.test.ts
+      - run: node --import tsx --test tests/deposit-request.browser.test.ts
       - run: node --import tsx --test tests/receptionist-browser.test.ts
       - run: node --import tsx --test tests/patient-schedule-review.browser.test.ts
       - run: node --import tsx --test tests/staff-status-review.browser.test.ts
@@ -187,9 +189,9 @@ jobs:
         run: node --test tests/clinic-recovery.docker.test.mjs
       - name: Verify five consecutive upgrades and restored clinic histories
         env:
-          PREVIOUS_VERSION: '2.29.0'
-          PREVIOUS_REVISION: 6f7a5d999a194d2dd62497ddf9c1e2e0a86d9f6d
-          PREVIOUS_ARCHIVE_SHA256: 6172e45342a198d57c23c33585d766f22d12a57475b5956ed89aa2cd0c86e3d0
+          PREVIOUS_VERSION: '2.30.0'
+          PREVIOUS_REVISION: 0186970656aa1e23039f3b1c4e81218bbe035eae
+          PREVIOUS_ARCHIVE_SHA256: 6c90b7ca0fdc2c43f340b602fe9adf82f6798e963ece12779e1020cf458f03e4
         shell: bash
         run: |
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"

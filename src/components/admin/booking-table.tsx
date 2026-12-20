@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { checkMidtransStatusAction, closeExpiredDepositAction, closeOverpaymentAction, updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
+import { checkMidtransStatusAction, closeExpiredDepositAction, closeOverpaymentAction, updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, requestDepositReviewAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
 import { PaymentDetails, formatRupiah } from "@/components/booking/payment-details";
 import { format } from "date-fns";
 import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
@@ -87,6 +87,59 @@ function WhatsAppReminder({ booking, timeZone }: { booking: BookingWithService; 
     "Waktu pengiriman sudah lewat."
   }</p></>;
   return <strong>{booking.status === "PENDING" ? "Menunggu konfirmasi" : "Tidak terjadwal"}</strong>;
+}
+
+function DepositReview({ booking, timeZone, reception }: {
+  booking: BookingWithService; timeZone: string; reception: boolean;
+}) {
+  const router = useRouter();
+  const [sending, start] = useTransition();
+  const [error, setError] = useState("");
+  const request = booking.depositReviewRequest;
+  const pending = request?.state === "pending";
+  useEffect(() => {
+    if (!pending) return;
+    const refresh = () => { if (!document.hidden && navigator.onLine) router.refresh(); };
+    const timer = window.setInterval(refresh, 20_000);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("online", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("online", refresh);
+    };
+  }, [pending, router]);
+
+  if (request) return <div className="mt-3 border-t border-[var(--nc-line)] pt-3" role="status">
+    <strong>{pending ? (reception ? "Menunggu pemilik" : "Permintaan cek DP")
+      : request.state === "received" ? "Pemeriksaan selesai · DP tercatat" : "Permintaan cek DP ditutup"}</strong>
+    <p>{request.requestedByName} menandai DP pada {reminderTimestamp(request.requestedAt, timeZone)}.</p>
+  </div>;
+  if (!reception || !booking.canRequestDepositReview) return null;
+
+  function mark() {
+    setError("");
+    start(async () => {
+      try {
+        const result = await requestDepositReviewAction({
+          bookingId: booking.id, scheduleRevision: booking.scheduleRevision, dpAmount: booking.dpAmount,
+        });
+        if (!result.success) {
+          setError(result.error);
+          router.refresh();
+        }
+      } catch {
+        setError("Permintaan belum terkonfirmasi. Periksa koneksi lalu coba lagi.");
+      }
+    });
+  }
+  return <div className="mt-3 border-t border-[var(--nc-line)] pt-3">
+    <p>Pasien sudah membayar DP? Minta pemilik memeriksanya. Penandaan ini tidak mengubah saldo.</p>
+    <button type="button" className="ops-detail-trigger disabled:opacity-60" disabled={sending} onClick={mark}>
+      {sending ? "Menandai…" : "Tandai untuk pemilik"}
+    </button>
+    {error && <p role="alert">{error}</p>}
+  </div>;
 }
 
 function MidtransStatusCheck({ booking, keepInDetail }: {
@@ -225,7 +278,8 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
   const dayLabel = visitDay.format(booking.startTime);
   const timeLabel = `${formatBookingTime(booking.startTime, timeZone)} – ${formatBookingTime(booking.endTime, timeZone)} ${timeZone}`;
   const reminder = booking.whatsappReminder;
-  const reviewFirst = keepCheckedInDetail && booking.amountReceived > booking.totalPrice;
+  const reviewFirst = booking.canRequestDepositReview || !!booking.depositReviewRequest ||
+    (keepCheckedInDetail && booking.amountReceived > booking.totalPrice);
   const scheduleForm = onRescheduled && booking.canRescheduleAtDesk && (
     <section><h3>Jadwalkan ulang</h3><ReceptionReschedule id={booking.id} startTime={booking.startTime} timeZone={timeZone}
       scheduleRevision={booking.scheduleRevision} scheduleLabel={`${dayLabel}, pukul ${timeLabel}`}
@@ -264,6 +318,7 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
       </section>
       {!reviewFirst && scheduleForm}
       <section><h3>Pembayaran</h3><PaymentDetails booking={booking} />
+        {(reception || keepCheckedInDetail) && <DepositReview booking={booking} timeZone={timeZone} reception={reception} />}
         {keepCheckedInDetail && booking.paymentGateway === "MIDTRANS" && booking.paymentStatus !== "REFUNDED" && <>
           <MidtransCheckoutLink booking={booking} keepInDetail={keepCheckedInDetail} />
           <MidtransStatusCheck booking={booking} keepInDetail={keepCheckedInDetail} />
