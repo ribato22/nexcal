@@ -154,10 +154,11 @@ async def weekly(work):
     rule = rule.replace("/var/lib/nexcal/weekly-restore", str(state))
     assert subprocess.run(run).returncode != 0
     (archive / "restore-succeeds").touch()
-    history = archive / "series-history.v1"
-    history.symlink_to("clinic.dump")
-    assert subprocess.run(run).returncode != 0
-    history.unlink()
+    for name in ("series-history.v1", "operations-history.v1"):
+        history = archive / name
+        history.symlink_to("clinic.dump")
+        assert subprocess.run(run).returncode != 0
+        history.unlink()
     async with monitor(work, rule) as (inbox, _):
         await inbox.expect("Status failed", "Uji pulih gagal")
         await inbox.expect_no_repeat()

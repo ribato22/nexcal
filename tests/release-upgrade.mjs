@@ -148,6 +148,10 @@ function restoreFixtureBackup(expected) {
   try {
     const published = operator("backup.sh", [backups, ...composeArgs.slice(1)]);
     const archive = join(backups, basename(published));
+    if (expected.includes("--require-operations-history")) {
+      const operations = readFileSync(join(archive, "operations-history.v1"), "utf8");
+      assert.match(operations, /^2 [0-9a-f]{64} 3 [0-9a-f]{64}\n$/);
+    }
     const summary = operator("restore-drill.sh", [archive, ...expected]);
     console.log(summary);
     // Open the same archive with the candidate application in a separate database.
@@ -287,7 +291,7 @@ async function prepareWhatsAppHandoff(page, ownerId) {
   };
 }
 
-async function verifyUpgradedSeriesBackup(baseline, boot, bookingCount) {
+async function verifyUpgradedSeriesBackup(baseline, boot, bookingCount, checkOperationsHistory) {
   const visits = weeklyVisits();
   const history = seriesAudit();
   assert.equal(visits.length, 2);
@@ -295,7 +299,8 @@ async function verifyUpgradedSeriesBackup(baseline, boot, bookingCount) {
   // Whole-clinic totals include the additional overpayment and missed deposit fixtures.
   // Compare the original booking independently, down to both receipt IDs and times.
   const recovered = restoreFixtureBackup([String(bookingCount), "1050000", "--receipts", "5", "--refunds", "1",
-    "--net", "875000", "--series-visits", "2", "--waitlist-entries", "2", "--require-series-history"]);
+    "--net", "875000", "--series-visits", "2", "--waitlist-entries", "2", "--require-series-history",
+    ...(checkOperationsHistory ? ["--require-operations-history"] : [])]);
   env.POSTGRES_DB = recovered;
   boot();
   await waitForPublicWebhook();
@@ -995,6 +1000,7 @@ try {
     "2.29.0": { next: "2.30.0", migrations: [] },
     "2.30.0": { next: "2.31.0", migrations: ["20261216010000_deposit_review_requests"] },
     "2.31.0": { next: "2.32.0", migrations: ["20261220010000_deposit_request_decisions"] },
+    "2.32.0": { next: "2.32.1", migrations: [] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -1009,7 +1015,8 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkExpiredRequest = before.version === "2.31.0";
+  const checkOperationsHistory = before.version === "2.32.0";
+  const checkExpiredRequest = before.version === "2.31.0" || checkOperationsHistory;
   const checkDepositRequest = before.version === "2.30.0" || checkExpiredRequest;
   const checkToday = before.version === "2.29.0" || checkDepositRequest;
   const checkSeriesManagement = checkToday || ["2.24.0", "2.25.0", "2.25.1", "2.26.0", "2.27.0", "2.27.1", "2.28.0", "2.28.1"].includes(before.version);
@@ -1179,7 +1186,7 @@ try {
       })().finally(() => db.$disconnect());
     `);
     if (checkExpiredRequest) {
-      // The old UI stops showing this real receptionist request once the hold expires.
+      // Keep one real receptionist request open across expiry, upgrade and recovery.
       const id = "upgrade-expired-request";
       issueOrder(id, "Simulasi kedaluwarsa", "0000000003");
       expiredRequest = await markDepositForOwner(id, "Simulasi kedaluwarsa");
@@ -1221,7 +1228,7 @@ try {
   assert.deepEqual(after.migrations, migrationsInImage);
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
-  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0"].includes(after.version);
+  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1"].includes(after.version);
   if (checkDepositRequest) assert.equal(sql("SELECT count(*) FROM deposit_review_requests"), expiredRequest ? "1" : "0");
   if (checkHandling || ["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
@@ -1464,7 +1471,7 @@ try {
   }
   if (checkSeriesManagement) {
     const checkHandoff = checkHandling && await prepareWhatsAppHandoff(reportPage, originalOwner.id);
-    await verifyUpgradedSeriesBackup(baseline, boot, bookingCount);
+    await verifyUpgradedSeriesBackup(baseline, boot, bookingCount, checkOperationsHistory);
     if (checkHandoff) await checkHandoff();
     if (verifyRestoredRequest) await verifyRestoredRequest();
     if (expiredRequest) await verifyExpiredRequest(reportPage, expiredRequest, missedId, "recovered-expired-request");

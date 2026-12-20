@@ -20,9 +20,13 @@ Untuk instalasi dengan nama proyek, file lingkungan, atau file Compose khusus, t
 sh scripts/backup.sh "$HOME/nexcal-backups" -p nexcal-demo --env-file .env -f docker-compose.prod.yml -f docker-compose.image.yml
 ```
 
-Saat berhasil, skrip mencetak satu path direktori privat berisi `clinic.dump`, `backup-started-at.utc`, dan `SHA256SUMS`. Jika tabel riwayat seri tersedia, direktori juga memuat `series-history.v1`. Salin seluruh direktori. Setiap eksekusi membuat direktori baru. Jika database tidak dapat dibaca atau arsip gagal diperiksa, perintah berakhir dengan kode galat. Untuk membuktikan arsip bisa dipulihkan, gunakan perintah uji pulih di bawah.
+Saat berhasil, skrip mencetak lokasi direktori privat berisi `clinic.dump`, `backup-started-at.utc` dan `SHA256SUMS`. Salin seluruh direktori, termasuk `series-history.v1` dan `operations-history.v1` jika skema klinik mendukungnya. Setiap eksekusi membuat direktori baru. Jika database tidak dapat dibaca atau arsip gagal diperiksa, perintah berakhir dengan kode galat. Untuk membuktikan arsip bisa dipulihkan, gunakan perintah uji pulih di bawah.
 
-**Urutan pembaruan untuk instalasi lama.** Perbarui dahulu `pull-backups.py`, `check-backup.sh`, `weekly-restore.py` dan `restore-drill.sh` di server pemulihan. Pasang `series-history.sql` di samping `restore-drill.sh`. Penarik SSH lama akan menolak entri tambahan di manifest. Setelah itu, perbarui `check-backup.sh` dan `backup.sh` di server klinik, lalu letakkan `series-history.sql` di samping `backup.sh`. Kedua skrip memakai kueri yang sama. Tidak perlu memperbarui image aplikasi untuk memasang pemeriksaan ini.
+**Urutan pembaruan untuk instalasi lama.** Penarik SSH lama akan menolak entri tambahan di manifest. Klinik v2.32.0 dapat memperbarui skrip tanpa migrasi atau penggantian image aplikasi.
+
+1. Di server pemulihan, perbarui `pull-backups.py`, `check-backup.sh`, `weekly-restore.py` dan `restore-drill.sh`. Pasang `series-history.sql` dan `operations-history.sql` di samping `restore-drill.sh`.
+2. Di server klinik, perbarui `check-backup.sh` dan `backup.sh`. Letakkan kedua berkas SQL yang sama di samping `backup.sh`.
+3. Buat dan salin cadangan baru. Setelah uji pulih menunjukkan **isi terverifikasi** untuk DP dan WhatsApp, aktifkan `--require-operations-history` pada [jadwal mingguan](#jadwalkan-uji-pulih-mingguan).
 
 Untuk menjadwalkan backup harian pukul 02.00 menurut waktu server, sesuaikan path berikut lalu masukkan ke crontab akun operator. Sertakan opsi Compose instalasi Anda bila diperlukan.
 
@@ -43,6 +47,7 @@ setfacl -m u:nexcal-backup-read:rx /srv/nexcal-backups
 snapshot=$(sh scripts/backup.sh /srv/nexcal-backups) &&
   setfacl -m u:nexcal-backup-read:r-- "$snapshot/clinic.dump" "$snapshot/backup-started-at.utc" "$snapshot/SHA256SUMS" &&
   { [ ! -f "$snapshot/series-history.v1" ] || setfacl -m u:nexcal-backup-read:r-- "$snapshot/series-history.v1"; } &&
+  { [ ! -f "$snapshot/operations-history.v1" ] || setfacl -m u:nexcal-backup-read:r-- "$snapshot/operations-history.v1"; } &&
   setfacl -m u:nexcal-backup-read:rx "$snapshot"
 ```
 
@@ -242,6 +247,23 @@ sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 1 1750
 
 Tanpa pembanding pun, uji gagal jika riwayat penutupan hilang dari pembayaran kedaluwarsa yang sudah berstatus **Dikembalikan**, kasus dibuka kembali tanpa sengketa, atau pengembalian salah kuitansi meski total neto klinik cocok.
 
+### Periksa tugas DP dan serah terima WhatsApp
+
+Sejak skrip v2.32.1, `backup.sh` membaca snapshot PostgreSQL yang sama dengan `pg_dump` pada klinik berskema v2.32.0 atau lebih baru. Berkas `operations-history.v1` memuat dua jumlah dan dua sidik jari SHA-256. Nama, nomor telepon, ID dan isi catatan tetap berada di dalam database dan arsip. Setelah pemulihan, skrip menghitung ulang kedua riwayat dan membandingkannya dengan sumber.
+
+| Hasil uji | Yang dihitung | Isi yang ikut diperiksa |
+| --- | --- | --- |
+| Permintaan cek DP | Permintaan resepsionis | Klinik, reservasi, nominal, status, tenggat, petugas, keputusan dan catatan pemilik, termasuk penutupan DP terlambat yang terkait |
+| Serah terima WhatsApp | Peristiwa ambil, lepas dan alih tugas | Urutan peristiwa, reservasi, petugas, masa penanganan, alasan serta hasil tindak lanjut |
+
+Uji gagal jika isi berubah meskipun jumlahnya sama dan checksum arsip cocok. Keluaran menunjukkan riwayat yang berbeda. Simpan salinan terakhir yang lolos, periksa data sumber, lalu buat dan salin cadangan baru. Jangan membuat pembanding dari hasil pemulihan yang gagal. Pembanding tidak mendeteksi kehilangan sebelum snapshot diambil atau penggantian serentak arsip, pembanding dan manifest.
+
+```sh
+sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN" --require-operations-history
+```
+
+Jika pembanding atau entri manifestnya ada, skrip selalu memeriksa keduanya. Opsi di atas mewajibkan keduanya sekalipun hilang bersamaan. Untuk memeriksa arsip lama secara manual, hilangkan opsi itu. Hasil **tanpa pembanding** berarti data tersedia tanpa bukti dari sumber. **Tidak tersedia** berarti skema lama belum mendukung pemeriksaan ini. Hanya **isi terverifikasi** yang menunjukkan kecocokan, termasuk saat jumlahnya nol.
+
 ### Periksa daftar tunggu dan kunjungan berulang
 
 Sejak v2.25.0, perubahan melalui **Kelola seri** tersimpan di tabel `series_changes`. Setelah memulihkan cadangan, buka **Reservasi → Detail reservasi → Riwayat perubahan seri** pada kunjungan yang diubah. Cocokkan waktu asal, waktu baru atau alasan pembatalan, petugas, dan waktu persetujuan. Pada reservasi awal, bandingkan ID kuitansi, sumber, nominal, dan sisa pembayaran dengan catatan sebelum pemulihan. Cadangan v2.24.0 belum memuat tabel riwayat.
@@ -279,12 +301,20 @@ Pilih akun lokal yang dapat membaca salinan dan sudah bisa menjalankan Docker un
 sudo install -D -m 0755 scripts/weekly-restore.py /usr/local/lib/nexcal/weekly-restore.py
 sudo install -m 0755 scripts/restore-drill.sh /usr/local/lib/nexcal/restore-drill.sh
 sudo install -m 0644 scripts/series-history.sql /usr/local/lib/nexcal/series-history.sql
+sudo install -m 0644 scripts/operations-history.sql /usr/local/lib/nexcal/operations-history.sql
 sudo install -d -m 0700 -o nexcal-recovery /var/lib/nexcal/weekly-restore
 sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py run /srv/cadangan/klinik /var/lib/nexcal/weekly-restore
 sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py check /var/lib/nexcal/weekly-restore
 ```
 
-Jika uji mingguan sudah terpasang, ikuti urutan pembaruan di awal panduan lalu uji dengan `run` dan `check`. Perintah `run` meneruskan opsi pembanding setelah direktori status ke `restore-drill.sh`. Gunakan angka pembanding hanya untuk cadangan yang isinya sudah diketahui. Biarkan jadwal cron berjalan tanpa angka tetap karena transaksi klinik terus berubah.
+Jika uji mingguan sudah terpasang, ikuti urutan pembaruan di awal panduan. Perintah `run` meneruskan opsi setelah direktori status ke `restore-drill.sh`. Contoh cron mewajibkan pembanding DP dan WhatsApp. Pasang setelah menerima salinan baru yang memuat `operations-history.v1`. Pertahankan `--require-series-history` jika sudah aktif. Hindari angka tetap pada jadwal karena transaksi terus berubah.
+
+Ketika salinan terbaru gagal, `check` melaporkan kegagalan meskipun salinan sebelumnya lolos. Setelah salinan pengganti tiba, ulangi kedua perintah berikut atau tunggu jadwal mingguan. Status kembali sehat setelah salinan terbaru berhasil dipulihkan dan diperiksa.
+
+```sh
+sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py run /srv/cadangan/klinik /var/lib/nexcal/weekly-restore --require-operations-history
+sudo -Hu nexcal-recovery /usr/bin/python3 /usr/local/lib/nexcal/weekly-restore.py check /var/lib/nexcal/weekly-restore
+```
 
 Periksa hasil percobaan pertama, nama cadangan, waktu UTC dan durasinya. Jika latihan gagal, lihat keluaran perintah `run` untuk pesan dari Docker atau PostgreSQL. Pilih jadwal, akun dan jalur yang sesuai pada [contoh cron](../deploy/cron/nexcal-weekly-restore). Untuk mengaktifkan email, sesuaikan alamat pengelola dan direktori status pada [aturan Monit](../deploy/monit/nexcal-weekly-restore). Gunakan relay SMTP yang sama dengan [peringatan cadangan](#peringatan-email-untuk-pengelola).
 
