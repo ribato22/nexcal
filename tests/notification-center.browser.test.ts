@@ -110,6 +110,9 @@ test("two receptionists hand over WhatsApp across midnight, takeover and disconn
     return page;
   }
 
+  // Issue both sessions at the start of the simulated shift. A jump from the real
+  // clock just after midnight to the following 00.20 can exceed the 24-hour session.
+  await setClinicTime(-1);
   const desktop = await openQueue(morning.email, false);
   const mobile = await openQueue(desk.email, true);
   const views = [desktop, mobile];
@@ -160,7 +163,6 @@ test("two receptionists hand over WhatsApp across midnight, takeover and disconn
     await page.getByRole("button", { name: "Serah terima", exact: true }).click();
     await handoff(page).waitFor();
   }
-  await setClinicTime(-1);
   await transferButton(desktop, "Saya tangani").click();
   await transferButton(desktop, "Tinjau").waitFor();
   for (const page of views) {
