@@ -10,7 +10,9 @@ import { pageWindow } from "@/lib/pagination";
 import { prisma } from "@/lib/prisma";
 import { getDeskBookingFilter } from "@/lib/rbac";
 
-export async function readNotifications(options: { filter?: string; history?: boolean; page?: number } = {}) {
+const incidentId = z.string().uuid();
+
+export async function readNotifications(options: { filter?: string; history?: boolean; page?: number; caseId?: string } = {}) {
   const [booking, session] = await Promise.all([getDeskBookingFilter(), auth()]);
   const actorId = session?.user?.id;
   if (!booking || !actorId) return null;
@@ -22,7 +24,24 @@ export async function readNotifications(options: { filter?: string; history?: bo
   };
   return prisma.$transaction(async tx => {
     const total = await tx.whatsAppFollowUp.count({ where });
-    const { page, pageCount, take, skip } = pageWindow(total, options.page ?? 1);
+    const linked = !history && options.caseId !== undefined;
+    const id = linked ? incidentId.safeParse(options.caseId).data : undefined;
+    const target = id ? await tx.whatsAppFollowUp.findFirst({
+      where: { ...where, id }, select: { id: true, openedAt: true, booking: { select: { startTime: true } } },
+    }) : null;
+    let paging = pageWindow(total, options.page ?? 1);
+    if (target) {
+      // A coworker may have closed an earlier case since the handoff. Match the
+      // queue's complete ordering in this same snapshot, including both ties.
+      const { openedAt, booking: { startTime } } = target;
+      const before = await tx.whatsAppFollowUp.count({ where: { ...where, OR: [
+        { booking: { startTime: { lt: startTime } } },
+        { booking: { startTime }, openedAt: { lt: openedAt } },
+        { booking: { startTime }, openedAt, id: { lt: target.id } },
+      ] } });
+      paging = pageWindow(total, Math.floor(before / paging.take) + 1);
+    }
+    const { page, pageCount, take, skip } = paging;
     const results = await tx.whatsAppFollowUp.findMany({
       where, take, skip,
       select: {
@@ -41,11 +60,12 @@ export async function readNotifications(options: { filter?: string; history?: bo
       startTime: row.reviewedVisitAt ?? row.booking.startTime,
       status: row.booking.status, reviewedAt: row.reviewedAt, actor: row.actorName, outcome: row.outcome,
     }));
-    return { rows, total, history, filter, page, pageCount, viewer, serverNow, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+    return { rows, total, history, filter, page, pageCount, viewer, serverNow,
+      caseId: target?.id, caseMissing: linked && !target, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 }
 
-const incident = z.object({ id: z.string().uuid(), revision: z.string().length(64) });
+const incident = z.object({ id: incidentId, revision: z.string().length(64) });
 const handling = incident.extend({ action: z.enum(["claim", "release", "takeover"]) });
 const decision = incident.extend({ outcome: z.enum(["verified", "manual", "skip"]) });
 

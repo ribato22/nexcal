@@ -5,13 +5,14 @@ import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { hash } from "bcryptjs";
 import { addDays, addMinutes, setHours, startOfDay, subDays } from "date-fns";
-import { chromium, type Page, type Route } from "playwright-core";
+import { chromium, type Locator, type Page, type Route } from "playwright-core";
 import { toDatabaseDate } from "../src/lib/booking-date";
 import { ignoreDevReloads } from "./fixtures/dev-reloads";
 
-test("two receptionists coordinate WhatsApp reviews across a disconnection, takeover and handoff", { timeout: 240_000 }, async t => {
+test("two receptionists hand over WhatsApp across midnight, takeover and disconnection", { timeout: 240_000 }, async t => {
   assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a migrated, disposable PostgreSQL database");
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   process.env.TZ = "Asia/Jakarta";
@@ -42,7 +43,25 @@ test("two receptionists coordinate WhatsApp reviews across a disconnection, take
   await prisma.bookingLifecycleJob.create({ data: { bookingId, channel: "whatsapp", kind: "confirmed",
     state: "attention", reason: "delivery_unknown", attempts: 1 } });
 
-  const server = fork(join(__dirname, "fixtures", "booking-browser-server.mjs"), [], { execArgv: [], env: {
+  const midnight = startOfDay(startTime);
+  async function cancellation(patientName: string, day: number) {
+    const start = addDays(startTime, day);
+    const cancelled = await prisma.booking.create({ data: {
+      userId: doctor.id, serviceTypeId: doctor.serviceTypes[0].id,
+      startTime: start, endTime: addMinutes(start, 30), date: toDatabaseDate(start),
+      status: "CANCELLED", patientName, patientPhone: "080000000000",
+    } });
+    await prisma.bookingLifecycleJob.create({ data: { bookingId: cancelled.id, channel: "whatsapp", kind: "cancelled",
+      state: "attention", reason: "delivery_unknown", attempts: 1 } });
+    return cancelled;
+  }
+  const previous = await cancellation("Wulan Simulasi", -2);
+  const handover = await cancellation("Raka Simulasi", -1);
+  const future = await cancellation("Dewi Simulasi", 1);
+  const transfer = await prisma.whatsAppFollowUp.findFirstOrThrow({ where: { bookingId: handover.id, kind: "cancelled" } });
+
+  const clock = pathToFileURL(join(__dirname, "fixtures", "clinic-clock.mjs")).href;
+  const server = fork(join(__dirname, "fixtures", "booking-browser-server.mjs"), [], { execArgv: ["--import", clock], env: {
     ...process.env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1", AUTH_SECRET: randomUUID(),
     NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true", NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true", NEXCAL_REMINDER_DELIVERY_DISABLED: "true",
   } });
@@ -53,6 +72,12 @@ test("two receptionists coordinate WhatsApp reviews across a disconnection, take
     await exited;
   });
   const [{ url }] = await once(server, "message", { signal: AbortSignal.timeout(75_000) });
+  async function setClinicTime(minutes: number) {
+    const clinicTime = +addMinutes(midnight, minutes);
+    const ack = once(server, "message", { signal: AbortSignal.timeout(10_000) });
+    server.send({ clinicTime });
+    assert.deepEqual((await ack)[0], { clinicTime });
+  }
   const browser = await chromium.launch(process.env.NEXCAL_BROWSER_EXECUTABLE
     ? { executablePath: process.env.NEXCAL_BROWSER_EXECUTABLE } : { channel: "chrome" });
   t.after(() => browser.close());
@@ -85,6 +110,9 @@ test("two receptionists coordinate WhatsApp reviews across a disconnection, take
     return page;
   }
 
+  // Issue both sessions at the start of the simulated shift. A jump from the real
+  // clock just after midnight to the following 00.20 can exceed the 24-hour session.
+  await setClinicTime(-1);
   const desktop = await openQueue(morning.email, false);
   const mobile = await openQueue(desk.email, true);
   const views = [desktop, mobile];
@@ -100,23 +128,109 @@ test("two receptionists coordinate WhatsApp reviews across a disconnection, take
   };
 
   // Release both simultaneous clicks only when the two writes have reached the network.
-  const action = "**/admin/notifications*";
-  const gates = views.map(() => Promise.withResolvers<Route>());
-  const handlers = gates.map(gate => (route: Route) => {
-    if (route.request().method() !== "POST" || !route.request().headers()["next-action"]) return route.continue();
-    gate.resolve(route);
-  });
-  await Promise.all(views.map((page, i) => page.route(action, handlers[i])));
-  const timeout = setTimeout(() => gates.forEach(gate => gate.reject(Error("Both claims must arrive"))), 30_000);
-  try {
-    await Promise.all([
-      Promise.all(gates.map(gate => gate.promise)).then(routes => Promise.all(routes.map(route => route.continue()))),
-      ...views.map(page => button(page, "Saya tangani").click()),
-    ]);
-  } finally {
-    clearTimeout(timeout);
-    await Promise.all(views.map((page, i) => page.unroute(action, handlers[i])));
+  async function race(control: (page: Page) => Locator) {
+    const action = "**/admin/notifications*";
+    const gates = views.map(() => Promise.withResolvers<Route>());
+    const handlers = gates.map(gate => (route: Route) => {
+      if (route.request().method() !== "POST" || !route.request().headers()["next-action"]) return route.continue();
+      gate.resolve(route);
+    });
+    await Promise.all(views.map((page, i) => page.route(action, handlers[i])));
+    const timeout = setTimeout(() => gates.forEach(gate => gate.reject(Error("Both claims must arrive"))), 30_000);
+    try {
+      await Promise.all([
+        Promise.all(gates.map(gate => gate.promise)).then(routes => Promise.all(routes.map(route => route.continue()))),
+        ...views.map(page => control(page).click()),
+      ]);
+    } finally {
+      clearTimeout(timeout);
+      await Promise.all(views.map((page, i) => page.unroute(action, handlers[i])));
+    }
   }
+
+  // A cancellation that is still being handled must not vanish when the clinic day rolls over.
+  const transferRow = (page: Page) => page.locator("#case-" + transfer.id);
+  const transferButton = (page: Page, name: string) => transferRow(page).getByRole("button", { name, exact: true });
+  const visitDate = new Intl.DateTimeFormat("id-ID", {
+    day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Jakarta",
+  }).format(handover.startTime);
+  const handoff = (page: Page) => page.getByRole("dialog", { name: "Serah terima" });
+  const group = (page: Page, name: string) => handoff(page).getByRole("region", { name, exact: true });
+  const entry = (page: Page, groupName: string, patient: string) =>
+    group(page, groupName).getByRole("link").filter({ hasText: patient });
+  async function openHandoff(page: Page) {
+    await page.goto(url + "/admin/today");
+    await page.getByRole("button", { name: "Serah terima", exact: true }).click();
+    await handoff(page).waitFor();
+  }
+  await transferButton(desktop, "Saya tangani").click();
+  await transferButton(desktop, "Tinjau").waitFor();
+  for (const page of views) {
+    await openHandoff(page);
+    await entry(page, "Sebelumnya", previous.patientName).waitFor();
+    await entry(page, "Mendatang", future.patientName).waitFor();
+    assert.equal(await entry(page, "Mendatang", visit.patientName).count(), 2);
+    const current = await entry(page, "Hari ini", handover.patientName).innerText();
+    assert.ok(current.includes(visitDate));
+    assert.match(current, /00[.:]09.*10 menit lagi/);
+    assert.match(current, page === desktop ? /Anda tangani/ : /Ditangani Sari Resepsionis/);
+    await capture(page, "shift-before-midnight");
+  }
+  await setClinicTime(1);
+  // One tab regains focus. The other must update in place with its regular polling cycle.
+  await refresh(desktop);
+  await Promise.all(views.map(async page => {
+    const carried = entry(page, "Sebelumnya", handover.patientName);
+    await carried.waitFor({ timeout: 35_000 });
+    assert.equal(await entry(page, "Hari ini", visit.patientName).count(), 2);
+    assert.equal(await entry(page, "Mendatang", future.patientName).count(), 1);
+    assert.equal(await handoff(page).getByRole("link").filter({ hasText: handover.patientName }).count(), 1);
+    const updated = await carried.innerText();
+    assert.ok(updated.includes(visitDate));
+    assert.match(updated, /00[.:]09.*8 menit lagi/);
+    assert.match(updated, page === desktop ? /Anda tangani/ : /Ditangani Sari Resepsionis/);
+    assert.ok(await handoff(page).evaluate(el => el.scrollWidth <= el.clientWidth));
+    await capture(page, "shift-after-midnight");
+    await carried.click();
+    await transferRow(page).getByRole("heading", { name: handover.patientName }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("case"), transfer.id);
+    assert.equal(new URL(page.url()).hash, "#case-" + transfer.id);
+    assert.equal(await transferButton(page, "Ambil alih").count(), 0);
+  }));
+  await transferButton(desktop, "Tinjau").waitFor();
+  assert.equal(await transferButton(mobile, "Tinjau").count(), 0);
+  await setClinicTime(9);
+  await Promise.all(views.map(refresh));
+  await race(page => transferButton(page, "Ambil alih"));
+  await Promise.all(views.map(page => transferRow(page).getByText(/^Ditangani /).first().waitFor()));
+  const takeovers = await Promise.all(views.map(page => transferButton(page, "Tinjau").count()));
+  assert.deepEqual([...takeovers].sort(), [0, 1]);
+  const taker = takeovers.indexOf(1);
+  const handling = views[taker];
+  const observer = views[1 - taker];
+  await openHandoff(observer);
+  const open = entry(observer, "Sebelumnya", handover.patientName);
+  assert.ok((await open.innerText()).includes(staff[taker].name));
+  await transferButton(handling, "Tinjau").click();
+  await transferRow(handling).getByRole("radio", { name: "Ditangani di luar NexCal" }).check();
+  await transferButton(handling, "Simpan hasil").click();
+  await transferRow(handling).waitFor({ state: "hidden" });
+  await refresh(observer);
+  await open.waitFor({ state: "hidden" });
+  await entry(observer, "Sebelumnya", previous.patientName).waitFor();
+  const closed = await prisma.whatsAppFollowUp.findUniqueOrThrow({ where: { id: transfer.id },
+    include: { handlingEvents: { orderBy: { id: "asc" } } } });
+  assert.deepEqual([closed.actorId, closed.outcome], [staff[taker].id, "manual"]);
+  assert.deepEqual(closed.handlingEvents.map(e => [e.action, e.actorId, e.at]), [
+    ["claim", morning.id, addMinutes(midnight, -1)], ["takeover", staff[taker].id, addMinutes(midnight, 9)],
+  ]);
+  assert.equal(await prisma.whatsAppFollowUp.count({ where: { bookingId: handover.id } }), 1);
+  const unchanged = await prisma.bookingLifecycleJob.findMany({ where: { bookingId: handover.id },
+    select: { channel: true, state: true, attempts: true, reason: true } });
+  assert.deepEqual(unchanged, [{ channel: "whatsapp", state: "attention", attempts: 1, reason: "delivery_unknown" }]);
+
+  await Promise.all(views.map(page => page.goto(url + "/admin/notifications")));
+  await race(page => button(page, "Saya tangani"));
   await Promise.all(views.map(page => reminder(page).getByText(/Ditangani /).first().waitFor()));
   const outcomes = await Promise.all(views.map(page => assigned(page).count()));
   assert.deepEqual([...outcomes].sort(), [0, 1]);
@@ -148,11 +262,7 @@ test("two receptionists coordinate WhatsApp reviews across a disconnection, take
   const endpoint = "**/api/admin/notifications*";
   await first.route(endpoint, route => route.fulfill({ response: frozen }));
   const followUp = await prisma.whatsAppFollowUp.findFirstOrThrow({ where: { bookingId, kind: "reminder" } });
-  const expiresAt = new Date(Date.now() - 1000);
-  const expired = await prisma.whatsAppHandlingEvent.updateMany({
-    where: { followUpId: followUp.id, expiresAt: { not: null } }, data: { expiresAt },
-  });
-  assert.equal(expired.count, 1);
+  await setClinicTime(20);
   await refresh(other);
   await button(other, "Ambil alih").click();
   await assigned(other).click();

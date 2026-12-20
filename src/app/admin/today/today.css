@@ -94,6 +94,28 @@
 .today-sync button, .today-note a { text-decoration: underline; text-underline-offset: .2em; }
 .today-handoff { max-width: 100%; }
 .today-handoff .today-note { background: var(--nc-soft); }
+.today-handoff > header { position: sticky; top: 0; z-index: 1; background: var(--nc-surface); }
+.today-cross-day, .shift-group > header, .shift-group nav {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .75rem var(--desk-inset);
+  color: var(--nc-accent);
+  font-size: .875rem;
+  font-weight: 550;
+}
+.today-cross-day { width: 100%; justify-content: space-between; text-align: start; min-height: 44px; background: var(--nc-soft); }
+.today-cross-day:hover { text-decoration: underline; text-underline-offset: .2em; }
+.shift-group > header { justify-content: space-between; border-block: 1px solid var(--nc-line); }
+.shift-group h3 { font-size: .96rem; font-weight: 650; }
+.shift-group > header span, .shift-group nav span { font-variant-numeric: tabular-nums; font-weight: 450; color: var(--nc-muted); }
+.shift-group .today-tasks a { padding-block: .95rem; gap: .25rem; }
+.shift-group .today-task-action { flex-wrap: nowrap; margin-top: .25rem; }
+.shift-group .today-task-action b { white-space: nowrap; }
+.shift-group nav { flex-wrap: wrap; border-bottom: 1px solid var(--nc-line); }
+.shift-group nav span { margin-right: auto; }
+.shift-group nav button:disabled { cursor: default; color: var(--nc-muted); background: var(--nc-soft); }
+.today-handoff a, .today-handoff button { scroll-margin-top: 5rem; }
 .desk-today :is(li a, .today-more, .today-button) { transition: background-color var(--nc-motion-fast) ease; }
 .desk-today :is(li a, .today-more, .today-button):hover { background: var(--nc-hover); }
 .desk-today :is(li a, .today-more):focus-visible { outline-offset: -3px; }

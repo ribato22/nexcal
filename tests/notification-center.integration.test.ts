@@ -192,4 +192,40 @@ test("WhatsApp reviews respect clinic boundaries and only resolve the current in
   assert.equal(await act(actor, beforeMove, "release"), false);
   const history = await readNotifications({ history: true });
   assert.deepEqual(history?.rows[0].startTime, startTime, "A later move must not rewrite the time the operator reviewed");
+
+  await t.test("handoff links follow the exact open incident across page changes within one clinic", async () => {
+    const at = addMinutes(startTime, -1440);
+    const bookings = Array.from({ length: 26 }, () => randomUUID());
+    await prisma.booking.createMany({ data: bookings.map(id => ({
+      id, userId: doctor.id, serviceTypeId: service.id, date: toDatabaseDate(at),
+      startTime: at, endTime: addMinutes(at, 30), status: "CANCELLED" as const,
+      patientName: "Jadwal kemarin", patientPhone: "080000000000",
+    })) });
+    // Tied visit and opening times must use the same UUID ordering as the queue.
+    const ids = bookings.map(() => randomUUID()).sort();
+    await prisma.whatsAppFollowUp.createMany({ data: bookings.map((id, i) => ({
+      id: ids[i], bookingId: id, kind: "cancelled", openedAt: at,
+    })) });
+    const caseId = ids[25];
+    actor = colleague.id;
+    const second = await readNotifications({ caseId, page: 1 });
+    assert.equal(second?.page, 2);
+    assert.equal(second.rows[0].id, caseId);
+    assert.equal(second.caseMissing, false);
+    await prisma.whatsAppFollowUp.delete({ where: { id: ids[0] } });
+    const first = await readNotifications({ caseId, page: 2 });
+    assert.equal(first?.page, 1);
+    assert.equal(first.pageCount, 2);
+    assert.equal(first.rows[24].id, caseId);
+    assert.equal((await readNotifications({ page: 2 }))?.page, 2);
+    assert.equal((await readNotifications({ caseId, filter: "reminder" }))?.caseMissing, true);
+    assert.equal((await readNotifications({ caseId: closed.id }))?.caseMissing, true);
+    assert.equal((await readNotifications({ caseId, history: true }))?.caseMissing, false);
+    assert.equal((await readNotifications({ caseId: "invalid" }))?.caseMissing, true);
+    actor = outsider.id;
+    const unavailable = await readNotifications({ caseId });
+    assert.equal(unavailable?.caseMissing, true);
+    assert.equal(unavailable.total, 0);
+    assert.ok(!JSON.stringify(unavailable).includes(caseId));
+  });
 });

@@ -4,10 +4,12 @@ Di **Ruang kerja → Hari ini**, pemilik dan resepsionis melihat jadwal sesuai w
 
 ## Saat berganti sif
 
-1. Buka **Serah terima** bersama petugas pengganti. Periksa tanggal, jam, nama pasien dan praktisi. Ringkasan menampilkan pekerjaan untuk kunjungan hari ini serta permintaan cek DP yang masih terbuka untuk tanggal lain.
-2. Buka **Tinjau** untuk memeriksa kasus WhatsApp. [Simpan hasil atau lepas penanganan](reminder-pilot.md#pergantian-petugas) sebelum berpindah tugas. Gunakan **Riwayat notifikasi** untuk menelusuri keputusan yang sudah tersimpan. Periksa juga **Notifikasi** untuk tanggal lain.
+1. Buka **Serah terima** bersama petugas pengganti. Periksa tanggal, jam, nama pasien dan praktisi. Kasus WhatsApp yang belum selesai dikelompokkan berdasarkan tanggal kunjungan di zona waktu klinik, yaitu **Sebelumnya**, **Hari ini** dan **Mendatang**. Periksa juga permintaan cek DP yang masih terbuka untuk tanggal lain.
+2. Periksa petugas dan sisa waktu penanganan. Pilih **Tinjau** untuk membuka kasus WhatsApp tersebut di **Notifikasi**. Jika rekan sudah menyelesaikannya, periksa **Riwayat notifikasi** sebelum menghubungi pasien. [Simpan hasil atau lepas penanganan](reminder-pilot.md#pergantian-petugas) sebelum berpindah tugas.
 3. Jika pasien mengatakan sudah membayar DP Midtrans tetapi belum ada kuitansi, buka detail reservasi dan pilih **Tandai untuk pemilik**. Jika tertulis **Menunggu pemilik**, permintaan sudah tersimpan.
 4. Untuk jam kosong, pilih **Lihat antrean** dan periksa kembali ketersediaan di **Daftar tunggu**. Pilih **Saya hubungi** sebelum menelepon pasien. Pastikan pasien menyetujui jadwal dan biaya sebelum membuat reservasi. Slot masih dapat diambil selama pasien mempertimbangkannya.
+
+Misalnya, petugas pertama mengambil kasus pukul 23.59 untuk kunjungan pada hari yang sama. Pukul 00.01, kasus yang masih terbuka masuk ke **Sebelumnya**. Petugas pertama tetap menangani kasus hingga pukul 00.09 kecuali ia menyelesaikan atau menyerahkannya lebih awal. Bila waktunya habis, petugas pengganti dapat memilih **Ambil alih**. Pergantian tanggal tidak mengirim ulang pesan.
 
 Halaman yang terlihat diperbarui setiap 20 detik, saat tab aktif kembali dan setelah koneksi pulih. Jika ada peringatan koneksi, tekan **Coba lagi** sebelum menindaklanjuti. Jika petugas lain sudah menyelesaikan tugas, periksa kondisi terbaru di halaman tujuan.
 

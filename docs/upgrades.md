@@ -9,6 +9,18 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.32.1 to 2.33.0
+
+This release has no database migrations. Keep the existing PostgreSQL volume, time zone and environment when you [start the target release](#start-the-target-release).
+
+Reload **Hari ini → Serah terima**. Check an unresolved WhatsApp case for an earlier or future visit. Confirm the visit date and current handler, then use **Tinjau** to open the same case in **Notifikasi**. The original ten-minute assignment continues across midnight. [Shift handoff guide](daily-operations-design.md#saat-berganti-sif)
+
+Rehearse the upgrade on an isolated host with both images available locally. The rehearsal restores a claimed reminder for a future visit and opens it from the handoff to verify its handling history.
+
+```bash
+node tests/release-upgrade.mjs ghcr.io/ribato22/nexcal:2.32.1 ghcr.io/ribato22/nexcal:2.33.0
+```
+
 ## Upgrade from 2.32.0 to 2.32.1
 
 There are no database migrations. Clinics on v2.32.0 can update the backup and recovery scripts while the app keeps running. Changing the app image alone leaves separately installed scripts unchanged.
@@ -473,13 +485,13 @@ If you use `-p` or `--env-file`, pass those options as well. The check returns z
 
 ## Start the target release
 
-These Bash commands install v2.32.1 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.33.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.32.1 checkout defaults to `ghcr.io/ribato22/nexcal:2.32.1`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.33.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.33.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.32.1
-git switch --detach v2.32.1
+git fetch origin tag v2.33.0
+git switch --detach v2.33.0
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait
@@ -496,6 +508,8 @@ Open the saved booking in **Laporan penerimaan** and repeat the CSV download for
 After staff verify the records, reopen the proxy and inspect any Midtrans notifications received during maintenance.
 
 ## Roll back
+
+For v2.33.0, return to the v2.32.1 image with the same database. Open **Notifikasi** to check unresolved cases for other dates because the older handoff shows WhatsApp cases only for today's visits.
 
 For v2.32.1, keep the updated recovery and backup scripts when returning to the v2.32.0 app image. They work with its schema and can verify the newer archives. No migration needs to be reversed.
 
