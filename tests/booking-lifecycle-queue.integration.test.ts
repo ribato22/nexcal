@@ -182,7 +182,7 @@ test("durable booking lifecycle coalesces changes, recovers leases and separates
     for (const kind of ["received", "confirmed", "rescheduled", "cancelled"]) {
       const visit = await create(false);
       await prisma.booking.update({ where: { id: visit.id }, data: {
-        patientPhone: kind === "received" ? "081++2345678" : "447700900123",
+        patientPhone: kind === "confirmed" ? "81 90-1234-5678" : kind === "received" ? "081++2345678" : "447700900123",
         status: kind === "received" ? "PENDING" : kind === "cancelled" ? "CANCELLED" : "CONFIRMED",
       } });
       const key = { bookingId: visit.id, channel: "whatsapp" };

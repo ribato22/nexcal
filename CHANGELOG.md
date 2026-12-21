@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.38.2
+
+- NexCal meminta pasien memilih kode negara saat nomor WhatsApp diawali 8 tanpa 0 atau tanda +. Pilihan hanya memperbaiki nomor di formulir. Pasien tetap perlu mengonfirmasi reservasi.
+- Pesan dan pengingat untuk nomor lama yang ambigu masuk pemeriksaan. Setelah pemulihan, petugas tetap melihat alasan pemulihan dan tidak dapat menandai tujuan ambigu sebagai diterima MultiWA. Daftar tunggu juga menolak nomor tanpa awalan yang jelas.
+- Tidak ada migrasi baru. [Panduan upgrade dari v2.38.1](https://github.com/ribato22/nexcal/blob/v2.38.2/docs/upgrades.md#upgrade-from-2381-to-2382).
+
 ## 2.38.1
 
 - NexCal meminta pasien memperbaiki nomor WhatsApp yang ambigu sebelum membuat reservasi, termasuk saat pengingat 24 jam tidak dipilih. Gunakan awalan + dan kode negara untuk nomor internasional.

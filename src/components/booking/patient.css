@@ -133,6 +133,18 @@
 .pt-form label { font-size: 14px; font-weight: 600; margin: 17px 0 7px; }
 .pt-form label:first-of-type { margin-top: 4px; }
 .pt-form input:not([type="hidden"], [type="checkbox"]), .pt-form textarea, .pt-form select { padding: 10px 12px; min-width: 0; width: 100%; min-height: 44px; border: 1px solid var(--nc-control-line, var(--nc-muted)); border-radius: 7px; background: var(--nc-surface); color: var(--nc-ink); font-size: 16px; }
+.pt-phone-choices { margin: 14px 0 0; padding: 0; border: 0; min-width: 0; }
+.pt-phone-choices legend { padding: 0; font-size: 15px; font-weight: 650; }
+.pt-phone-choices p { font-size: 14px; line-height: 1.5; color: var(--nc-muted); margin: 4px 0 10px; }
+.pt-phone-choices button {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px;
+  width: 100%; padding: 9px 12px; min-height: 44px; margin-top: 7px; border-radius: 7px;
+  border: 1px solid var(--nc-control-line, var(--nc-muted)); background: var(--nc-surface);
+  color: var(--nc-accent); font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.pt-phone-choices bdi { font-variant-numeric: tabular-nums; font-size: 16px; color: var(--nc-ink); }
+.pt-phone-choices button:hover, .pt-phone-choices button:focus-visible { background: var(--nc-soft); border-color: var(--nc-accent); }
+.pt-phone-choices button:disabled { opacity: .65; cursor: wait; }
 .pt-waitlist { margin-top: 16px; border-top: 1px solid var(--nc-line); padding-top: 6px; }
 .pt-waitlist .pt-text-button { min-height: 44px; }
 .pt-waitlist .pt-help { max-width: 58ch; margin: 0 0 12px; }

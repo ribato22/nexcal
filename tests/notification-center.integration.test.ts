@@ -193,31 +193,45 @@ test("WhatsApp reviews respect clinic boundaries and only resolve the current in
   const history = await readNotifications({ history: true });
   assert.deepEqual(history?.rows[0].startTime, startTime, "A later move must not rewrite the time the operator reviewed");
 
-  await t.test("invalid_phone cannot be verified as received by MultiWA, even with a forged reason", async () => {
-    const at = addMinutes(startTime, 120);
-    const ambiguous = await prisma.booking.create({ data: {
-      userId: doctor.id, serviceTypeId: service.id, status: "CONFIRMED",
-      date: toDatabaseDate(at), startTime: at, endTime: addMinutes(at, 30),
-      patientName: "Nomor ambigu", patientPhone: "447700900123",
-      lifecycleJobs: { create: { channel: "whatsapp", kind: "confirmed", state: "attention", reason: "invalid_phone" } },
-      whatsappReminder: { create: { scheduledFor: at, nextAttemptAt: at, status: "FAILED", failureReason: "invalid_phone" } },
-    } });
-    const cases = await prisma.whatsAppFollowUp.findMany({ where: { bookingId: ambiguous.id } });
-    assert.equal(cases.length, 2);
-    for (const [kind, reviewer, outcome] of [["confirmed", owner.id, "manual"], ["reminder", colleague.id, "skip"]] as const) {
-      const issue = cases.find(c => c.kind === kind)!;
-      assert.equal(issue.reason, "invalid_phone");
-      assert.equal(await act(reviewer, await row(reviewer, issue.id), "claim"), true);
-      const claimed = await row(reviewer, issue.id);
-      const review = (choice: string) => session.run(reviewer, () =>
-        reviewNotification({ ...claimed, reason: "delivery_unknown", outcome: choice }));
-      assert.equal(await review("verified"), false, kind + " held before dispatch cannot be verified");
-      assert.deepEqual(await row(reviewer, issue.id), claimed);
-      assert.equal(await review(outcome), true);
-      const saved = await prisma.whatsAppFollowUp.findUniqueOrThrow({ where: { id: issue.id } });
-      assert.deepEqual([saved.reason, saved.actorId, saved.outcome], ["invalid_phone", reviewer, outcome]);
-    }
-  });
+  const destinations = [
+    ["invalid_phone stays blocked", "invalid_phone", "447700900123", false],
+    ["a held message stays blocked after a number correction", "invalid_phone", "+44 7700 900123", false],
+    ["a restored ambiguous number needs manual review", "restore_review", "819012345678", false],
+    ["a restored +81 number allows verification", "restore_review", "+81 90-1234-5678", true],
+    ["a restored Indonesian mobile allows verification", "restore_review", "0812-3456-7890", true],
+  ] as const;
+  for (const [index, [title, reason, patientPhone, canVerify]] of destinations.entries()) {
+    await t.test(title, async () => {
+      const at = addMinutes(startTime, 120 + 30 * index);
+      const booking = await prisma.booking.create({ data: {
+        userId: doctor.id, serviceTypeId: service.id, status: "CONFIRMED",
+        date: toDatabaseDate(at), startTime: at, endTime: addMinutes(at, 30),
+        patientName: "Pasien Simulasi", patientPhone,
+        lifecycleJobs: { create: { channel: "whatsapp", kind: "confirmed", state: "attention", reason } },
+        whatsappReminder: { create: { scheduledFor: at, nextAttemptAt: at, status: "FAILED", failureReason: reason } },
+      } });
+      const cases = await prisma.whatsAppFollowUp.findMany({ where: { bookingId: booking.id } });
+      assert.equal(cases.length, 2);
+      for (const [kind, reviewer, fallback] of [["confirmed", owner.id, "manual"], ["reminder", colleague.id, "skip"]] as const) {
+        const issue = cases.find(c => c.kind === kind)!;
+        const opened = await row(reviewer, issue.id);
+        assert.equal(opened.reason, reason);
+        assert.equal(opened.canVerify, canVerify);
+        assert.ok(!JSON.stringify(opened).includes(patientPhone));
+        assert.equal(await act(reviewer, opened, "claim"), true);
+        const claimed = await row(reviewer, issue.id);
+        const review = (choice: string) => session.run(reviewer, () =>
+          reviewNotification({ ...claimed, reason: "delivery_unknown", canVerify: true, outcome: choice }));
+        assert.equal(await review("verified"), canVerify, "A forged reason or permission cannot override the stored destination");
+        if (!canVerify) {
+          assert.deepEqual(await row(reviewer, issue.id), claimed);
+          assert.equal(await review(fallback), true);
+        }
+        const saved = await prisma.whatsAppFollowUp.findUniqueOrThrow({ where: { id: issue.id } });
+        assert.deepEqual([saved.reason, saved.actorId, saved.outcome], [reason, reviewer, canVerify ? "verified" : fallback]);
+      }
+    });
+  }
 
   await t.test("handoff links follow the exact open incident across page changes within one clinic", async () => {
     const at = addMinutes(startTime, -1440);

@@ -16,9 +16,11 @@ const results = [
   ["skip", "Tidak perlu dikirim"],
 ] as const;
 
-function guidance(reason: string | null) {
+function guidance({ reason, canVerify }: Incident) {
   switch (reason) {
-    case "restore_review": return ["Ditahan setelah pemulihan", "Cocokkan riwayat MultiWA dan persetujuan pasien dengan jadwal terbaru."];
+    case "restore_review": return ["Ditahan setelah pemulihan", canVerify
+      ? "Cocokkan riwayat MultiWA dan persetujuan pasien dengan jadwal terbaru."
+      : "Periksa riwayat MultiWA. Konfirmasikan nomor dan kode negara kepada pasien melalui saluran yang disepakati."];
     case "delivery_unknown": return ["Belum terverifikasi", "Periksa riwayat MultiWA sebelum menghubungi pasien. Pesan mungkin sudah diterima."];
     case "invalid_phone": return ["Nomor tidak valid", "Konfirmasikan nomor kepada pasien melalui saluran yang disepakati."];
     case "not_configured": return ["WhatsApp belum aktif", "Minta pemilik memeriksa pengaturan MultiWA klinik."];
@@ -127,7 +129,7 @@ export function NotificationCenter({ data: initial, handlingMinutes }: { data: L
             : history ? "Hasil pemeriksaan petugas akan muncul di sini." : "Pesan yang gagal atau belum terverifikasi akan muncul di sini."}</p>
         </div>}
         {rows.map(row => {
-          const [why, next] = guidance(row.reason);
+          const [why, next] = guidance(row);
           const { handler } = row;
           const expired = handler && (handler.expired || new Date(handler.expiresAt).getTime() <= expiredThrough);
           const mine = handler?.mine && !expired;
@@ -182,7 +184,7 @@ export function NotificationCenter({ data: initial, handlingMinutes }: { data: L
               <p>{next}</p>
               <fieldset disabled={blocked}>
                 <legend>Hasil pemeriksaan</legend>
-                {results.filter(([value]) => row.reason !== "invalid_phone" || value !== "verified")
+                {results.filter(([value]) => row.canVerify || value !== "verified")
                   .map(([value, title]) => <label key={value}><input type="radio" name="outcome" value={value} required />{title}</label>)}
               </fieldset>
               <p>Menyimpan hasil tidak mengirim pesan atau mengubah status pengiriman.</p>

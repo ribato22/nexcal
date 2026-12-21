@@ -131,13 +131,32 @@ test("a new owner publishes a service and hours, then a patient books its first 
   assert.ok(await patient.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await contact.scrollIntoViewIfNeeded();
   await capture(patient, "phone-correction.png");
-  await contact.fill("+44 7700 900123");
+  // The same digits with and without "+" can address two different patients.
+  await contact.fill("81 90-1234-5678");
+  await patient.getByRole("button", { name: "Konfirmasi reservasi" }).click();
+  const choices = patient.getByRole("group", { name: "Pilih nomor tujuan WhatsApp" });
+  await choices.waitFor({ timeout: 8000 });
+  assert.equal(await contact.inputValue(), "81 90-1234-5678");
+  assert.equal(await prisma.booking.count({ where: { userId: owner.id } }), 0);
+  assert.ok(await patient.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await choices.scrollIntoViewIfNeeded();
+  await capture(patient, "confirm-country-phone.png");
+  await patient.setViewportSize({ width: 1366, height: 900 });
+  await capture(patient, "confirm-country-desktop.png");
+  await choices.getByRole("button", { name: /Indonesia.*\+62/ }).click();
+  assert.equal(await contact.inputValue(), "+62819012345678");
+  assert.equal(await prisma.booking.count({ where: { userId: owner.id } }), 0);
+  await patient.setViewportSize({ width: 390, height: 844 });
+  await contact.fill("81 90-1234-5678");
+  await choices.getByRole("button", { name: /Internasional.*\+81/ }).click();
+  assert.equal(await contact.inputValue(), "+819012345678");
+  assert.equal(await prisma.booking.count({ where: { userId: owner.id } }), 0);
   await patient.getByRole("button", { name: "Konfirmasi reservasi" }).click();
   await patient.getByRole("heading", { name: "Reservasi tercatat." }).waitFor();
   const bookings = await prisma.booking.findMany({ where: { userId: owner.id }, include: { serviceType: true } });
   assert.equal(bookings.length, 1);
   assert.equal(bookings[0].patientName, patientName);
-  assert.equal(bookings[0].patientPhone, "+44 7700 900123");
+  assert.equal(bookings[0].patientPhone, "+819012345678");
   assert.equal(bookings[0].serviceType.name, serviceName);
   assert.equal(format(bookings[0].startTime, "yyyy-MM-dd HH:mm"), format(day, "yyyy-MM-dd") + " 09:00");
 

@@ -57,6 +57,10 @@ test("a waitlist does not reserve a slot until an authorized staff member confir
     patientName: "Ayu Simulasi", patientPhone: "0812 3456 7801" };
   actorId = desk.id;
   const queue = async () => (await readWaitlist())!.entries;
+  await t.test("the desk cannot store a bare international number as an Indonesian contact", async () => {
+    assert.equal((await addToWaitlist({ ...request, patientPhone: "81 90-1234-5678" })).success, false);
+    assert.equal(await prisma.waitlistEntry.count({ where: { serviceTypeId: service.id } }), 0);
+  });
   await t.test("retiring a service preserves its queue when a different service took the time", async () => {
     const { deleteServiceAction } = await import("../src/actions/service-actions");
     const otherService = await prisma.serviceType.create({ data: {

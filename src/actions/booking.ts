@@ -29,7 +29,7 @@ const bookingSchema = z.object({
     .max(100, "Nama terlalu panjang."),
   patientPhone: z.string().trim().max(32, "Nomor WhatsApp terlalu panjang.")
     .refine(phone => !!normalizeReminderPhone(phone),
-      "Periksa nomor WhatsApp. Untuk nomor internasional, awali dengan + dan kode negara."),
+      "Gunakan 08 untuk nomor Indonesia. Untuk nomor internasional, awali dengan + dan kode negara."),
   patientNotes: z.string().max(500, "Catatan terlalu panjang.").optional(),
 });
 

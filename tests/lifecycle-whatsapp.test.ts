@@ -3,8 +3,12 @@ import test from "node:test";
 import { normalizeReminderPhone } from "../src/lib/reminder-phone";
 
 test("reminders preserve explicit country codes and reject ambiguous destinations", () => {
-  for (const value of ["0812-3456-7890", "81234567890", "6281234567890", "+62 81234567890"]) {
+  for (const value of ["0812-3456-7890", "6281234567890", "+62 81234567890"]) {
     assert.equal(normalizeReminderPhone(value), "6281234567890");
+  }
+  assert.equal(normalizeReminderPhone("+81 90-1234-5678"), "819012345678");
+  for (const value of ["819012345678", "81 90-1234-5678", "81234567890", "8 5212 345 678"]) {
+    assert.equal(normalizeReminderPhone(value), null, "A bare 8 must never silently select Indonesia");
   }
   assert.equal(normalizeReminderPhone("+44 7700 900123"), "447700900123");
   for (const value of ["447700900123", "+08-123456789", "081++2345678", "080", "0800 ext 12345"]) {
@@ -27,7 +31,7 @@ test("an ambiguous destination never reaches MultiWA, even with a private portal
     sent.push(JSON.parse(String(init.body)));
     return new Response(null, { status: 200 });
   });
-  for (const patientPhone of ["447700900123", "+08-123456789", "081++2345678", "0800 ext 12345"]) {
+  for (const patientPhone of ["81 90-1234-5678", "819012345678", "447700900123", "+08-123456789", "081++2345678", "0800 ext 12345"]) {
     for (const kind of ["received", "confirmed", "rescheduled", "cancelled"] as const) {
       await assert.rejects(sendLifecycleWhatsApp(kind, { ...info, patientPhone }), /invalid.*phone/i);
     }

@@ -298,8 +298,9 @@ function WaitlistDialog({ data, choice, syncError, onCancel, onSaved, onStale }:
               <input type="text" name="name" autoComplete="off" required minLength={2} maxLength={100} disabled={saving} />
             </label>
             <label className="ops-transfer-field">Nomor telepon
-              <input type="tel" name="phone" autoComplete="off" required maxLength={32} disabled={saving} />
+              <input type="tel" name="phone" autoComplete="off" required maxLength={32} disabled={saving} aria-describedby="wait-phone-hint" />
             </label>
+            <small id="wait-phone-hint">Awali dengan 08 untuk Indonesia atau + dan kode negara untuk nomor luar negeri.</small>
             <label className="ops-transfer-field">Praktisi dan layanan
               <select value={serviceId} required disabled={saving} onChange={event => {
                 setServiceId(event.target.value); clearTimes();
