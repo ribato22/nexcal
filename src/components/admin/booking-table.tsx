@@ -433,6 +433,7 @@ const integrationMessages: Record<string, string> = {
   calendar_unlinked: "Hubungkan Google Calendar di Pengaturan.",
   calendar_relinked: "Periksa acara di akun Google yang terhubung sebelumnya.",
   delivery_unknown: "Periksa riwayat WhatsApp sebelum menghubungi pasien.",
+  invalid_phone: "WhatsApp ditahan. Konfirmasikan nomor pasien.",
   restore_review: "WhatsApp ditahan setelah pemulihan. Periksa riwayat MultiWA.",
   payment_review: "Periksa pembayaran sebelum mengonfirmasi.",
 };

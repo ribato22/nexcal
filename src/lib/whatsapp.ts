@@ -44,6 +44,10 @@ export class WhatsAppDeliveryUncertainError extends Error {}
 export class WhatsAppRateLimitError extends Error {}
 
 async function sendWhatsApp(phone: string, message: string, config: WhatsAppConfig): Promise<void> {
+  // Always accept the original input here. Stripping an international "+"
+  // before validation could reinterpret a number such as +81 as Indonesian.
+  const recipient = normalizeReminderPhone(phone);
+  if (!recipient) throw new Error("Invalid WhatsApp phone number.");
   if (!config.apiUrl || !config.apiKey || !config.sessionId) return;
 
   const url = `${config.apiUrl.replace(/\/+$/, "")}/api/sessions/${encodeURIComponent(config.sessionId)}/messages/send`;
@@ -57,7 +61,7 @@ async function sendWhatsApp(phone: string, message: string, config: WhatsAppConf
         "X-API-Key": config.apiKey,
       },
       body: JSON.stringify({
-        to: phone,
+        to: recipient,
         text: message,
       }),
       signal: AbortSignal.timeout(10_000),
@@ -96,21 +100,6 @@ export async function sendBookingReminder(phone: string, start: Date, clinic: st
     hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short",
   }).format(start);
   await sendWhatsApp(phone, `Pengingat janji Anda di ${clinic}: ${when}.\nJika jadwal berubah, hubungi klinik.`, config);
-}
-
-// ============================================================
-// Phone number normalization (Indonesian format)
-// ============================================================
-
-function normalizePhone(phone: string): string {
-  let cleaned = phone.replace(/[\s\-+]/g, "");
-  if (cleaned.startsWith("08")) {
-    cleaned = "62" + cleaned.slice(1);
-  }
-  if (!cleaned.startsWith("62")) {
-    cleaned = "62" + cleaned;
-  }
-  return cleaned;
 }
 
 // ============================================================
@@ -219,5 +208,5 @@ export async function sendLifecycleWhatsApp(
     rescheduled: buildRescheduledMessage, cancelled: buildBookingCancelledMessage,
   };
   const config = await getConfig(info.organizationId);
-  await sendWhatsApp(normalizeReminderPhone(info.patientPhone) ?? normalizePhone(info.patientPhone), messages[kind](info, reason), config);
+  await sendWhatsApp(info.patientPhone, messages[kind](info, reason), config);
 }

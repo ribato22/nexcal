@@ -94,7 +94,7 @@ test("Midtrans checkout and callbacks isolate merchants, recover from outages, a
     form.set("date", day);
     form.set("startTime", "09:00");
     form.set("patientName", "Fixture");
-    form.set("patientPhone", "0000000000");
+    form.set("patientPhone", "080000000000");
     const checkout = await createBookingAction({ bookingId: null, success: false, summary: null, error: null }, form);
     assert.ok(checkout.bookingId, checkout.error ?? undefined);
     assert.equal(checkout.summary?.totalPrice, servicePrice);

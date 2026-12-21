@@ -79,13 +79,12 @@ export async function dispatchNextBookingReminder(bookingId?: string): Promise<b
       await finish("FAILED", "not_configured");
       return;
     }
-    const recipient = normalizeReminderPhone(booking.patientPhone);
-    if (!recipient) {
+    if (!normalizeReminderPhone(booking.patientPhone)) {
       await finish("FAILED", "invalid_phone");
       return;
     }
     try {
-      await sendBookingReminder(recipient, booking.startTime, org.name, config);
+      await sendBookingReminder(booking.patientPhone, booking.startTime, org.name, config);
     } catch (error) {
       const wait = retryMinutes[reminder.attempts - 1];
       if (error instanceof WhatsAppRateLimitError && wait !== undefined) {

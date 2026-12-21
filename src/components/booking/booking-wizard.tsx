@@ -9,6 +9,7 @@ import { createBookingAction, type BookingResult } from "@/actions/booking";
 import { getActiveServices, getAvailableSlotsAction, getNearestSlotsAction } from "@/actions/slots";
 import { formatRupiah, missingCheckoutMessage } from "./payment-details";
 import { DetailLine, PatientHeader } from "./patient-header";
+import { normalizeReminderPhone } from "@/lib/reminder-phone";
 import { WaitlistRequest } from "./waitlist-request";
 
 interface Provider { id: string; name: string; clinicName: string | null }
@@ -175,6 +176,11 @@ export function BookingWizard({ providers, schedulingZone, todayLabel, returnVis
   const choiceHeading = useRef<HTMLHeadingElement>(null);
   const stageIndex = stages.indexOf(stage);
   const provider = providers.find(item => item.id === providerId);
+  const phoneInput = useRef<HTMLInputElement>(null);
+  const phoneError = result.invalidPhone && !normalizeReminderPhone(details.phone);
+  useEffect(() => {
+    if (result.invalidPhone) phoneInput.current?.focus();
+  }, [result]);
   const service = services.find(item => item.id === serviceId);
   const router = useRouter();
   const refreshReturnVisit = selection && selection.service === serviceId ? router.refresh : undefined;
@@ -337,7 +343,13 @@ export function BookingWizard({ providers, schedulingZone, todayLabel, returnVis
                 <input type="hidden" name="date" value={format(date, "yyyy-MM-dd")} />
                 <input type="hidden" name="startTime" value={time} />
                 <label htmlFor="patientName">Nama lengkap</label><input id="patientName" name="patientName" autoComplete="name" minLength={2} maxLength={100} value={details.name} onChange={e => setDetails({ ...details, name: e.target.value })} required />
-                <label htmlFor="patientPhone">Nomor WhatsApp</label><input id="patientPhone" name="patientPhone" type="tel" autoComplete="tel" minLength={10} maxLength={20} placeholder="08xxxxxxxxxx" value={details.phone} onChange={e => setDetails({ ...details, phone: e.target.value })} required />
+                <label htmlFor="patientPhone">Nomor WhatsApp</label>
+                <input ref={phoneInput} id="patientPhone" name="patientPhone" type="tel" autoComplete="tel" maxLength={32}
+                  aria-describedby="patient-phone-help" aria-invalid={phoneError || undefined} placeholder="08xxxxxxxxxx"
+                  value={details.phone} onChange={e => setDetails({ ...details, phone: e.target.value })} required />
+                {phoneError
+                  ? <p id="patient-phone-help" className="pt-notice-error" role="alert">{result.error}</p>
+                  : <small id="patient-phone-help" className="pt-help">Untuk nomor luar negeri, gunakan + dan kode negara.</small>}
                 {showReminder && <div className="pt-reminder-choice">
                   <input type="hidden" name="expectedReminderOrganizationId" value={service.reminderOrganizationId ?? ""} />
                   <input type="checkbox" id="patientReminder" name="whatsappReminderOptIn"
@@ -348,7 +360,7 @@ export function BookingWizard({ providers, schedulingZone, todayLabel, returnVis
                   </div>
                 </div>}
                 <label htmlFor="patientNotes">Catatan <small>(opsional)</small></label><textarea id="patientNotes" name="patientNotes" rows={3} maxLength={500} value={details.notes} onChange={e => setDetails({ ...details, notes: e.target.value })} />
-                {result.error && <p className="pt-notice-error" role="alert">{result.error}</p>}
+                {result.error && !result.invalidPhone && <p className="pt-notice-error" role="alert">{result.error}</p>}
                 <section className="pt-review-appointment" aria-label="Janji yang dipilih">
                   <h3>{service.name}</h3><p>{provider?.name}</p>
                   <p>{fullDate(date)} · {time} {schedulingZone}</p>

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "./prisma";
 import { reconcileBookingCalendar } from "./gcal";
 import { sendLifecycleWhatsApp, WhatsAppDeliveryUncertainError } from "./whatsapp";
+import { normalizeReminderPhone } from "./reminder-phone";
 import { paymentAllowsMeeting } from "./payment/receipts";
 import { lockBookingForStaff } from "./booking-authorization";
 import { handlingState, notificationFields } from "./notification-handling";
@@ -180,6 +181,9 @@ async function deliverWhatsApp(job: Job, booking: Booking, send: typeof sendLife
     : kind === "cancelled" ? booking.status === "CANCELLED"
     : booking.status === "PENDING" || booking.status === "CONFIRMED";
   if (!valid) return finish(job, "done");
+  // Older bookings may predate phone validation. Hold them before recording
+  // a send attempt or building a message with the private management link.
+  if (!normalizeReminderPhone(booking.patientPhone)) return finish(job, "attention", "invalid_phone");
   const sending = await prisma.bookingLifecycleJob.updateMany({
     where: { ...ownership(job), leaseUntil: { gt: new Date() } }, data: { sendingRevision: job.revision },
   });

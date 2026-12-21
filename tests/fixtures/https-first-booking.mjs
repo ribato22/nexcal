@@ -72,7 +72,7 @@ export async function bookFirstVisit(browser, origin, owner) {
     await appointment.getByText(owner.name, { exact: true }).waitFor();
     assert.equal(await detailValue(page.getByLabel("Rincian biaya sebelum konfirmasi"), "Total").innerText(), "Gratis");
     await page.getByLabel("Nama lengkap").fill(patientName);
-    await page.getByLabel("Nomor WhatsApp").fill("0000000000");
+    await page.getByLabel("Nomor WhatsApp").fill("080000000000");
     await page.getByRole("button", { name: "Konfirmasi reservasi" }).click();
     await page.getByRole("heading", { name: "Reservasi tercatat.", exact: true }).waitFor();
     const summary = page.getByRole("region", { name: "Ringkasan reservasi" });

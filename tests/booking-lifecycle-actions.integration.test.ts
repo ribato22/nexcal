@@ -41,13 +41,22 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   const form = new FormData();
   Object.entries({
     date: day, startTime: "09:00", serviceTypeId: provider.serviceTypes[0].id,
-    patientName: "Test Patient", patientPhone: "0000000000",
+    patientName: "Test Patient",
   }).forEach(([key, value]) => form.set(key, value));
+  for (const phone of ["447700900123", "081++2345678", "+08-123456789", "0000000000"]) {
+    form.set("patientPhone", phone);
+    const refused = await createBookingAction({ success: false, error: null, bookingId: null, summary: null }, form);
+    assert.match(refused.error ?? "", /nomor.*internasional.*\+/i);
+    assert.equal(refused.summary, null);
+    assert.equal(await prisma.booking.count({ where: { userId: provider.id } }), 0);
+  }
+  form.set("patientPhone", "+44 7700 900123");
   const created = await createBookingAction({ success: false, error: null, bookingId: null, summary: null }, form);
   assert.ok(created.bookingId, created.error ?? undefined);
   const bookingId = created.bookingId;
   const read = () => prisma.booking.findUniqueOrThrow({ where: { id: bookingId }, include: { lifecycleJobs: true } });
   const fresh = await read();
+  assert.equal(fresh.patientPhone, "+44 7700 900123");
   assert.ok(fresh.lifecycleJobs.some(job => job.kind === "received"));
 
   const command = new FormData();

@@ -21,6 +21,14 @@ Pemilik dan resepsionis dapat membuka **Notifikasi → Perlu ditinjau**. Pilih *
 3. Pilih **Sudah diterima MultiWA** bila ada bukti penerimaan oleh penyedia, **Ditangani di luar NexCal** bila petugas sudah menanganinya, atau **Tidak perlu dikirim** bila pesan tidak lagi sesuai. Penerimaan oleh penyedia tidak memastikan pasien sudah membaca pesan.
 4. **Simpan hasil** mencatat keputusan, petugas, waktu pemeriksaan, dan jadwal saat ditinjau. Tindakan ini tidak mengirim WhatsApp, mengaktifkan kembali persetujuan, atau mengubah catatan teknis pengiriman. Periksa **Riwayat** saat pergantian petugas.
 
+### Nomor tidak valid
+
+Gunakan nomor seluler Indonesia berawalan 08, 8, 628, atau +628. Untuk nomor internasional, sertakan + dan kode negara, misalnya +44 7700 900123. Spasi dan tanda hubung boleh dipakai. Pemeriksaan format berlaku juga untuk reservasi tanpa pengingat. Format yang valid tidak membuktikan kepemilikan nomor.
+
+Jika pesan reservasi lama atau pengingat muncul dengan alasan **Nomor tidak valid**, NexCal menahannya tanpa menghubungi MultiWA. Pilih **Saya tangani** dan **Tinjau**. Konfirmasikan nomor melalui saluran yang sudah disepakati dengan pasien. Hindari meneruskan tautan pribadi ke nomor yang belum dikonfirmasi.
+
+Pilih **Ditangani di luar NexCal** setelah menindaklanjuti atau **Tidak perlu dikirim** jika pesannya sudah tidak relevan. Menutup kasus tidak mengubah nomor, memicu pengiriman, atau menandai pesan sebagai diterima MultiWA.
+
 ### Pergantian petugas
 
 Setiap notifikasi dapat ditangani satu petugas selama 10 menit. Saat halaman terlihat, antrean diperbarui setiap 20 detik dan ketika tab kembali aktif. Jika dua petugas memilih kasus yang sama, hanya satu yang mendapat giliran. Periksa **Riwayat penanganan** dan konfirmasikan dengan rekan sebelum menghubungi pasien di luar NexCal.

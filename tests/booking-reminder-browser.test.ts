@@ -217,4 +217,23 @@ test("a clinic can manage patient-approved reminders and see the receipt-based b
   await detail.click();
   await dialog.getByText("Terjadwal", { exact: true }).waitFor();
   assert.match(await dialog.innerText(), /Pengingat sudah terkirim untuk jadwal sebelumnya .*09[.:]30/);
+
+  // Replay a pre-upgrade booking through the real worker and loopback MultiWA.
+  const { dispatchNextBookingLifecycle } = await import("../src/lib/booking-lifecycle-queue");
+  const legacy = declined.booking;
+  await prisma.booking.update({ where: { id: legacy.id }, data: { patientPhone: "447700900123" } });
+  async function drain(bookingId: string) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (!await dispatchNextBookingLifecycle(undefined, bookingId)) return;
+    }
+    assert.fail("Lifecycle queue did not drain");
+  }
+  await Promise.all([drain(legacy.id), drain(legacy.id)]);
+  const held = await prisma.whatsAppFollowUp.findMany({ where: { bookingId: legacy.id, reviewedAt: null } });
+  assert.deepEqual(held.map(issue => [issue.kind, issue.reason]), [["confirmed", "invalid_phone"]]);
+  assert.equal(requests.length, 1, "No gateway request for the ambiguous number");
+  await drain(active.booking.id);
+  assert.deepEqual(requests.map(request => request.to), ["12025550123", "12025550123"]);
+  assert.ok(requests[1].text.includes("/booking/manage/" + active.booking.managementToken));
+  assert.ok(requests.every(request => !request.text.includes(legacy.managementToken)));
 });

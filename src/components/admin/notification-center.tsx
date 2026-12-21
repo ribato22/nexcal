@@ -182,7 +182,8 @@ export function NotificationCenter({ data: initial, handlingMinutes }: { data: L
               <p>{next}</p>
               <fieldset disabled={blocked}>
                 <legend>Hasil pemeriksaan</legend>
-                {results.map(([value, title]) => <label key={value}><input type="radio" name="outcome" value={value} required />{title}</label>)}
+                {results.filter(([value]) => row.reason !== "invalid_phone" || value !== "verified")
+                  .map(([value, title]) => <label key={value}><input type="radio" name="outcome" value={value} required />{title}</label>)}
               </fieldset>
               <p>Menyimpan hasil tidak mengirim pesan atau mengubah status pengiriman.</p>
               <div className="wa-save">

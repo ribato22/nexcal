@@ -116,7 +116,7 @@ test("booking and rescheduling preserve the selected calendar date in PostgreSQL
     form.set("date", firstDate);
     form.set("startTime", "09:00");
     form.set("patientName", "Calendar Test");
-    form.set("patientPhone", "0000000000");
+    form.set("patientPhone", "080000000000");
     const result = await createBookingAction({ success: false, error: null, bookingId: null, summary: null }, form);
     assert.equal(result.error, null);
     assert.ok(result.bookingId);
@@ -192,7 +192,7 @@ test("booking and rescheduling check the current availability of the service and
   });
   const form = new FormData();
   for (const [key, value] of Object.entries({
-    serviceTypeId: serviceId, date: day, startTime: "10:00", patientName: "New patient", patientPhone: "0000000000",
+    serviceTypeId: serviceId, date: day, startTime: "10:00", patientName: "New patient", patientPhone: "080000000000",
   })) form.set(key, value);
 
   const open = await getAvailableSlotsAction(day, serviceId);
@@ -343,7 +343,7 @@ test("the private slot picker and final change apply the same schedule, booking 
     assert.deepEqual((await getRescheduleTimes(later.managementToken, targetDay, later.rescheduleCount)).times, ["15:00", "15:30"]);
     const form = new FormData();
     for (const [key, value] of Object.entries({
-      serviceTypeId: base.serviceTypeId, date: targetDay, startTime: "15:00", patientName: "Another patient", patientPhone: "0000000000",
+      serviceTypeId: base.serviceTypeId, date: targetDay, startTime: "15:00", patientName: "Another patient", patientPhone: "080000000000",
     })) form.set(key, value);
     const attempts = await Promise.all([
       createBookingAction({ success: false, error: null, summary: null, bookingId: null }, form),

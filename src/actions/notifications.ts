@@ -113,7 +113,8 @@ async function updateNotification(input: z.infer<typeof handling> | z.infer<type
       } });
       return true;
     }
-    if (!mine) return false;
+    // An invalid destination stops delivery before MultiWA receives a request.
+    if (!mine || (row.reason === "invalid_phone" && input.outcome === "verified")) return false;
     await tx.whatsAppFollowUp.update({
       where: { id },
       data: { reviewedAt: now, actorId, actorName: actor.name, outcome: input.outcome,
