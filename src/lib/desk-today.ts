@@ -4,7 +4,7 @@ import { bookingDayRange } from "./booking-date";
 import { readDeskOpenings } from "./desk-openings";
 import { handlingState, notificationFields } from "./notification-handling";
 import { pageWindow } from "./pagination";
-import { openDepositRequest, pastDepositDeadline, pendingMidtransDeposit, withinDepositWindow } from "./payment/deposit-hold";
+import { cancellationReason, openDepositRequest, pastDepositDeadline, pendingMidtransDeposit, withinDepositWindow } from "./payment/deposit-hold";
 import { prisma } from "./prisma";
 import { getDeskBookingFilter } from "./rbac";
 
@@ -31,14 +31,16 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
   const [{ bookings, messages, otherCount, handoff }, availability] = await Promise.all([
     prisma.$transaction(async tx => {
       const bookings = await tx.booking.findMany({
-        // A portal cancellation with a payment needs owner attention even without a desk request.
+        // A paid cancellation needs owner attention even without a desk request.
         // Read bookings once so the same case never produces a second task.
         where: { ...scope, OR: [
           { startTime: day, ...withinDepositWindow(), status: { in: ["PENDING", "CONFIRMED"] } },
-          ...(actor.role === "OWNER" ? [{
-            status: "CANCELLED", paymentStatus: "REVIEW", midtransReviewReason: "PATIENT_CANCELLED",
-            patientCancelledAt: { not: null }, paymentGateway: "MIDTRANS",
-          }] as const : []),
+          ...(actor.role === "OWNER" ? [
+            { status: "CANCELLED", paymentStatus: "REVIEW", paymentGateway: "MIDTRANS",
+              midtransReviewReason: "PATIENT_CANCELLED", patientCancelledAt: { not: null } },
+            { status: "CANCELLED", paymentStatus: "REVIEW", paymentGateway: "MIDTRANS",
+              midtransReviewReason: "CLINIC_CANCELLED", clinicCancelledAt: { not: null } },
+          ] as const : []),
           { status: { in: ["PENDING", "CANCELLED"] }, paymentStatus: { in: ["UNPAID", "FAILED", "REVIEW"] },
             paymentGateway: "MIDTRANS", depositReviewRequest: { isNot: null } },
         ] },
@@ -47,7 +49,8 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
           id: true, startTime: true, endTime: true, patientName: true, status: true,
           user: { select: { id: true, name: true, organizationId: true } }, serviceType: { select: { name: true } },
           paymentGateway: true, paymentStatus: true, dpAmount: true, totalPrice: true,
-          paymentDueAt: true, paymentExpiredAt: true, patientCancelledAt: true, cancelReason: true, midtransReviewReason: true, legacyPaymentReview: true,
+          paymentDueAt: true, paymentExpiredAt: true, patientCancelledAt: true, clinicCancelledAt: true,
+          cancelReason: true, midtransReviewReason: true, legacyPaymentReview: true,
           depositReviewRequest: { select: { requestedByName: true, organizationId: true,
             decisions: { select: { deadline: true } } } },
           _count: { select: { receipts: true } },
@@ -89,7 +92,8 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
     const pendingDeposit = pendingMidtransDeposit(v, v._count.receipts, now);
     const summary = { id: v.id, start: +v.startTime, patient: v.patientName, practitioner: v.user.name };
     const request = v.depositReviewRequest?.organizationId === v.user.organizationId ? v.depositReviewRequest : null;
-    const followUp = request || v.midtransReviewReason === "PATIENT_CANCELLED"
+    const cancellation = cancellationReason(v);
+    const followUp = request || cancellation
       ? openDepositRequest(v, v._count.receipts, now, request?.decisions ?? []) : null;
     const released = v.status === "CANCELLED" || (v.paymentGateway === "MIDTRANS" && pastDepositDeadline(v, v._count.receipts, now));
     if (scheduledToday && !released) visits.push({ ...summary, end: +v.endTime, practitionerId: v.user.id,
@@ -97,7 +101,8 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
     if (followUp || (pendingDeposit && (scheduledToday || request))) {
       depositTasks.push({ ...summary, requestedByName: request?.requestedByName ?? null,
         dpAmount: v.dpAmount || v.totalPrice, today: scheduledToday,
-        state: v.patientCancelledAt && followUp === "expired" ? "cancelledPending" : followUp ?? "pending" } as const);
+        ...(v.clinicCancelledAt && { cancelledByClinic: true }),
+        state: cancellation && followUp === "expired" ? "cancelledPending" : followUp ?? "pending" } as const);
     }
   }
   return {

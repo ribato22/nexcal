@@ -66,15 +66,22 @@ async function closeFromTwoTabs(tabs: Page[], notes: string[]) {
   return notes[results.indexOf(false)];
 }
 
-for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-after-cancel"] as const) {
+for (const mode of [
+  "expired", "checked", "full", "paid-before-cancel", "paid-after-cancel",
+  "staff-before-cancel", "staff-after-cancel", "owner-before-cancel", "owner-after-cancel",
+] as const) {
   const full = mode === "full";
   const charged = full ? 350000 : 175000;
   const checkedEarlier = mode === "checked";
-  const paidBefore = mode === "paid-before-cancel";
-  const selfCancelled = paidBefore || mode === "paid-after-cancel";
+  const paidBefore = mode.endsWith("-before-cancel");
+  const cancelledByClinic = mode.startsWith("staff-") || mode.startsWith("owner-");
+  const cancelledByPatient = mode.startsWith("paid-");
+  const cancelled = cancelledByClinic || cancelledByPatient;
+  const practitioner = mode.startsWith("staff-");
   const deskRequest = !full && !paidBefore;
-  const screenshot = selfCancelled ? mode : full ? "penuh-kedaluwarsa" : checkedEarlier ? "dp-diperiksa" : "dp-kedaluwarsa";
-  const scenario = selfCancelled ? `patient self-cancellation with deposit received ${paidBefore ? "before" : "after"} cancellation`
+  const screenshot = cancelled ? mode : full ? "penuh-kedaluwarsa" : checkedEarlier ? "dp-diperiksa" : "dp-kedaluwarsa";
+  const cancellation = cancelledByClinic ? `clinic cancellation by ${practitioner ? "staff" : "owner"}` : "patient self-cancellation";
+  const scenario = cancelled ? `${cancellation} with deposit received ${paidBefore ? "before" : "after"} cancellation`
     : full ? "late full payment" : checkedEarlier ? "two owner tabs close before the third missed check"
     : "owner discovers a paid deposit before closing after three missed checks";
   test(`${scenario} — refund and webhook replay leave the replacement patient undisturbed`,
@@ -111,7 +118,7 @@ for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-af
     startTime.setDate(startTime.getDate() + 3);
     startTime.setHours(9, 0, 0, 0);
     const provider = await prisma.user.create({ data: {
-      ...members, role: "STAFF", name: "Dr. Intan", email: randomUUID() + "@example.invalid", hashedPassword: "unused",
+      ...members, role: "STAFF", name: "Dr. Intan", email: randomUUID() + "@example.invalid", hashedPassword: owner.hashedPassword,
       schedules: { create: { dayOfWeek: startTime.getDay(), startTime: "09:00", endTime: "10:00" } },
       serviceTypes: { create: { name: "Konsultasi simulasi", price: 350000, dpPercentage: full ? 100 : 50, duration: 30, bufferTime: 0 } },
     }, include: { serviceTypes: true } });
@@ -170,7 +177,7 @@ for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-af
       await tab.getByLabel("Email", { exact: true }).fill(user.email);
       await tab.getByLabel("Kata sandi", { exact: true }).fill(password);
       await tab.getByRole("button", { name: "Masuk", exact: true }).click();
-      await tab.waitForURL(user.role === "OWNER" ? "**/admin/dashboard" : "**/admin/bookings");
+      await tab.waitForURL(user.role === "RECEPTIONIST" ? "**/admin/bookings" : "**/admin/dashboard");
     }
     const visit = "/admin/bookings?visit=" + original.id;
     const task = page.locator(`a[href="${visit}"]`);
@@ -181,6 +188,7 @@ for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-af
       if (open) {
         assert.match(await task.innerText(), /Perlu pemeriksaan pemilik/);
         assert.ok((await task.innerText()).includes(original.patientName));
+        if (cancelledByClinic) assert.match(await task.innerText(), /Dibatalkan oleh klinik/);
       }
     }
     if (deskRequest) {
@@ -198,8 +206,18 @@ for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-af
       await desk.close();
     }
     const portal = url + "/booking/manage/" + original.managementToken;
+    const bookings = url + "/admin/bookings";
+    const actor = practitioner ? provider : owner;
+    const actorLabel = `Dibatalkan oleh ${actor.name} (${practitioner ? "Praktisi" : "Pemilik"})`;
+    const cancellationReason = paidBefore ? "Praktisi berhalangan hadir." : null;
+    async function checkPortalPrivacy(...notes: string[]) {
+      const html = await patient.content();
+      for (const privateValue of [owner.name, actor.id, actorLabel, "clinicCancelledBy", ...notes]) {
+        assert.equal(html.includes(privateValue), false, "The patient portal must omit internal review details");
+      }
+    }
     await login(page, owner);
-    if (selfCancelled) {
+    if (cancelled) {
       if (paidBefore) {
         await checkTask(false);
         await notify();
@@ -208,16 +226,44 @@ for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-af
       assert.deepEqual([active.status, active.paymentStatus], paidBefore ? ["CONFIRMED", "PARTIAL"] : ["PENDING", "UNPAID"]);
       assert.deepEqual(active.receipts.map(r => [r.source, r.amount]), paidBefore ? [["MIDTRANS", charged]] : []);
       assert.deepEqual(await available(), ["09:30"]);
-      await patient.goto(portal);
-      const details = patient.getByRole("region", { name: "Detail reservasi" });
-      await details.getByRole("button", { name: "Batalkan reservasi", exact: true }).click();
-      await details.getByRole("button", { name: "Ya, batalkan reservasi", exact: true }).click();
-      await patient.getByRole("status").filter({ hasText: "Reservasi berhasil dibatalkan." }).waitFor();
+      if (cancelledByClinic) {
+        const tab = practitioner ? await browser.newPage(options) : page;
+        if (practitioner) {
+          await ignoreDevReloads(tab);
+          await login(tab, provider);
+        }
+        await tab.goto(bookings);
+        const row = tab.getByRole("row").filter({ hasText: original.patientName });
+        await row.getByRole("button", { name: "Aksi reservasi " + original.patientName }).click();
+        const cancel = row.getByRole("button", { name: "Batalkan", exact: true });
+        await cancel.click();
+        const reason = row.getByLabel("Alasan pembatalan");
+        assert.equal(await reason.inputValue(), "");
+        if (cancellationReason) await reason.fill(cancellationReason);
+        await cancel.click();
+        await row.getByText("Dibatalkan", { exact: true }).waitFor();
+        if (practitioner) await tab.close();
+        await patient.goto(portal);
+      } else {
+        await patient.goto(portal);
+        const details = patient.getByRole("region", { name: "Detail reservasi" });
+        await details.getByRole("button", { name: "Batalkan reservasi", exact: true }).click();
+        await details.getByRole("button", { name: "Ya, batalkan reservasi", exact: true }).click();
+        await patient.getByRole("status").filter({ hasText: "Reservasi berhasil dibatalkan." }).waitFor();
+      }
       await patient.getByText("Dibatalkan", { exact: true }).waitFor();
-      const cancelled = await read();
-      assert.deepEqual([cancelled.status, cancelled.paymentExpiredAt], ["CANCELLED", null]);
-      assert.ok(cancelled.patientCancelledAt);
-      assert.deepEqual(cancelled.receipts, active.receipts);
+      const result = await read();
+      assert.deepEqual([result.status, result.paymentExpiredAt, result.paymentUrl], ["CANCELLED", null, null]);
+      if (cancelledByClinic) {
+        assert.ok(result.clinicCancelledAt);
+        assert.deepEqual([result.patientCancelledAt, result.clinicCancelledById, result.clinicCancelledByName,
+          result.clinicCancelledByRole, result.cancelReason], [null, actor.id, actor.name, actor.role, cancellationReason]);
+        await checkPortalPrivacy();
+      } else {
+        assert.ok(result.patientCancelledAt);
+        assert.equal(result.clinicCancelledAt, null);
+      }
+      assert.deepEqual(result.receipts, active.receipts);
       assert.equal(await patient.getByRole("link", { name: /Bayar/ }).count(), 0);
     } else {
       // Reading availability runs the real expiry sweep before the second patient books.
@@ -229,7 +275,7 @@ for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-af
     }
     assert.deepEqual(await available(), ["09:00", "09:30"]);
     const released = await read();
-    if (!selfCancelled) {
+    if (!cancelled) {
       assert.deepEqual([released.status, released.paymentStatus, released.paymentUrl], ["CANCELLED", "FAILED", null]);
       assert.deepEqual(released.receipts, []);
     }
@@ -260,7 +306,7 @@ for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-af
       });
       assert.deepEqual([check.outcome, check.needsReview], ["NOT_FOUND", review], "missed check " + attempt);
     }
-    if (!full && !selfCancelled) {
+    if (!full && !cancelled) {
       await missedCheck(1, false);
       if (!checkedEarlier) {
         await missedCheck(2, false);
@@ -270,16 +316,16 @@ for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-af
     const detail = page.getByRole("dialog", { name: "Detail reservasi" });
     let earlierNote = "Mutasi dan riwayat Midtrans belum menunjukkan pembayaran.";
     // An expired unpaid booking three days ahead requires an explicit request.
-    if (selfCancelled) {
+    if (cancelled) {
       // The late callback must find an already occupied slot. The earlier payment
       // must reach the owner's queue on cancellation alone, with no second callback.
       if (!paidBefore) {
         await checkTask(true);
-        assert.match(await task.innerText(), /belum tercatat.*Dibatalkan oleh pasien/);
+        assert.match(await task.innerText(), cancelledByClinic ? /belum tercatat.*Dibatalkan oleh klinik/ : /belum tercatat.*Dibatalkan oleh pasien/);
         await notify();
       }
     } else await checkTask(!full);
-    if (!full && !selfCancelled) {
+    if (!full && !cancelled) {
       await capture(page, screenshot + "-tugas.png");
       await page.getByRole("button", { name: "Serah terima", exact: true }).click();
       const handoff = page.getByRole("dialog", { name: "Serah terima" });
@@ -335,11 +381,12 @@ for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-af
     } else if (full) await notify();
     const received = await read();
     assert.deepEqual([received.status, received.paymentStatus, received.midtransReviewReason],
-      ["CANCELLED", "REVIEW", selfCancelled ? "PATIENT_CANCELLED" : "EXPIRED_DEPOSIT"]);
+      ["CANCELLED", "REVIEW", cancelledByClinic ? "CLINIC_CANCELLED" : cancelledByPatient ? "PATIENT_CANCELLED" : "EXPIRED_DEPOSIT"]);
     assert.deepEqual(received.receipts.map(r => [r.source, r.amount, r.refunds]), [["MIDTRANS", charged, []]]);
     await checkSlot();
     if (!full) {
       await checkTask(true);
+      if (cancelledByClinic) await capture(page, screenshot + "-tugas.png");
       await Promise.all([notify(), notify()]);
       assert.deepEqual(await read(), received);
       await checkSlot();
@@ -352,17 +399,23 @@ for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-af
     await patient.goto(portal);
     const summary = patient.getByRole("complementary", { name: "Informasi pembayaran" });
     await summary.getByText("Perlu rekonsiliasi", { exact: true }).waitFor();
-    const bookings = url + "/admin/bookings";
+    if (cancelledByClinic) {
+      await patient.getByText("Jadwal ini sudah dibatalkan. Lihat rincian pembayaran di bawah.", { exact: true }).waitFor();
+      await checkPortalPrivacy(replacement.patientName);
+    }
     const queue = bookings + "?payment=REVIEW";
     const row = page.getByRole("button", { name: "Detail reservasi " + original.patientName });
     const close = detail.getByRole("button", { name: "Tutup peninjauan" });
     await page.goto(queue);
     await row.click();
     await detail.getByText("Perlu rekonsiliasi", { exact: true }).waitFor();
-    const heading = selfCancelled ? "Pembayaran pada reservasi yang dibatalkan pasien"
+    const heading = cancelledByClinic ? "Pembayaran pada reservasi yang dibatalkan klinik"
+      : cancelledByPatient ? "Pembayaran pada reservasi yang dibatalkan pasien"
       : full ? "Pembayaran penuh setelah batas waktu" : "Peninjauan DP terlambat";
-    await detail.getByRole("heading", { name: heading, exact: true }).waitFor();
-    if (selfCancelled) await capture(page, screenshot + "-tinjauan.png");
+    const reviewHeading = detail.getByRole("heading", { name: heading, exact: true });
+    await reviewHeading.waitFor();
+    if (cancelledByClinic) await reviewHeading.locator("..").getByText(actorLabel).waitFor();
+    if (cancelled) await capture(page, screenshot + "-tinjauan.png");
     assert.equal(await detail.getByRole("button", { name: "Tutup tanpa penerimaan" }).count(), 0);
     if (checkedEarlier) await detail.getByText(earlierNote, { exact: true }).waitFor();
     assert.equal(await close.count(), 0);
@@ -398,7 +451,11 @@ for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-af
     await capture(page, screenshot + "-ditutup.png");
     const closed = await read();
     assert.deepEqual([closed.status, closed.paymentStatus, closed.midtransReviewReason], ["CANCELLED", "REFUNDED", null]);
-    if (selfCancelled) assert.deepEqual(closed.patientCancelledAt, released.patientCancelledAt);
+    if (cancelledByPatient) assert.deepEqual(closed.patientCancelledAt, released.patientCancelledAt);
+    if (cancelledByClinic) {
+      assert.deepEqual([closed.clinicCancelledAt, closed.clinicCancelledById, closed.clinicCancelledByName,
+        closed.clinicCancelledByRole], [released.clinicCancelledAt, actor.id, actor.name, actor.role]);
+    }
     assert.deepEqual(closed.receipts, refunded.receipts);
     assert.deepEqual(closed.depositReviewRequest, received.depositReviewRequest);
     assert.equal(closed.depositReviewRequest?.requestedById, released.depositReviewRequest?.requestedById);
@@ -426,9 +483,11 @@ for (const mode of ["expired", "checked", "full", "paid-before-cancel", "paid-af
     await patient.reload();
     await patient.getByText("Dibatalkan", { exact: true }).waitFor();
     await checkReturned(summary, charged);
+    if (cancelledByClinic) {
+      await patient.getByText("Dana Anda sudah dikembalikan. Reservasi ini tetap dibatalkan.", { exact: true }).waitFor();
+    }
     assert.equal(await summary.getByRole("link", { name: /Bayar/ }).count(), 0);
-    const html = await patient.content();
-    for (const privateValue of [reason, note, earlierNote, replacement.patientName]) assert.equal(html.includes(privateValue), false);
+    await checkPortalPrivacy(reason, note, earlierNote, replacement.patientName);
     await capture(patient, screenshot + "-pasien-hp.png", true);
     await page.goto(url + "/admin/reports?booking=" + original.id);
     await amount(report, "Bruto", charged);

@@ -214,6 +214,8 @@ test("only the clinic owner can clear a fully returned payment on an expired hol
     const { id, refund } = await late();
     await refund();
     await assert.rejects(duringStaffDeactivation(prisma, colleague.id, () => closeExpiredDeposit(id, colleague.id, note)), /pemilik/i);
+    // Later concurrent owner decisions require two active accounts.
+    await prisma.user.update({ where: { id: colleague.id }, data: { deactivatedAt: null } });
     await assert.rejects(duringLockedChange(prisma,
       tx => tx.booking.update({ where: { id }, data: { midtransReviewReason: "GATEWAY" } }),
       () => closeExpiredDeposit(id, owner.id, note)), /berubah/i);
@@ -278,6 +280,88 @@ test("only the clinic owner can clear a fully returned payment on an expired hol
       await assert.rejects(closeExpiredDeposit(id, owner.id, note));
     });
   }
+
+  const { updateBookingStatus } = await import("../src/actions/admin-bookings");
+  async function cancelInClinic(id: string, actor: string, reason = "Jadwal praktik berubah", revision = 0) {
+    actorId = actor;
+    const form = new FormData();
+    form.set("bookingId", id);
+    form.set("scheduleRevision", String(revision));
+    form.set("status", "CANCELLED");
+    form.set("cancelReason", reason);
+    form.set("clinicCancelledById", outsider.id);
+    return updateBookingStatus(form);
+  }
+  for (const by of [staff, owner]) {
+    for (const order of ["before", "after", "concurrent"]) {
+      await t.test("clinic cancellation by " + by.role + " with deposit " + order, async () => {
+        const { id, pay, refund } = await selfService();
+        const cancel = async () => assert.equal((await cancelInClinic(id, by.id)).success, true);
+        if (order === "concurrent") await Promise.all([cancel(), pay(), pay()]);
+        else if (order === "before") { await pay(); await cancel(); }
+        else { await cancel(); await pay(); }
+
+        const open = await read(id);
+        assert.deepEqual([open.status, open.paymentStatus, open.midtransReviewReason], ["CANCELLED", "REVIEW", "CLINIC_CANCELLED"]);
+        assert.ok(open.clinicCancelledAt);
+        assert.deepEqual([open.clinicCancelledById, open.clinicCancelledByName, open.clinicCancelledByRole], [by.id, by.name, by.role]);
+        assert.deepEqual([open.patientCancelledAt, open.paymentExpiredAt, open.paymentUrl], [null, null, null]);
+        assert.deepEqual(open.receipts.map(r => [r.source, r.amount]), [["MIDTRANS", 175000]]);
+        assert.equal((await cancelInClinic(id, colleague.id, "Percobaan kedua")).success, true);
+        await applyMidtransStatus(id, "REFUND_NOTICE");
+        await pay();
+        assert.deepEqual(await read(id), open);
+        actorId = owner.id;
+        const queue = () => getBookings({ visitId: id, reviewOnly: true });
+        const before = await queue();
+        assert.equal(before.total, 1);
+        assert.equal(before.rows[0].expiredDepositState, "REFUND");
+        assert.equal(before.rows[0].clinicCancellation?.name, by.name);
+        actorId = desk.id;
+        assert.equal((await getBookings({ visitId: id })).rows[0].clinicCancellation, undefined);
+        actorId = owner.id;
+        await assert.rejects(closeExpiredDeposit(id, owner.id, note));
+        if (order === "concurrent") {
+          await refund(100000);
+          await assert.rejects(closeExpiredDeposit(id, owner.id, note));
+          await refund(75000);
+        } else await refund(175000);
+        assert.equal((await queue()).rows[0].expiredDepositState, "READY");
+        for (const other of [desk, staff, outsider]) await assert.rejects(closeExpiredDeposit(id, other.id, note));
+        const attempts = await Promise.allSettled([closeExpiredDeposit(id, owner.id, note), closeExpiredDeposit(id, colleague.id, "Kedua")]);
+        assert.equal(attempts.filter(a => a.status === "fulfilled").length, 1);
+        const closed = await read(id);
+        assert.equal(closed.paymentStatus, "REFUNDED");
+        assert.equal(closed.expiredDepositReview?.amount, 175000);
+        assert.equal(closed.receipts[0].amount - closed.receipts[0].refunds.reduce((sum, r) => sum + r.amount, 0), 0);
+        await Promise.all([pay(), pay(), applyMidtransStatus(id, "REFUND_NOTICE")]);
+        assert.deepEqual(await read(id), closed);
+        assert.equal((await queue()).total, 0);
+        await applyMidtransStatus(id, "REVIEW");
+        assert.equal((await queue()).total, 1);
+        assert.equal((await read(id)).midtransReviewReason, "GATEWAY");
+        await assert.rejects(closeExpiredDeposit(id, owner.id, note));
+      });
+    }
+  }
+
+  await t.test("only a current, authorized cancellation can mark a clinic payment, regardless of the note", async () => {
+    const { id, pay } = await selfService();
+    for (const actor of [desk, outsider]) assert.equal((await cancelInClinic(id, actor.id)).success, false);
+    assert.equal((await cancelInClinic(id, staff.id, "Lama", 1)).scheduleChanged, true);
+    assert.equal((await read(id)).clinicCancelledAt, null);
+    assert.equal((await cancelInClinic(id, staff.id, paymentExpiredReason)).success, true);
+    await prisma.booking.update({ where: { id }, data: {
+      paymentStatus: "FAILED", paymentDueAt: new Date(Date.now() - 1000), paymentRefId: null,
+    } });
+    actorId = owner.id;
+    assert.equal((await getBookings({ visitId: id })).rows[0].canRetryMidtransCheckout, false);
+    const { missingMidtransCheckoutFilter } = await import("../src/lib/payment/booking-checkout");
+    assert.equal(await prisma.booking.count({ where: { id, ...missingMidtransCheckoutFilter(owner.id) } }), 0);
+    await pay();
+    assert.equal((await read(id)).midtransReviewReason, "CLINIC_CANCELLED");
+    assert.equal((await read(id)).patientCancelledAt, null);
+  });
 
   await t.test("a cancellation note alone cannot prove the patient cancelled, and no receipt creates no refund", async () => {
     const { id, pay, refund } = await selfService();

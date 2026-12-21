@@ -318,6 +318,14 @@ Untuk setiap penutupan, uji mencocokkan waktu dan alasan pembatalan dengan catat
 
 **Riwayat penutupan pembatalan pasien** menghitung seluruh keputusan pemilik untuk kasus ini. **Kasus pembatalan pasien tetap ditutup** hanya menghitung kasus yang masih berstatus **Dikembalikan**. Jika Midtrans melaporkan sengketa baru, catatan penutupan tetap tersimpan. Kedua angka terpisah dari hitungan reservasi kedaluwarsa dan ditampilkan sebagai **tidak tersedia** pada cadangan sebelum v2.37.0.
 
+### Periksa pengembalian setelah klinik membatalkan reservasi
+
+Mulai v2.38.0, perbarui `restore-drill.sh` di server pemulihan sebelum menguji cadangan baru. Uji mingguan memeriksa waktu pembatalan, ID, nama dan peran praktisi atau pemilik yang membatalkan reservasi. Alasan boleh kosong. Menulis alasan yang sama dengan pesan kedaluwarsa tidak mengubah jenis pembatalan.
+
+Setiap penutupan harus memiliki catatan pemilik dan satu kuitansi Midtrans bertanggal. Uji memeriksa bahwa seluruh pengembalian pada kuitansi itu berjumlah tepat sebesar DP atau pembayaran penuh. Jika bukti tidak lengkap, uji gagal meskipun neto klinik Rp0.
+
+**Riwayat penutupan pembatalan klinik** menghitung seluruh keputusan ini. **Kasus pembatalan klinik tetap ditutup** menghitung yang masih berstatus **Dikembalikan**. Sengketa baru mempertahankan riwayat tetapi mengurangi jumlah kasus tertutup. Pembatalan oleh klinik dihitung terpisah dari pembatalan pasien dan reservasi kedaluwarsa. Kedua angka tampil sebagai **tidak tersedia** pada cadangan sebelum v2.38.0.
+
 ### Periksa riwayat Midtrans
 
 Mulai v2.36.0, pemeriksaan juga mencakup keputusan pemilik saat menutup kasus tanpa penerimaan, termasuk batas pembayaran, identitas pemeriksa, waktu dan catatan. Perbarui `midtrans-history.sql` di server pemulihan lalu di server klinik sebelum memakai fitur ini. Bukti v2.35.1 tetap berlaku untuk cadangan lama. Berkas bukti tidak memuat nama atau isi catatan.

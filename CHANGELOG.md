@@ -1,5 +1,12 @@
 # NexCal changelog
 
+## 2.38.0
+
+- Jika praktisi atau pemilik membatalkan reservasi, satu tugas di **Hari ini** mengingatkan pemilik untuk meninjau DP Midtrans. Tugas tetap satu meskipun DP baru masuk setelah pembatalan atau resepsionis sudah menandainya.
+- Pemilik dapat melihat siapa yang membatalkan dan kapan. Setelah klinik mengembalikan uang, catat pengembalian pada kuitansi asal. Peninjauan bisa ditutup dengan catatan saat neto Rp0. Webhook pembayaran yang sama tidak membuka kasus lagi.
+- Pasien tetap melihat konfirmasi pengembalian meskipun alasan pembatalan kosong. Slot yang sudah dipesan pasien lain tetap aman.
+- Satu migrasi menyimpan identitas pembatal untuk pembatalan baru tanpa mengubah klasifikasi data lama. [Perbarui skrip uji pemulihan dan aplikasi](https://github.com/ribato22/nexcal/blob/v2.38.0/docs/upgrades.md#upgrade-from-2370-to-2380).
+
 ## 2.37.0
 
 - Saat pasien membatalkan lewat tautan pribadi, pemilik mendapat satu tugas untuk meninjau pembayaran Midtrans, baik dana masuk sebelum maupun sesudah pembatalan. Jadwal pasien pengganti tetap aman.

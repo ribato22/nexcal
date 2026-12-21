@@ -29,6 +29,18 @@ Begitu ada pembayaran Midtrans untuk reservasi yang dibatalkan pasien, pemilik m
 2. Setelah klinik mengembalikan uang, buka **Penerimaan dan pengembalian** dan catat pada kuitansi asal. NexCal hanya mencatat pengembalian. Untuk DP Rp175.000 yang dikembalikan penuh, penerimaan bersih menjadi Rp0.
 3. Kembali ke detail reservasi, isi **Catatan peninjauan** dan pilih **Tutup peninjauan**. Pemilik hanya bisa menutup setelah seluruh dana tercatat kembali. Notifikasi pembayaran yang sama tidak membuat tugas baru.
 
+### Jika praktisi atau pemilik membatalkan reservasi
+
+Pilih **Batalkan** pada reservasi asal. Alasan bersifat opsional dan bisa dibaca pasien. Jangan menuliskan catatan internal di sana. Pembatalan melepas slot dan menonaktifkan tautan bayar di NexCal. Pembatalan tidak mengirim uang.
+
+Jika DP Midtrans sudah tercatat atau baru masuk kemudian, pemilik melihat satu tugas **Perlu pemeriksaan pemilik** dengan keterangan **Dibatalkan oleh klinik** di **Hari ini**. Permintaan resepsionis yang sudah ada tetap terhubung ke tugas itu. Buka detail untuk memeriksa nama, peran, dan waktu pembatalan.
+
+1. Cocokkan pembayaran dengan kuitansi Midtrans asal. Pada layanan Rp350.000 dengan satu DP Rp175.000, dana yang diterima sebesar Rp175.000.
+2. Setelah dana dikembalikan, catat jumlah yang benar-benar ditransfer melalui **Penerimaan dan pengembalian**. Jika baru sebagian, tugas tetap terbuka.
+3. Saat pengembalian mencapai Rp175.000 dan neto Rp0, isi **Catatan peninjauan** dan pilih **Tutup peninjauan**. Hanya pemilik yang dapat menutup kasus. Webhook pembayaran yang sama tidak mengubah keputusan ini. Jika ada sengketa baru, periksa kembali transaksi.
+
+Alur ini berlaku untuk reservasi dengan satu kuitansi Midtrans. Jika ada juga pelunasan kasir, cocokkan kedua kuitansi dengan riwayat pengembalian secara terpisah.
+
 ### Jika batas pembayaran sudah lewat
 
 Reservasi kedaluwarsa melepaskan slot. Jika resepsionis sudah menandai DP, satu tugas **Perlu pemeriksaan pemilik** tetap terlihat di **Hari ini** dan **Serah terima**, termasuk untuk tanggal lain. Buka tugas untuk memeriksa reservasi awal. Pasien lain yang mengambil jam tersebut tetap memegang jadwalnya.

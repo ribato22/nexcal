@@ -1,7 +1,10 @@
 import type { Prisma, CashierMethod } from "@prisma/client";
 import { lockBookingForStaff } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
-import { cancelledChargeReason, expiredBeforeCollection, hasSingleMidtransCharge, matchesHoldCharge, releaseExpiredSlot, wasPaymentExpired } from "./deposit-hold";
+import {
+  cancellationReason, cancelledChargeReason, expiredBeforeCollection, hasSingleMidtransCharge,
+  matchesHoldCharge, releaseExpiredSlot, wasPaymentExpired, type CancellationPayment,
+} from "./deposit-hold";
 
 export class PaymentActionError extends Error {}
 
@@ -20,20 +23,26 @@ async function lockBooking(tx: Prisma.TransactionClient, id: string, actorId: st
     select: {
       id: true, status: true, paymentStatus: true, totalPrice: true, dpAmount: true,
       paymentGateway: true, legacyPaymentReview: true, midtransReviewReason: true, paymentDueAt: true,
-      paymentExpiredAt: true, patientCancelledAt: true, cancelReason: true, paymentRefId: true, user: { select: { organizationId: true } },
+      paymentExpiredAt: true, patientCancelledAt: true, clinicCancelledAt: true, cancelReason: true, paymentRefId: true, user: { select: { organizationId: true } },
       serviceType: { select: { isVirtual: true } },
       receipts: { select: { source: true, amount: true, receivedAt: true, cashierMethod: true } },
     },
   });
 }
 
-// Share the payment writer's row lock. If the callback commits first, cancellation
-// sees its receipt. Otherwise the callback sees the durable portal marker.
-export async function paymentOnPatientCancellation(tx: Prisma.TransactionClient, id: string) {
-  const booking = await lockBooking(tx, id, null);
+// Both portal and staff actions read receipts under the payment writer's lock.
+// For the opposite order, the callback reads the marker persisted by cancellation.
+export function paymentOnCancellation(
+  booking: CancellationPayment,
+  reason: NonNullable<ReturnType<typeof cancellationReason>>,
+) {
   if (!["PARTIAL", "PAID"].includes(booking.paymentStatus) || booking.midtransReviewReason ||
       !hasSingleMidtransCharge(booking) || !booking.receipts[0].receivedAt) return {};
-  return { paymentStatus: "REVIEW", midtransReviewReason: "PATIENT_CANCELLED" } as const;
+  return { paymentStatus: "REVIEW", midtransReviewReason: reason } as const;
+}
+
+export async function paymentOnPatientCancellation(tx: Prisma.TransactionClient, id: string) {
+  return paymentOnCancellation(await lockBooking(tx, id, null), "PATIENT_CANCELLED");
 }
 
 export function totalReceived(receipts: { amount: number }[]) {
@@ -120,7 +129,7 @@ export async function postMidtransPayment(tx: Prisma.TransactionClient, bookingI
   // Confirming an old DP establishes only the online portion of the historical balance.
   const expired = expiredBeforeCollection(booking);
   const firstPayment = matchesHoldCharge(booking, amount) && !booking.receipts.length && !booking.midtransReviewReason;
-  const patientCancelled = firstPayment && booking.status === "CANCELLED" && booking.patientCancelledAt !== null;
+  const cancellation = firstPayment && cancellationReason(booking);
   const expiredDeposit = firstPayment &&
     (expired || (wasPaymentExpired(booking) && (booking.paymentExpiredAt !== null || Boolean(owner))));
   const unresolved = expired || booking.status === "CANCELLED" || booking.paymentStatus === "REFUNDED" ||
@@ -135,7 +144,7 @@ export async function postMidtransPayment(tx: Prisma.TransactionClient, bookingI
       paymentStatus, legacyPaymentReview, midtransNextCheckAt: null, confirmationRequested: canConfirm && booking.serviceType.isVirtual,
       ...(paidTwice && { midtransReviewReason: "OVERPAYMENT" }),
       ...(expiredDeposit && { midtransReviewReason: "EXPIRED_DEPOSIT" }),
-      ...(patientCancelled && { midtransReviewReason: "PATIENT_CANCELLED" }),
+      ...(cancellation && { midtransReviewReason: cancellation }),
       ...(canConfirm && { meetingUrl: null }),
       ...(expired && releaseExpiredSlot()),
       ...(confirmed && { status: "CONFIRMED" }),

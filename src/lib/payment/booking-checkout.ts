@@ -33,13 +33,13 @@ export function missingMidtransCheckoutFilter(ownerId: string, now = new Date())
     ],
     OR: [
       { status: "PENDING", paymentStatus: "UNPAID" },
-      { status: "CANCELLED", paymentStatus: "FAILED", cancelReason: paymentExpiredReason, paymentDueAt: { lte: now } },
+      { status: "CANCELLED", paymentStatus: "FAILED", clinicCancelledAt: null, cancelReason: paymentExpiredReason, paymentDueAt: { lte: now } },
     ],
   };
 }
 
 type CheckoutBooking = Parameters<typeof activeSnapUrl>[0] & {
-  startTime: Date; paymentRefId: string | null; cancelReason: string | null; legacyPaymentReview: boolean;
+  startTime: Date; paymentRefId: string | null; cancelReason: string | null; clinicCancelledAt: Date | null; legacyPaymentReview: boolean;
   serviceType: { isActive: boolean }; user: { deactivatedAt: Date | null; role: string };
 };
 
@@ -48,7 +48,7 @@ export function checkoutOptions(booking: CheckoutBooking, hasReceipts: boolean) 
     +booking.startTime > Date.now() && !hasReceipts && !booking.legacyPaymentReview &&
     booking.serviceType.isActive && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
   const awaitingPayment = booking.status === "PENDING" && booking.paymentStatus === "UNPAID";
-  const released = booking.status === "CANCELLED" && booking.paymentStatus === "FAILED" &&
+  const released = booking.status === "CANCELLED" && !booking.clinicCancelledAt && booking.paymentStatus === "FAILED" &&
     booking.cancelReason === paymentExpiredReason && booking.paymentDueAt && +booking.paymentDueAt <= Date.now();
   return {
     canRetryMidtransCheckout: eligible && (awaitingPayment || !!released) && !booking.paymentUrl && !booking.paymentRefId,
@@ -84,7 +84,7 @@ export async function openBookingCheckout(bookingId: string, ownerId?: string) {
     await tx.$queryRaw`SELECT id FROM service_types WHERE id = ${previous.serviceTypeId} FOR SHARE`;
     const booking = await tx.booking.findUniqueOrThrow({ where: { id: bookingId }, select: {
       id: true, status: true, paymentStatus: true, paymentDueAt: true, paymentUrl: true, paymentRefId: true,
-      paymentGateway: true, totalPrice: true, dpAmount: true, legacyPaymentReview: true, cancelReason: true,
+      paymentGateway: true, totalPrice: true, dpAmount: true, legacyPaymentReview: true, cancelReason: true, clinicCancelledAt: true,
       managementToken: true, patientName: true, patientPhone: true, startTime: true, endTime: true,
       userId: true, serviceTypeId: true, _count: { select: { receipts: true } },
       serviceType: { select: { isActive: true, name: true, duration: true, bufferTime: true, userId: true } },
