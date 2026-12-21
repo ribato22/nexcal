@@ -29,6 +29,8 @@ test("Hari ini shows only the current clinic's local day and never changes a res
   t.after(async () => {
     const user = { OR: [{ organizationId: clinic.id }, { id: soloId }] };
     try {
+      await prisma.expiredDepositReview.deleteMany({ where: { booking: { user } } });
+      await prisma.paymentRefund.deleteMany({ where: { receipt: { booking: { user } } } });
       await prisma.paymentReceipt.deleteMany({ where: { booking: { user } } });
       await prisma.booking.deleteMany({ where: { user } });
       await prisma.user.deleteMany({ where: user });
@@ -133,6 +135,57 @@ test("Hari ini shows only the current clinic's local day and never changes a res
   assert.notEqual(overview.viewer, today.viewer);
   assert.equal(overview.messages[0].mine, false);
   assert.equal(overview.messages[1].mine, false);
+
+  const { closeExpiredDeposit } = await import("../src/lib/payment/overpayment");
+  for (const [index, by] of [null, doctor, owner].entries()) {
+    await t.test(`one mixed cancellation task tracks both receipts after cancellation by ${by?.role ?? "patient"}`, async () => {
+      const original = visit("Kunjungan dibatalkan", 1440 + 60 * index);
+      const marked = by !== owner;
+      const booking = await prisma.booking.create({ data: {
+        ...original, ...deposit, status: "CANCELLED", paymentStatus: "REVIEW",
+        ...(by ? { midtransReviewReason: "CLINIC_CANCELLED" as const, clinicCancelledAt: now,
+          clinicCancelledById: by.id, clinicCancelledByName: by.name, clinicCancelledByRole: by.role }
+          : { midtransReviewReason: "PATIENT_CANCELLED" as const, patientCancelledAt: now,
+            cancelReason: "Dibatalkan oleh pasien melalui portal" }),
+        ...(marked && { depositReviewRequest: { create: {
+          requestedById: desk.id, requestedByName: desk.name, organizationId: clinic.id,
+        } } }),
+        receipts: { create: [
+          { source: "MANUAL", amount: 175000, receivedAt: now, cashierMethod: "CASH" },
+          { source: "MIDTRANS", amount: 175000, receivedAt: now },
+        ] },
+      }, include: { receipts: true } });
+      const tasks = async (handoff = false) => (await readDeskToday(handoff ? { previous: 1, upcoming: 1 } : undefined))!
+        .depositTasks.filter(task => task.id === booking.id);
+      actor = desk;
+      assert.deepEqual((await tasks()).map(task => [task.showDepositOnly, task.dpAmount, task.refund]),
+        marked ? [[true, 175000, undefined]] : []);
+      actor = solo;
+      assert.deepEqual(await tasks(), []);
+      actor = owner;
+      async function check(remaining: number) {
+        const current = await tasks();
+        assert.deepEqual(current.map(task => [task.state, !!task.cancelledByClinic, task.today, task.refund]),
+          [["cancelled", !!by, false, { gross: 350000, remaining }]]);
+        assert.deepEqual(await tasks(true), current);
+        assert.doesNotMatch(JSON.stringify(current), /Catatan privat|Catatan kasir|managementToken|receiptId/);
+      }
+      await check(350000);
+      for (const [source, amount, remaining] of [
+        ["MANUAL", 100000, 250000], ["MIDTRANS", 175000, 75000], ["MANUAL", 75000, 0],
+      ] as const) {
+        await prisma.paymentRefund.create({ data: {
+          id: randomUUID(), receiptId: booking.receipts.find(r => r.source === source)!.id, amount,
+          reason: "Catatan kasir", method: "BANK_TRANSFER", refundedAt: now, recordedById: owner.id, recordedByName: owner.name,
+        } });
+        await check(remaining);
+      }
+      await closeExpiredDeposit(booking.id, owner.id, "Kedua kuitansi sudah diperiksa.");
+      assert.deepEqual(await tasks(), []);
+      assert.deepEqual(await tasks(true), []);
+    });
+  }
+
   await prisma.user.update({ where: { id: desk.id }, data: { deactivatedAt: now } });
   assert.equal((await readDeskToday())?.messages[0].handler, null);
   actor = desk;

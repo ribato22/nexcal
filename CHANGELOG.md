@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.39.0
+
+- Pembatalan reservasi dengan DP Midtrans dan pelunasan kasir menghasilkan satu tugas pemilik di **Hari ini**. Jika pembatalan tercatat lebih dulu, kasir tidak bisa menagih sisa pembayaran.
+- Pemilik bisa melihat sisa pengembalian tiap kuitansi. Catat uang yang sudah dikembalikan di luar NexCal pada kuitansi asal. Kasus baru bisa ditutup saat keduanya bersaldo Rp0. Webhook pembayaran yang sama tidak membuka kasus lagi.
+- Satu migrasi memasukkan pembatalan lama yang memenuhi syarat ke antrean pemilik tanpa mengubah kuitansi. Perbarui juga skrip uji pemulihan. [Panduan upgrade dari v2.38.2](https://github.com/ribato22/nexcal/blob/v2.39.0/docs/upgrades.md#upgrade-from-2382-to-2390).
+
 ## 2.38.2
 
 - NexCal meminta pasien memilih kode negara saat nomor WhatsApp diawali 8 tanpa 0 atau tanda +. Pilihan hanya memperbaiki nomor di formulir. Pasien tetap perlu mengonfirmasi reservasi.

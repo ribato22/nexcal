@@ -11,9 +11,9 @@ test("only the clinic owner can clear a fully returned payment on an expired hol
   process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
   const { prisma } = await import("../src/lib/prisma");
   const { expireDepositHolds, paymentExpiredReason } = await import("../src/lib/payment/deposit-hold");
-  const { recordMidtransPayment, applyMidtransStatus } = await import("../src/lib/payment/receipts");
+  const { recordMidtransPayment, applyMidtransStatus, recordCashBalance } = await import("../src/lib/payment/receipts");
   const { readRefundBalance, recordRefund } = await import("../src/lib/payment/refunds");
-  const { closeExpiredDeposit, closeOverpayment } = await import("../src/lib/payment/overpayment");
+  const { closeExpiredDeposit, closeOverpayment, expiredDepositState } = await import("../src/lib/payment/overpayment");
   let actorId: string | null = null;
   const loader = createRequire(__filename);
   const path = loader.resolve("../src/lib/auth");
@@ -48,7 +48,7 @@ test("only the clinic owner can clear a fully returned payment on an expired hol
   const verifiedOwner = { ownerId: owner.id, organizationId: clinic.id };
   const note = "Pengembalian dana sesuai mutasi bank.";
   const read = (id: string) => prisma.booking.findUniqueOrThrow({
-    where: { id }, include: { expiredDepositReview: true, receipts: { include: { refunds: { orderBy: { id: "asc" } } } } },
+    where: { id }, include: { expiredDepositReview: true, receipts: { orderBy: { id: "asc" }, include: { refunds: { orderBy: { id: "asc" } } } } },
   });
   async function row(id: string, viewer = owner.id) {
     actorId = viewer;
@@ -344,6 +344,97 @@ test("only the clinic owner can clear a fully returned payment on an expired hol
       });
     }
   }
+
+  for (const by of [null, staff, owner]) {
+    for (const order of ["paid", "concurrent", "cancelled"] as const) {
+      await t.test(`cashier and ${by?.role ?? "patient"} cancellation: ${order}`, async () => {
+        const visit = await selfService();
+        const { id, pay, startTime, endTime } = visit;
+        await pay();
+        const settle = () => recordCashBalance(id, colleague.id, 175000, "CASH");
+        const cancel = by ? async () => assert.equal((await cancelInClinic(id, by.id)).success, true) : visit.cancel;
+        let collected = order === "paid";
+        if (order === "concurrent") {
+          const [cash, cancellation] = await Promise.allSettled([settle(), cancel()]);
+          assert.equal(cancellation.status, "fulfilled");
+          collected = cash.status === "fulfilled";
+          if (cash.status === "rejected") assert.match(cash.reason.message, /tidak dapat ditagih/);
+        } else {
+          if (collected) await settle();
+          await cancel();
+        }
+        await assert.rejects(settle(), /tidak dapat ditagih/);
+        const open = await read(id);
+        const gross = collected ? 350000 : 175000;
+        assert.deepEqual([open.status, open.paymentStatus, open.midtransReviewReason],
+          ["CANCELLED", "REVIEW", by ? "CLINIC_CANCELLED" : "PATIENT_CANCELLED"]);
+        const sources = open.receipts.map(r => r.source).sort();
+        assert.deepEqual(sources, collected ? ["MANUAL", "MIDTRANS"] : ["MIDTRANS"]);
+        assert.ok(open.receipts.every(r => r.amount === 175000 && r.receivedAt && !r.refunds.length));
+        const replacement = await prisma.booking.create({ data: {
+          ...scope, serviceTypeId: service.id, totalPrice: 350000, startTime, endTime, date: startTime,
+          patientName: "Pengganti", patientPhone: "0000000001", status: "CONFIRMED",
+        } });
+        actorId = owner.id;
+        const queue = () => getBookings({ visitId: id, reviewOnly: true });
+        const receipts = [...open.receipts].sort((a, b) => a.source.localeCompare(b.source));
+        if (by === owner) receipts.reverse();
+        for (const receipt of receipts) {
+          await Promise.all([pay(), applyMidtransStatus(id, "REFUND_NOTICE")]);
+          const pending = await queue();
+          assert.equal(pending.total, 1);
+          assert.equal(pending.rows[0].expiredDepositState, "REFUND");
+          await assert.rejects(closeExpiredDeposit(id, owner.id, note), /berubah/);
+          await recordRefund(owner.id, {
+            requestId: randomUUID(), receiptId: receipt.id, amount: receipt.amount,
+            method: receipt.source === "MANUAL" ? "CASH" : "BANK_TRANSFER",
+            reason: "Pembatalan", balanceToken: (await readRefundBalance(prisma, id)).balanceToken,
+            refundedAt: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
+          });
+        }
+        assert.equal((await queue()).rows[0].expiredDepositState, "READY");
+        await assert.rejects(closeExpiredDeposit(id, staff.id, note), /pemilik/);
+        const attempts = await Promise.allSettled([
+          closeExpiredDeposit(id, owner.id, note), closeExpiredDeposit(id, colleague.id, "Kedua"),
+        ]);
+        assert.equal(attempts.filter(a => a.status === "fulfilled").length, 1);
+        const closed = await read(id);
+        assert.deepEqual([closed.status, closed.paymentStatus, closed.expiredDepositReview?.amount], ["CANCELLED", "REFUNDED", gross]);
+        assert.deepEqual(closed.receipts.map(r => r.id).sort(), receipts.map(r => r.id).sort());
+        for (const r of closed.receipts) assert.deepEqual(r.refunds.map(f => f.amount), [r.amount]);
+        await Promise.all([pay(), pay(), applyMidtransStatus(id, "REFUND_NOTICE")]);
+        assert.equal((await queue()).total, 0);
+        assert.deepEqual(await read(id), closed);
+        assert.deepEqual(await prisma.booking.findMany({ where: { ...scope, startTime, status: { not: "CANCELLED" } } }), [replacement]);
+        await applyMidtransStatus(id, "REVIEW");
+        assert.equal((await read(id)).midtransReviewReason, "GATEWAY");
+        await assert.rejects(closeExpiredDeposit(id, owner.id, note));
+      });
+    }
+  }
+
+  await t.test("mixed receipts require a matching deposit, balance and full return on each receipt", async () => {
+    const { id, pay, cancel } = await selfService(100000);
+    await pay();
+    await recordCashBalance(id, owner.id, 250000, "BANK_TRANSFER");
+    await cancel();
+    const booking = await read(id);
+    const online = booking.receipts.find(r => r.source === "MIDTRANS")!;
+    const manual = booking.receipts.find(r => r.source === "MANUAL")!;
+    const state = (dp: number, cash: number, change = {}) => expiredDepositState({
+      ...booking, receipts: [
+        { ...manual, refunds: [{ amount: cash }], ...change },
+        { ...online, refunds: [{ amount: dp }] },
+      ],
+    });
+    assert.equal(state(100000, 250000), "READY");
+    assert.equal(state(100000, 249999), "REFUND");
+    assert.equal(state(100001, 249999), null);
+    assert.equal(state(99999, 250001), null);
+    assert.equal(state(100000, 250000, { receivedAt: null }), null);
+    assert.equal(state(100000, 250000, { source: "LEGACY" }), null);
+    assert.equal(state(100000, 250000, { amount: 350000 }), null);
+  });
 
   await t.test("only a current, authorized cancellation can mark a clinic payment, regardless of the note", async () => {
     const { id, pay } = await selfService();

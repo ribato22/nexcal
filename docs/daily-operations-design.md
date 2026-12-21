@@ -39,7 +39,13 @@ Jika DP Midtrans sudah tercatat atau baru masuk kemudian, pemilik melihat satu t
 2. Setelah dana dikembalikan, catat jumlah yang benar-benar ditransfer melalui **Penerimaan dan pengembalian**. Jika baru sebagian, tugas tetap terbuka.
 3. Saat pengembalian mencapai Rp175.000 dan neto Rp0, isi **Catatan peninjauan** dan pilih **Tutup peninjauan**. Hanya pemilik yang dapat menutup kasus. Webhook pembayaran yang sama tidak mengubah keputusan ini. Jika ada sengketa baru, periksa kembali transaksi.
 
-Alur ini berlaku untuk reservasi dengan satu kuitansi Midtrans. Jika ada juga pelunasan kasir, cocokkan kedua kuitansi dengan riwayat pengembalian secara terpisah.
+### Jika pasien sudah melunasi di kasir
+
+Jika pasien, praktisi, atau pemilik membatalkan setelah DP Midtrans Rp175.000 dan pelunasan kasir Rp175.000, pemilik melihat satu tugas di **Hari ini** dan **Serah terima**. Tugas ini tetap sama meskipun resepsionis sudah menandai DP. **Bruto** tetap Rp350.000 selama proses pengembalian.
+
+1. Buka **Detail reservasi** dan periksa **Sisa pengembalian** untuk DP Midtrans dan pelunasan kasir.
+2. Setelah mengembalikan uang, buka **Penerimaan dan pengembalian**. Pilih kuitansi asal dan catat nominal serta cara pengembalian yang sebenarnya. Jika baru mengembalikan Rp175.000 untuk DP, saldo DP menjadi Rp0 dan saldo kasir tetap Rp175.000.
+3. Setelah saldo masing-masing kuitansi mencapai Rp0, cocokkan kedua bukti pengembalian. Pemilik mengisi **Catatan peninjauan** dan memilih **Tutup peninjauan**. Tugas hilang setelah penutupan. Reservasi tetap dibatalkan dan jadwal pasien pengganti tidak berubah.
 
 ### Jika batas pembayaran sudah lewat
 

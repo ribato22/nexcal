@@ -326,6 +326,12 @@ Setiap penutupan harus memiliki catatan pemilik dan satu kuitansi Midtrans berta
 
 **Riwayat penutupan pembatalan klinik** menghitung seluruh keputusan ini. **Kasus pembatalan klinik tetap ditutup** menghitung yang masih berstatus **Dikembalikan**. Sengketa baru mempertahankan riwayat tetapi mengurangi jumlah kasus tertutup. Pembatalan oleh klinik dihitung terpisah dari pembatalan pasien dan reservasi kedaluwarsa. Kedua angka tampil sebagai **tidak tersedia** pada cadangan sebelum v2.38.0.
 
+### Periksa pembatalan setelah pelunasan di kasir
+
+Mulai v2.39.0, gunakan `restore-drill.sh` versi yang sama atau lebih baru di server pemulihan. Jika pasien atau klinik membatalkan reservasi setelah DP Midtrans dan pelunasan di kasir, uji mingguan memeriksa dua kuitansi bertanggal. Nominal Midtrans harus sesuai dengan DP dan nominal kasir harus tepat sebesar sisa tagihan. Catatan penutupan pemilik harus mencakup harga penuh.
+
+Setiap kuitansi harus dikembalikan seluruhnya, termasuk bila pengembalian dilakukan melalui beberapa transfer. Untuk reservasi Rp350.000 dengan DP Rp175.000, masing-masing kuitansi harus mencatat pengembalian Rp175.000. Uji gagal jika satu kuitansi mencatat Rp250.000 dan yang lain Rp100.000 meski neto Rp0. Reservasi kedaluwarsa tetap hanya boleh memiliki satu kuitansi Midtrans.
+
 ### Periksa riwayat Midtrans
 
 Mulai v2.36.0, pemeriksaan juga mencakup keputusan pemilik saat menutup kasus tanpa penerimaan, termasuk batas pembayaran, identitas pemeriksa, waktu dan catatan. Perbarui `midtrans-history.sql` di server pemulihan lalu di server klinik sebelum memakai fitur ini. Bukti v2.35.1 tetap berlaku untuk cadangan lama. Berkas bukti tidak memuat nama atau isi catatan.

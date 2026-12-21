@@ -30,6 +30,27 @@ async function capture(page: Page, filename: string, fullPage = false) {
   await page.screenshot({ path: join(directory, filename), fullPage, animations: "disabled", style: "nextjs-portal {display:none}" });
 }
 
+async function submitTogether(tabs: Page[], buttons: Locator[], markers: string[]) {
+  // Release the real server actions only after both browser sessions have submitted.
+  const pending = tabs.map(() => Promise.withResolvers<Route>());
+  const pattern = "**/admin/bookings*";
+  const gates = pending.map(({ resolve }, i) => (route: Route) => {
+    const request = route.request();
+    if (!request.headers()["next-action"] || !request.postData()?.includes(markers[i])) return route.continue();
+    resolve(route);
+  });
+  await Promise.all(tabs.map((tab, i) => tab.route(pattern, gates[i])));
+  const timer = setTimeout(() => pending.forEach(p => p.reject(Error("Expected both booking actions"))), 20_000);
+  try {
+    const [routes] = await Promise.all([Promise.all(pending.map(p => p.promise)), ...buttons.map(b => b.click())]);
+    await Promise.all(routes.map(route => route.continue()));
+    return routes.map(route => route.request());
+  } finally {
+    clearTimeout(timer);
+    await Promise.all(tabs.map((tab, i) => tab.unroute(pattern, gates[i])));
+  }
+}
+
 async function closeFromTwoTabs(tabs: Page[], notes: string[]) {
   const dialogs = tabs.map(tab => tab.getByRole("dialog", { name: "Detail reservasi" }));
   const buttons = dialogs.map(dialog => dialog.getByRole("button", { name: "Tutup tanpa penerimaan" }));
@@ -38,23 +59,7 @@ async function closeFromTwoTabs(tabs: Page[], notes: string[]) {
     assert.ok(await buttons[i].isDisabled());
     await dialog.getByLabel("Catatan peninjauan").fill(notes[i]);
   }));
-  // Release both server actions together, after both tabs have submitted the same deadline.
-  const pending = tabs.map(() => Promise.withResolvers<Route>());
-  const pattern = "**/admin/bookings*";
-  const gates = pending.map(({ resolve }, i) => (route: Route) => {
-    const request = route.request();
-    if (!request.headers()["next-action"] || !request.postData()?.includes(notes[i])) return route.continue();
-    resolve(route);
-  });
-  await Promise.all(tabs.map((tab, i) => tab.route(pattern, gates[i])));
-  const timer = setTimeout(() => pending.forEach(p => p.reject(Error("Expected both owner notes"))), 20_000);
-  try {
-    const [routes] = await Promise.all([Promise.all(pending.map(p => p.promise)), ...buttons.map(b => b.click())]);
-    await Promise.all(routes.map(route => route.continue()));
-  } finally {
-    clearTimeout(timer);
-    await Promise.all(tabs.map((tab, i) => tab.unroute(pattern, gates[i])));
-  }
+  await submitTogether(tabs, buttons, notes);
   const results = await Promise.all(dialogs.map(async (dialog, i) => {
     const saved = dialog.getByRole("status").getByText(notes[i], { exact: true });
     const conflict = dialog.getByRole("alert").filter({ hasText: "Permintaan ini sudah ditutup" });
@@ -69,19 +74,24 @@ async function closeFromTwoTabs(tabs: Page[], notes: string[]) {
 for (const mode of [
   "expired", "checked", "full", "paid-before-cancel", "paid-after-cancel",
   "staff-before-cancel", "staff-after-cancel", "owner-before-cancel", "owner-after-cancel",
+  "mixed-after-settlement", "mixed-race",
 ] as const) {
   const full = mode === "full";
   const charged = full ? 350000 : 175000;
   const checkedEarlier = mode === "checked";
-  const paidBefore = mode.endsWith("-before-cancel");
-  const cancelledByClinic = mode.startsWith("staff-") || mode.startsWith("owner-");
-  const cancelledByPatient = mode.startsWith("paid-");
+  const mixed = mode.startsWith("mixed-");
+  const racing = mode === "mixed-race";
+  const paidBefore = mixed || mode.endsWith("-before-cancel");
+  const cancelledByClinic = racing || mode.startsWith("staff-") || mode.startsWith("owner-");
+  const cancelledByPatient = mode === "mixed-after-settlement" || mode.startsWith("paid-");
   const cancelled = cancelledByClinic || cancelledByPatient;
-  const practitioner = mode.startsWith("staff-");
+  const practitioner = racing || mode.startsWith("staff-");
   const deskRequest = !full && !paidBefore;
   const screenshot = cancelled ? mode : full ? "penuh-kedaluwarsa" : checkedEarlier ? "dp-diperiksa" : "dp-kedaluwarsa";
   const cancellation = cancelledByClinic ? `clinic cancellation by ${practitioner ? "staff" : "owner"}` : "patient self-cancellation";
-  const scenario = cancelled ? `${cancellation} with deposit received ${paidBefore ? "before" : "after"} cancellation`
+  const scenario = racing ? "mixed payment: cashier settles while practitioner cancels"
+    : mixed ? "mixed payment: patient cancels after cashier settlement"
+    : cancelled ? `${cancellation} with deposit received ${paidBefore ? "before" : "after"} cancellation`
     : full ? "late full payment" : checkedEarlier ? "two owner tabs close before the third missed check"
     : "owner discovers a paid deposit before closing after three missed checks";
   test(`${scenario} — refund and webhook replay leave the replacement patient undisturbed`,
@@ -130,7 +140,7 @@ for (const mode of [
       paymentUrl: "https://app.sandbox.midtrans.com/snap/v4/redirection/late-dp",
     } });
     const read = () => prisma.booking.findUniqueOrThrow({ where: { id: original.id },
-      include: { receipts: { include: { refunds: true } }, expiredDepositReview: true,
+      include: { receipts: { orderBy: { source: "asc" }, include: { refunds: true } }, expiredDepositReview: true,
         depositReviewRequest: { include: { decisions: true } } } });
     async function available() {
       const result = await getAvailableSlotsAction(slot.date.toISOString().slice(0, 10), slot.serviceTypeId);
@@ -181,7 +191,8 @@ for (const mode of [
     }
     const visit = "/admin/bookings?visit=" + original.id;
     const task = page.locator(`a[href="${visit}"]`);
-    async function checkTask(open: boolean) {
+    let cashierSettled = false;
+    async function checkTask(open: boolean, remaining?: number) {
       await page.goto(url + "/admin/today");
       await page.getByRole("heading", { name: "Tindak lanjut" }).waitFor();
       assert.equal(await task.count(), open ? 1 : 0);
@@ -189,6 +200,10 @@ for (const mode of [
         assert.match(await task.innerText(), /Perlu pemeriksaan pemilik/);
         assert.ok((await task.innerText()).includes(original.patientName));
         if (cancelledByClinic) assert.match(await task.innerText(), /Dibatalkan oleh klinik/);
+        if (cashierSettled && remaining !== undefined) {
+          const text = (await task.innerText()).replace(/\s/g, "");
+          assert.ok(text.includes("BrutoRp350.000") && text.includes("SisapengembalianRp" + remaining.toLocaleString("id-ID")), text);
+        }
       }
     }
     if (deskRequest) {
@@ -216,6 +231,26 @@ for (const mode of [
         assert.equal(html.includes(privateValue), false, "The patient portal must omit internal review details");
       }
     }
+    async function settleCash(concurrent?: { tab: Page; cancel: Locator }) {
+      await page.goto(bookings);
+      await page.getByRole("button", { name: "Aksi reservasi " + original.patientName }).click();
+      await page.getByRole("button", { name: /Catat pelunasan kasir\s*Rp\s*175\.000/ }).click();
+      const cashier = page.getByRole("dialog", { name: "Pelunasan kasir" });
+      await cashier.getByRole("radio", { name: "Tunai" }).check();
+      const save = cashier.getByRole("button", { name: "Simpan pelunasan" });
+      if (concurrent) {
+        const [payment] = await submitTogether([page, concurrent.tab], [save, concurrent.cancel], [original.id, original.id]);
+        const response = await payment.response();
+        assert.ok(response && response.ok());
+        // Only a cancellation that committed first can reject the full balance.
+        if ((await response.text()).includes("tidak dapat ditagih melalui kasir")) {
+          t.diagnostic("Cancellation committed first. The cashier was refused.");
+          return false;
+        }
+      } else await save.click();
+      await cashier.waitFor({ state: "hidden" });
+      return true;
+    }
     await login(page, owner);
     if (cancelled) {
       if (paidBefore) {
@@ -240,11 +275,20 @@ for (const mode of [
         const reason = row.getByLabel("Alasan pembatalan");
         assert.equal(await reason.inputValue(), "");
         if (cancellationReason) await reason.fill(cancellationReason);
-        await cancel.click();
+        if (racing) cashierSettled = await settleCash({ tab, cancel });
+        else await cancel.click();
         await row.getByText("Dibatalkan", { exact: true }).waitFor();
         if (practitioner) await tab.close();
         await patient.goto(portal);
       } else {
+        if (mixed) {
+          cashierSettled = await settleCash();
+          const settled = await read();
+          assert.deepEqual([settled.status, settled.paymentStatus], ["CONFIRMED", "PAID"]);
+          assert.deepEqual(settled.receipts.map(r => [r.source, r.amount, r.cashierMethod]),
+            [["MANUAL", 175000, "CASH"], ["MIDTRANS", 175000, null]]);
+          await checkTask(false);
+        }
         await patient.goto(portal);
         const details = patient.getByRole("region", { name: "Detail reservasi" });
         await details.getByRole("button", { name: "Batalkan reservasi", exact: true }).click();
@@ -263,7 +307,11 @@ for (const mode of [
         assert.ok(result.patientCancelledAt);
         assert.equal(result.clinicCancelledAt, null);
       }
-      assert.deepEqual(result.receipts, active.receipts);
+      if (cashierSettled) {
+        assert.deepEqual(result.receipts.map(r => [r.source, r.amount, r.cashierMethod]),
+          [["MANUAL", 175000, "CASH"], ["MIDTRANS", 175000, null]]);
+        assert.deepEqual(result.receipts[1], active.receipts[0]);
+      } else assert.deepEqual(result.receipts, active.receipts);
       assert.equal(await patient.getByRole("link", { name: /Bayar/ }).count(), 0);
     } else {
       // Reading availability runs the real expiry sweep before the second patient books.
@@ -382,11 +430,13 @@ for (const mode of [
     const received = await read();
     assert.deepEqual([received.status, received.paymentStatus, received.midtransReviewReason],
       ["CANCELLED", "REVIEW", cancelledByClinic ? "CLINIC_CANCELLED" : cancelledByPatient ? "PATIENT_CANCELLED" : "EXPIRED_DEPOSIT"]);
-    assert.deepEqual(received.receipts.map(r => [r.source, r.amount, r.refunds]), [["MIDTRANS", charged, []]]);
+    const grossReceived = cashierSettled ? slot.totalPrice : charged;
+    assert.deepEqual(received.receipts.map(r => [r.source, r.amount, r.refunds]), cashierSettled
+      ? [["MANUAL", 175000, []], ["MIDTRANS", 175000, []]] : [["MIDTRANS", charged, []]]);
     await checkSlot();
     if (!full) {
-      await checkTask(true);
-      if (cancelledByClinic) await capture(page, screenshot + "-tugas.png");
+      await checkTask(true, grossReceived);
+      if (cancelledByClinic || mixed) await capture(page, screenshot + "-tugas.png");
       await Promise.all([notify(), notify()]);
       assert.deepEqual(await read(), received);
       await checkSlot();
@@ -415,38 +465,79 @@ for (const mode of [
     const reviewHeading = detail.getByRole("heading", { name: heading, exact: true });
     await reviewHeading.waitFor();
     if (cancelledByClinic) await reviewHeading.locator("..").getByText(actorLabel).waitFor();
+    async function remainingByReceipt(midtrans: number, cash: number) {
+      const review = detail.locator('dl[aria-label="Sisa pengembalian"]');
+      await amount(review, "DP Midtrans", midtrans);
+      await amount(review, "Pelunasan kasir", cash);
+    }
+    if (cashierSettled) {
+      await remainingByReceipt(175000, 175000);
+      await reviewHeading.scrollIntoViewIfNeeded();
+    }
     if (cancelled) await capture(page, screenshot + "-tinjauan.png");
     assert.equal(await detail.getByRole("button", { name: "Tutup tanpa penerimaan" }).count(), 0);
     if (checkedEarlier) await detail.getByText(earlierNote, { exact: true }).waitFor();
     assert.equal(await close.count(), 0);
     await detail.getByRole("link", { name: "Penerimaan dan pengembalian" }).click();
     const report = page.getByRole("region", { name: "Saldo reservasi" });
-    await amount(report, "Bruto", charged);
+    await amount(report, "Bruto", grossReceived);
     await amount(report, "Dikembalikan", 0);
     const reason = "Pengembalian dana untuk jadwal yang sudah terisi.";
-    await report.getByText("Catat pengembalian dana", { exact: true }).click();
-    assert.equal(await report.getByLabel("Penerimaan asal").inputValue(), received.receipts[0].id);
-    await report.getByLabel("Jumlah pengembalian").fill(String(charged));
-    await report.getByLabel("Cara pengembalian").selectOption("BANK_TRANSFER");
-    await report.getByLabel("Alasan pengembalian").fill(reason);
-    await report.getByRole("button", { name: "Simpan pengembalian" }).click();
-    await page.getByRole("region", { name: "Rincian pengembalian" }).getByText(reason, { exact: true }).waitFor();
-    await amount(report, "Dikembalikan", charged);
-    await amount(report, "Sisa sebelum biaya", 0);
-    const refunded = await read();
-    assert.deepEqual([refunded.paymentStatus, refunded.expiredDepositReview], ["REVIEW", null]);
-    assert.deepEqual(refunded.receipts[0].refunds.map(r => [r.receiptId, r.amount, r.method]),
-      [[received.receipts[0].id, charged, "BANK_TRANSFER"]]);
-    await checkSlot();
-    if (!full) await checkTask(true);
+    const cashReason = "Pelunasan tunai dikembalikan kepada pasien.";
+    async function refund(source: "MIDTRANS" | "MANUAL", method: "CASH" | "BANK_TRANSFER", text: string, total: number) {
+      const receipt = received.receipts.find(r => r.source === source)!;
+      await report.getByText("Catat pengembalian dana", { exact: true }).click();
+      const origin = report.getByLabel("Penerimaan asal");
+      if (cashierSettled) await origin.selectOption(receipt.id);
+      assert.equal(await origin.inputValue(), receipt.id);
+      await report.getByLabel("Jumlah pengembalian").fill(String(receipt.amount));
+      await report.getByLabel("Cara pengembalian").selectOption(method);
+      await report.getByLabel("Alasan pengembalian").fill(text);
+      await report.getByRole("button", { name: "Simpan pengembalian" }).click();
+      await page.getByRole("region", { name: "Rincian pengembalian" }).getByText(text, { exact: true }).waitFor();
+      await amount(report, "Dikembalikan", total);
+      await amount(report, "Sisa sebelum biaya", grossReceived - total);
+      const current = await read();
+      assert.deepEqual([current.paymentStatus, current.expiredDepositReview], ["REVIEW", null]);
+      assert.deepEqual(current.receipts.find(r => r.id === receipt.id)?.refunds.map(r => [r.receiptId, r.amount, r.method]),
+        [[receipt.id, receipt.amount, method]]);
+      await checkSlot();
+      return current;
+    }
+    let refunded = await refund("MIDTRANS", "BANK_TRANSFER", reason, charged);
+    if (cashierSettled) {
+      assert.equal(refunded.receipts.flatMap(r => r.refunds).length, 1);
+      await checkTask(true, 175000);
+      await task.click();
+      await reviewHeading.waitFor();
+      await remainingByReceipt(0, 175000);
+      assert.equal(await close.count(), 0);
+      assert.equal(await detail.getByLabel("Catatan peninjauan").count(), 0);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await reviewHeading.scrollIntoViewIfNeeded();
+      await capture(page, screenshot + "-sisa-hp.png");
+      await page.setViewportSize({ width: 1440, height: 960 });
+      await detail.getByRole("link", { name: "Penerimaan dan pengembalian" }).click();
+      await amount(report, "Sisa sebelum biaya", 175000);
+      const firstRefund = refunded.receipts.find(r => r.source === "MIDTRANS")!.refunds;
+      refunded = await refund("MANUAL", "CASH", cashReason, grossReceived);
+      assert.deepEqual(refunded.receipts.find(r => r.source === "MIDTRANS")!.refunds, firstRefund);
+      assert.equal(refunded.receipts.flatMap(r => r.refunds).length, 2);
+    }
+    if (!full) await checkTask(true, 0);
 
     await page.goto(queue);
     await row.click();
-    const note = "Bukti transfer sesuai dengan mutasi rekening klinik.";
+    const note = cashierSettled ? "Kedua pengembalian sudah sesuai dengan kuitansi asal."
+      : "Bukti transfer sesuai dengan mutasi rekening klinik.";
+    if (cashierSettled) {
+      await reviewHeading.waitFor();
+      await remainingByReceipt(0, 0);
+    }
     assert.ok(await close.isDisabled());
     await detail.getByLabel("Catatan peninjauan").fill(note);
     await close.click();
-    await checkReturned(detail, charged);
+    await checkReturned(detail, grossReceived);
     await detail.getByText(note, { exact: true }).scrollIntoViewIfNeeded();
     await capture(page, screenshot + "-ditutup.png");
     const closed = await read();
@@ -461,7 +552,8 @@ for (const mode of [
     assert.equal(closed.depositReviewRequest?.requestedById, released.depositReviewRequest?.requestedById);
     const review = closed.expiredDepositReview;
     assert.ok(review?.reviewedAt);
-    assert.deepEqual([review.reviewedById, review.reviewedByName, review.note, review.amount], [owner.id, owner.name, note, charged]);
+    assert.deepEqual([review.reviewedById, review.reviewedByName, review.note, review.amount], [owner.id, owner.name, note, grossReceived]);
+    if (cashierSettled) assert.equal(await prisma.expiredDepositReview.count({ where: { bookingId: original.id } }), 1);
     await detail.getByRole("button", { name: "Tutup detail reservasi" }).click();
     await page.getByText("0 reservasi", { exact: true }).waitFor();
     await checkTask(false);
@@ -478,20 +570,20 @@ for (const mode of [
     await detail.getByText(note, { exact: true }).waitFor();
     if (deskRequest) await detail.getByText("Permintaan cek DP ditutup", { exact: true }).waitFor();
     assert.equal(await close.count(), 0);
-    await checkReturned(detail, charged);
+    await checkReturned(detail, grossReceived);
     assert.equal(patientLoads, 1, "The patient portal must stay open throughout the refund and review");
     await patient.reload();
     await patient.getByText("Dibatalkan", { exact: true }).waitFor();
-    await checkReturned(summary, charged);
+    await checkReturned(summary, grossReceived);
     if (cancelledByClinic) {
       await patient.getByText("Dana Anda sudah dikembalikan. Reservasi ini tetap dibatalkan.", { exact: true }).waitFor();
     }
     assert.equal(await summary.getByRole("link", { name: /Bayar/ }).count(), 0);
-    await checkPortalPrivacy(reason, note, earlierNote, replacement.patientName);
+    await checkPortalPrivacy(reason, cashReason, note, earlierNote, replacement.patientName);
     await capture(patient, screenshot + "-pasien-hp.png", true);
     await page.goto(url + "/admin/reports?booking=" + original.id);
-    await amount(report, "Bruto", charged);
-    await amount(report, "Dikembalikan", charged);
+    await amount(report, "Bruto", grossReceived);
+    await amount(report, "Dikembalikan", grossReceived);
     await amount(report, "Sisa sebelum biaya", 0);
     await capture(page, screenshot + "-laporan.png", true);
   });

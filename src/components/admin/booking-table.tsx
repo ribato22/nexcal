@@ -258,6 +258,7 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   const recoveryDeadline = booking.midtransRecoveryReview?.deadline;
   const deadline = recoveryDeadline ?? booking.depositReviewRequest?.deadline;
   const actor = booking.clinicCancellation;
+  const mixed = booking.mixedRefund;
   const expiredTitle = booking.cancelledByClinic ? "Pembayaran pada reservasi yang dibatalkan klinik"
     : booking.cancelledByPatient ? "Pembayaran pada reservasi yang dibatalkan pasien"
     : booking.amountReceived === booking.totalPrice
@@ -295,7 +296,20 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
       <p>{review.reviewedByName} · {reminderTimestamp(review.reviewedAt, timeZone)}</p>
       <p className="whitespace-pre-wrap">{review.note}</p>
     </div> : <>
-      {booking.expiredDepositState === "REFUND" && <p>
+      {mixed ? <>
+        <p className="font-medium">Sisa pengembalian</p>
+        <dl aria-label="Sisa pengembalian" className="space-y-1.5">
+          <div className="flex items-baseline justify-between gap-3">
+            <dt>DP Midtrans</dt><dd className="font-medium tabular-nums">{formatRupiah(mixed.midtrans)}</dd>
+          </div>
+          <div className="flex items-baseline justify-between gap-3">
+            <dt>Pelunasan kasir</dt><dd className="font-medium tabular-nums">{formatRupiah(mixed.cashier)}</dd>
+          </div>
+        </dl>
+        <p>{canClose
+          ? "Pengembalian kedua kuitansi sudah lengkap. Cocokkan dengan bukti pengembalian sebelum menutup peninjauan."
+          : "Catat setiap pengembalian pada kuitansi asal. Peninjauan bisa ditutup setelah kedua saldo mencapai Rp0."}</p>
+      </> : booking.expiredDepositState === "REFUND" && <p>
         {!booking.cancelledByClinic && (booking.cancelledByPatient ? "Pasien membatalkan reservasi. " : "Reservasi sudah kedaluwarsa. ")}
         Pengembalian yang belum tercatat sebesar {formatRupiah(netReceived)}.
         Catat dana yang sudah dikembalikan pada kuitansi Midtrans.

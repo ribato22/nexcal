@@ -28,13 +28,19 @@ export function canCloseOverpayment(booking: ReviewBooking, refunded: number) {
     refunded === (booking.dpAmount || booking.totalPrice);
 }
 
-export function expiredDepositState(booking: DepositReviewBooking, refunded: number) {
-  const [receipt] = booking.receipts;
+type ReturnedPayment = Omit<DepositReviewBooking, "receipts"> & {
+  receipts: Prisma.PaymentReceiptGetPayload<typeof reviewReceipts>[];
+};
+
+export function expiredDepositState(booking: ReturnedPayment) {
   const reason = cancelledChargeReason(booking);
-  if (!reason || refunded > receipt.amount) return null;
+  // A zero net total cannot compensate for a refund charged to the wrong receipt.
+  if (!reason) return null;
+  const balances = booking.receipts.map(r => r.amount - totalReceived(r.refunds));
+  if (balances.some(balance => balance < 0)) return null;
   if (reason === "EXPIRED_DEPOSIT" && booking.midtransReviewReason === null) return "CHECK";
-  if (booking.midtransReviewReason !== reason || !receipt.receivedAt) return null;
-  return refunded === receipt.amount ? "READY" : "REFUND";
+  if (booking.midtransReviewReason !== reason || booking.receipts.some(r => !r.receivedAt)) return null;
+  return balances.every(balance => balance === 0) ? "READY" : "REFUND";
 }
 
 export function closeOverpayment(bookingId: string, actorId: string, note: string) {
@@ -227,7 +233,7 @@ async function closeReview(kind: "EXPIRED_DEPOSIT" | "OVERPAYMENT", bookingId: s
     if (previous && booking.paymentStatus === (expired ? "REFUNDED" : "PAID") &&
         previous.reviewedById === actorId && previous.note === input.data.note) return;
     const refunded = totalReceived(booking.receipts.flatMap(row => row.refunds));
-    const ready = expired ? expiredDepositState(booking, refunded) === "READY" : canCloseOverpayment(booking, refunded);
+    const ready = expired ? expiredDepositState(booking) === "READY" : canCloseOverpayment(booking, refunded);
     if (booking.overpaymentReview || booking.expiredDepositReview || !ready) {
       throw new PaymentActionError("Data pembayaran berubah. Periksa kembali penerimaan dan pengembalian dana.");
     }
