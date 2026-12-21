@@ -272,6 +272,7 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     const beforeSeries = runDrill(dump());
     assert.equal(beforeSeries.status, 0, beforeSeries.stderr);
     assert.match(beforeSeries.stdout, /Riwayat penutupan pembatalan pasien: tidak tersedia/);
+    assert.match(beforeSeries.stdout, /Riwayat penutupan pembatalan klinik: tidak tersedia/);
     assert.match(beforeSeries.stdout, /Entri daftar tunggu: tidak tersedia/);
     assert.match(beforeSeries.stdout, /Kunjungan berulang: tidak tersedia/);
     applyMigration("20261214170000_waitlist");
@@ -933,6 +934,51 @@ test("restoring patient cancellations checks the original refund and keeps genui
           assert.equal(weekly("check", state).status, status);
         }
       });
+  } finally { await db.$disconnect(); }
+});
+
+test("restoring clinic cancellations verifies the actor and refunds independently of cancellation text", { skip: !hasShell }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "nexcal-clinic-cancellation-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = freshDatabase(t, "original");
+  migrate(source.url, "deploy");
+  execFileSync(process.execPath, ["--import", "tsx", "tests/fixtures/expired-before-backup.ts"], {
+    env: { ...process.env, DATABASE_URL: source.url },
+  });
+  const snapshot = snapshots(root, source);
+  const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: source.url }) });
+  try {
+    // The practitioner entered the exact expiry message before the DP arrived.
+    // The owner cancelled a paid visit without giving a reason. Its two transfers
+    // must still balance on the same receipt, even after a new dispute.
+    await db.$executeRaw`UPDATE bookings b SET
+      clinic_cancelled_at = CASE WHEN b.id = 'expired-dp' THEN b.payment_expired_at ELSE v.reviewed_at END,
+      clinic_cancelled_by_id = CASE WHEN b.id = 'expired-dp' THEN 'staff-original' ELSE b.user_id END,
+      clinic_cancelled_by_name = CASE WHEN b.id = 'expired-dp' THEN 'Praktisi Simulasi' ELSE v.reviewed_by_name END,
+      clinic_cancelled_by_role = (CASE WHEN b.id = 'expired-dp' THEN 'STAFF' ELSE 'OWNER' END)::"Role",
+      payment_expired_at = NULL, cancel_reason = CASE WHEN b.id = 'expired-dp' THEN b.cancel_reason END
+      FROM expired_deposit_reviews v WHERE v.booking_id = b.id`;
+    const good = snapshot("clinic-closed");
+    const missing = snapshot("missing-clinic-review", "--exclude-table-data=public.expired_deposit_reviews");
+    const noRefund = snapshot("missing-clinic-refund", "--exclude-table-data=public.payment_refunds");
+    await db.booking.update({ where: { id: "expired-full" }, data: { paymentStatus: "REVIEW", midtransReviewReason: "GATEWAY" } });
+    const disputed = snapshot("clinic-dispute");
+    await db.$executeRaw`ALTER TABLE bookings DROP COLUMN clinic_cancelled_by_role`;
+    const partial = snapshot("missing-clinic-actor-role");
+    for (const archive of [missing, noRefund, partial]) {
+      const result = runDrill(archive);
+      assert.equal(result.status, 1, basename(archive) + result.stdout + result.stderr);
+      assert.match(result.stderr, /pembatalan klinik/i);
+    }
+    for (const archive of [good, disputed]) {
+      const result = runDrill(archive, "2", "525000", "--receipts", "2", "--refunds", "3", "--net", "0",
+        "--expired-payment-reviews", "0", "--closed-expired-payments", "0");
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /Riwayat penutupan pembatalan pasien: 0\b/);
+      assert.match(result.stdout, /Riwayat penutupan pembatalan klinik: 2\b/);
+      assert.ok(result.stdout.includes("Kasus pembatalan klinik tetap ditutup: " + (archive === good ? 2 : 1)));
+      assert.doesNotMatch(result.stdout, /Pemilik Simulasi|Praktisi Simulasi|staff-original|Bukti transfer/);
+    }
   } finally { await db.$disconnect(); }
 });
 

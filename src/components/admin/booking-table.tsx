@@ -115,7 +115,8 @@ function DepositReview({ booking, timeZone, reception }: {
   if (request) return <div className="mt-3 border-t border-[var(--nc-line)] pt-3" role="status">
     <strong>{followUp ? "Perlu pemeriksaan pemilik" : pending ? (reception ? "Menunggu pemilik" : "Permintaan cek DP")
       : request.state === "received" ? "Pemeriksaan selesai · DP tercatat" : "Permintaan cek DP ditutup"}</strong>
-    {followUp && (booking.cancelledByPatient ? <p>Pasien membatalkan reservasi. {request.state === "cancelled"
+    {followUp && (booking.cancelledByPatient || booking.cancelledByClinic ? <p>
+      {booking.cancelledByClinic ? "Klinik" : "Pasien"} membatalkan reservasi. {request.state === "cancelled"
       ? "Pembayaran perlu ditinjau oleh pemilik." : "DP belum tercatat. Menunggu pemeriksaan pemilik."}</p> :
       <p>Reservasi kedaluwarsa. {request.state === "late"
       ? "DP masuk setelah batas pembayaran." : request.state === "check"
@@ -256,7 +257,9 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   const expired = Boolean(booking.expiredDepositState || booking.expiredDepositReview);
   const recoveryDeadline = booking.midtransRecoveryReview?.deadline;
   const deadline = recoveryDeadline ?? booking.depositReviewRequest?.deadline;
-  const expiredTitle = booking.cancelledByPatient ? "Pembayaran pada reservasi yang dibatalkan pasien"
+  const actor = booking.clinicCancellation;
+  const expiredTitle = booking.cancelledByClinic ? "Pembayaran pada reservasi yang dibatalkan klinik"
+    : booking.cancelledByPatient ? "Pembayaran pada reservasi yang dibatalkan pasien"
     : booking.amountReceived === booking.totalPrice
     ? "Pembayaran penuh setelah batas waktu" : "Peninjauan DP terlambat";
   const review = booking.expiredDepositReview ?? booking.overpaymentReview;
@@ -284,13 +287,17 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
 
   return <section>
     <h3>{deadline ? "DP belum ditemukan" : expired ? expiredTitle : "Peninjauan kelebihan pembayaran"}</h3>
+    {actor && <p className="[overflow-wrap:anywhere]">
+      Dibatalkan oleh {actor.name} ({actor.role === "OWNER" ? "Pemilik" : "Praktisi"}) · {reminderTimestamp(actor.at, timeZone)}
+    </p>}
     {review ? <div className="space-y-1 [overflow-wrap:anywhere]" role="status">
       <strong>{booking.paymentStatus === "REVIEW" ? "Peninjauan sebelumnya ditutup" : "Peninjauan ditutup"}</strong>
       <p>{review.reviewedByName} · {reminderTimestamp(review.reviewedAt, timeZone)}</p>
       <p className="whitespace-pre-wrap">{review.note}</p>
     </div> : <>
       {booking.expiredDepositState === "REFUND" && <p>
-        {booking.cancelledByPatient ? "Pasien membatalkan reservasi." : "Reservasi sudah kedaluwarsa."} Pengembalian yang belum tercatat sebesar {formatRupiah(netReceived)}.
+        {!booking.cancelledByClinic && (booking.cancelledByPatient ? "Pasien membatalkan reservasi. " : "Reservasi sudah kedaluwarsa. ")}
+        Pengembalian yang belum tercatat sebesar {formatRupiah(netReceived)}.
         Catat dana yang sudah dikembalikan pada kuitansi Midtrans.
       </p>}
       {recoveryDeadline ? <p>Periksa dasbor Midtrans dan mutasi rekening. Untuk pembayaran lewat DANA,
@@ -732,7 +739,7 @@ function ActionMenu({ booking, timeZone, onConflict }: {
                   onChange={(e) => setCancelReason(e.target.value)}
                   className="mb-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-700 outline-none focus:border-red-300 focus:ring-1 focus:ring-red-100 resize-none"
                   rows={2}
-                  placeholder="Opsional: alasan pembatalan..."
+                  placeholder="Opsional. Pasien bisa membaca alasan ini."
                 />
                 <div className="flex gap-2">
                   <button

@@ -42,15 +42,24 @@ export function expireDepositHolds(db: Prisma.TransactionClient, scope: { userId
   });
 }
 
+// A staff note may say anything, including the exact wording used by the expiry sweep.
+export function cancellationReason(booking: Pick<Booking, "status" | "patientCancelledAt" | "clinicCancelledAt">) {
+  if (booking.status !== "CANCELLED") return null;
+  if (booking.clinicCancelledAt) return "CLINIC_CANCELLED" as const;
+  if (booking.patientCancelledAt) return "PATIENT_CANCELLED" as const;
+  return null;
+}
+
 // Only an explicit owner lookup may classify pre-migration cancellations.
 // New automatic expiries carry a timestamp even when the gateway had no local deadline.
-export function wasPaymentExpired(booking: Pick<Booking, "status" | "paymentExpiredAt" | "paymentDueAt" | "cancelReason">, now = Date.now()) {
-  return booking.status === "CANCELLED" && (booking.paymentExpiredAt !== null ||
+export function wasPaymentExpired(booking: Pick<Booking, "status" | "paymentExpiredAt" | "paymentDueAt" | "cancelReason" |
+  "patientCancelledAt" | "clinicCancelledAt">, now = Date.now()) {
+  return booking.status === "CANCELLED" && !cancellationReason(booking) && (booking.paymentExpiredAt !== null ||
     (booking.cancelReason === paymentExpiredReason && booking.paymentDueAt !== null && +booking.paymentDueAt <= now));
 }
 
 type RequestBooking = Parameters<typeof pendingMidtransDeposit>[0] &
-  Pick<Booking, "paymentExpiredAt" | "patientCancelledAt" | "cancelReason" | "midtransReviewReason">;
+  Pick<Booking, "paymentExpiredAt" | "patientCancelledAt" | "clinicCancelledAt" | "cancelReason" | "midtransReviewReason">;
 
 export function pastDepositDeadline(booking: Pick<Booking, "status" | "paymentStatus" | "paymentDueAt">,
   receiptCount: number, now: Date) {
@@ -65,7 +74,7 @@ export function expiredRequestState(booking: RequestBooking, receiptCount: numbe
       booking.dpAmount <= 0 || booking.dpAmount >= booking.totalPrice) return null;
   // A cancellation frees the slot immediately. Keep a flagged payment visible,
   // but never let an owner dismiss it while the checkout window is still open.
-  if (booking.status === "CANCELLED" && booking.patientCancelledAt && booking.paymentDueAt &&
+  if (cancellationReason(booking) && booking.paymentDueAt &&
       !receiptCount && !booking.midtransReviewReason && ["UNPAID", "FAILED"].includes(booking.paymentStatus)) {
     return booking.paymentDueAt <= now ? "expired" : "cancelledPending";
   }
@@ -79,8 +88,9 @@ export function expiredRequestState(booking: RequestBooking, receiptCount: numbe
 
 export function openDepositRequest(booking: RequestBooking,
   receiptCount: number, now: Date, decisions: { deadline: Date }[]): ReturnType<typeof expiredRequestState> | "cancelled" {
-  if (booking.patientCancelledAt && booking.status === "CANCELLED" && booking.paymentStatus === "REVIEW" &&
-      booking.midtransReviewReason === "PATIENT_CANCELLED" && receiptCount === 1) return "cancelled";
+  const reason = cancellationReason(booking);
+  if (reason && booking.paymentStatus === "REVIEW" &&
+      booking.midtransReviewReason === reason && receiptCount === 1) return "cancelled";
   const state = expiredRequestState(booking, receiptCount, now);
   const deadline = booking.paymentDueAt ?? booking.paymentExpiredAt;
   // A no-receipt decision only resolves its own payment window. It must never
@@ -89,7 +99,7 @@ export function openDepositRequest(booking: RequestBooking,
   return state;
 }
 
-export type DepositReviewBooking = Pick<Booking, "status" | "patientCancelledAt" | "paymentExpiredAt" | "paymentDueAt" | "cancelReason" |
+export type DepositReviewBooking = Pick<Booking, "status" | "patientCancelledAt" | "clinicCancelledAt" | "paymentExpiredAt" | "paymentDueAt" | "cancelReason" |
   "paymentGateway" | "legacyPaymentReview" | "paymentStatus" | "midtransReviewReason" | "dpAmount" | "totalPrice"> & {
   receipts: { source: string; amount: number; receivedAt: Date | null }[];
 };
@@ -100,17 +110,18 @@ export function matchesHoldCharge(booking: Pick<Booking, "dpAmount" | "totalPric
     booking.dpAmount <= booking.totalPrice && amount === (booking.dpAmount || booking.totalPrice);
 }
 
-export function hasSingleMidtransCharge(booking: DepositReviewBooking) {
+export type CancellationPayment = Pick<DepositReviewBooking,
+  "paymentGateway" | "legacyPaymentReview" | "dpAmount" | "totalPrice" | "receipts" | "paymentStatus" | "midtransReviewReason">;
+
+export function hasSingleMidtransCharge(booking: CancellationPayment) {
   const [receipt] = booking.receipts;
   return booking.paymentGateway === "MIDTRANS" && booking.receipts.length === 1 &&
     receipt.source === "MIDTRANS" && matchesHoldCharge(booking, receipt.amount);
 }
 
-// Staff can write a free-text reason. Only the portal writes the cancellation marker.
 export function cancelledChargeReason(booking: DepositReviewBooking) {
   if (booking.paymentStatus !== "REVIEW" || booking.status !== "CANCELLED" || !hasSingleMidtransCharge(booking)) return null;
-  if (booking.patientCancelledAt) return "PATIENT_CANCELLED";
-  return wasPaymentExpired(booking) ? "EXPIRED_DEPOSIT" : null;
+  return cancellationReason(booking) ?? (wasPaymentExpired(booking) ? "EXPIRED_DEPOSIT" : null);
 }
 
 export function expiredBeforeCollection(booking: Pick<Booking, "status" | "paymentStatus" | "paymentDueAt"> & { receipts: unknown[] }) {

@@ -54,7 +54,7 @@ export const recoveryHistory = {
 } as const;
 
 const recoveryVisit = {
-  status: true, paymentGateway: true, paymentStatus: true, paymentDueAt: true, paymentExpiredAt: true, patientCancelledAt: true,
+  status: true, paymentGateway: true, paymentStatus: true, paymentDueAt: true, paymentExpiredAt: true, patientCancelledAt: true, clinicCancelledAt: true,
   cancelReason: true, legacyPaymentReview: true, dpAmount: true, totalPrice: true, midtransReviewReason: true,
   midtransNextCheckAt: true, paymentRefId: true, user: { select: { organizationId: true } },
   _count: { select: { receipts: true } }, depositReviewRequest: { select: { organizationId: true } },
@@ -216,7 +216,7 @@ async function closeReview(kind: "EXPIRED_DEPOSIT" | "OVERPAYMENT", bookingId: s
       where: { id: bookingId },
       select: {
         status: true, paymentGateway: true, paymentStatus: true, legacyPaymentReview: true,
-        paymentExpiredAt: true, patientCancelledAt: true, paymentDueAt: true, cancelReason: true,
+        paymentExpiredAt: true, patientCancelledAt: true, clinicCancelledAt: true, paymentDueAt: true, cancelReason: true,
         midtransReviewReason: true, totalPrice: true, dpAmount: true, receipts: reviewReceipts,
         overpaymentReview: { select: { reviewedById: true, note: true } },
         expiredDepositReview: { select: { reviewedById: true, note: true } },

@@ -198,9 +198,9 @@ jobs:
         run: node --test tests/midtrans-outage.docker.test.mjs
       - name: Verify five consecutive upgrades and restored clinic histories
         env:
-          PREVIOUS_VERSION: '2.36.1'
-          PREVIOUS_REVISION: 6b21c5f082cd5d66cbdae94da9d319182d37f011
-          PREVIOUS_ARCHIVE_SHA256: da0037936d20e8a9b21c4d30e45e1c9b56037f213f72e2dc04982c906c4a0bc6
+          PREVIOUS_VERSION: '2.37.0'
+          PREVIOUS_REVISION: e6b440e52c55e777b4f27d3b36c34a1ce43aadbc
+          PREVIOUS_ARCHIVE_SHA256: 495c740492237bc78a8b08bef7cb5359e25cfebabf8d36bac138e885886fd1ee
         shell: bash
         run: |
           previous="$RUNNER_TEMP/nexcal-upgrade-from-$PREVIOUS_VERSION"

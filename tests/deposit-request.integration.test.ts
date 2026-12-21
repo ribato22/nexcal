@@ -227,12 +227,12 @@ test("one owner request survives a shift change and ends on receipt without gran
 
   const { cancelBookingByPatient } = await import("../src/actions/booking-manage");
   const { closeMidtransRecoveryAction } = await import("../src/actions/admin-bookings");
-  for (const marked of [true, false]) {
+  for (const [marked, actor] of [[true, null], [false, null], [true, doctor], [false, owner]] as const) {
     const start = addMinutes(new Date(), 72 * 60);
     const due = addMinutes(new Date(), 15);
     const cancelled = await prisma.booking.create({ data: {
       userId: doctor.id, serviceTypeId: service.id, startTime: start, endTime: addMinutes(start, 30),
-      date: toDatabaseDate(start), patientName: "Batal via portal", patientPhone: "000000003",
+      date: toDatabaseDate(start), patientName: actor ? "Batal oleh klinik" : "Batal via portal", patientPhone: "000000003",
       totalPrice: 350000, dpAmount: 175000, paymentGateway: "MIDTRANS", paymentRefId: "checkout", paymentDueAt: due,
     } });
     const bookingId = cancelled.id;
@@ -241,7 +241,13 @@ test("one owner request survives a shift change and ends on receipt without gran
     const closeMissing = () => session.run(owner, () => (marked ? closeUnpaidDepositAction : closeMidtransRecoveryAction)(
       bookingId, due.toISOString(), "Belum ada penerimaan di Midtrans dan mutasi."));
     if (marked) assert.equal((await session.run(a, () => requestDepositReviewAction({ ...input, bookingId }))).success, true);
-    assert.equal((await cancelBookingByPatient(cancelled.managementToken, 0)).success, true);
+    if (actor) {
+      const form = new FormData();
+      form.set("bookingId", bookingId);
+      form.set("scheduleRevision", "0");
+      form.set("status", "CANCELLED");
+      assert.equal((await session.run(actor, () => updateBookingStatus(form))).success, true);
+    } else assert.equal((await cancelBookingByPatient(cancelled.managementToken, 0)).success, true);
     assert.deepEqual((await tasks()).map(task => task.requestedByName), marked ? [a.name] : []);
     assert.equal((await check()).depositReviewRequest?.deadline, undefined);
     assert.equal((await closeMissing()).success, false);
@@ -255,7 +261,7 @@ test("one owner request survives a shift change and ends on receipt without gran
     assert.equal((await tasks()).length, 0);
     assert.equal(await prisma.paymentReceipt.count({ where: { bookingId } }), 0);
     await recordMidtransPayment(bookingId, 175000, new Date());
-    assert.deepEqual((await tasks()).map(task => task.state), ["cancelled"]);
+    assert.deepEqual((await tasks()).map(task => [task.state, !!task.cancelledByClinic]), [["cancelled", !!actor]]);
     assert.equal((await closeMissing()).success, false);
     assert.equal(await prisma.paymentReceipt.count({ where: { bookingId } }), 1);
     assert.equal((await check()).expiredDepositState, "REFUND");

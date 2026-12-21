@@ -319,32 +319,49 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
 \else
   \echo -|-|0
 \endif
-\set missing_cancellation false
+-- Older archives have neither marker. A partial schema or a missing column
+-- after a completed migration cannot be treated as a legacy backup.
+SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS missing_cancellation
+  FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings'
+    AND column_name IN ('clinic_cancelled_at', 'clinic_cancelled_by_id',
+                        'clinic_cancelled_by_name', 'clinic_cancelled_by_role')
+\gset
+\if :has_migrations
+  SELECT :'missing_cancellation'::boolean OR EXISTS (
+    SELECT 1 FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL AND (
+      (migration_name = '20261221090000_patient_cancellation_review' AND NOT :'has_patient_cancellation'::boolean)
+      OR (migration_name = '20261221130000_clinic_cancellation_review' AND NOT :'has_clinic_cancellation'::boolean)
+    )
+  ) AS missing_cancellation
+  \gset
+\endif
 \if :has_patient_cancellation
   \set cancelled_at 'b.patient_cancelled_at'
 \else
-  -- Older schemas do not have this column. A missing marker after migration
-  -- cannot be treated as a legacy backup, even if the audit rows are also gone.
   \set cancelled_at 'NULL::timestamptz'
-  \if :has_migrations
-    SELECT EXISTS (SELECT 1 FROM public._prisma_migrations
-                    WHERE migration_name = '20261221090000_patient_cancellation_review'
-                      AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS missing_cancellation
-    \gset
-  \endif
+\endif
+\if :has_clinic_cancellation
+  \set clinic_evidence 'b.clinic_cancelled_at, b.clinic_cancelled_by_id, b.clinic_cancelled_by_name, b.clinic_cancelled_by_role'
+\else
+  \set clinic_evidence 'NULL::timestamptz, NULL::text, NULL::text, NULL::text'
 \endif
 \if :missing_cancellation
-  \echo -|-|-|-|1
+  \echo -|-|-|-|-|-|1
 \elif :has_expired_reviews
   -- A cancelled Midtrans booking must balance on its own original receipt.
-  -- Portal cancellations and expiries share one audit table but not a cause.
+  -- The clinic marker takes precedence over any free-text cancellation reason.
   WITH cases AS (
     SELECT v.booking_id IS NOT NULL AS recorded,
            :cancelled_at IS NOT NULL AS patient_cancelled,
+           c.cancelled_at IS NOT NULL AS clinic_cancelled,
            b.payment_status = 'REFUNDED' AND b.midtrans_review_reason IS NULL AS closed,
            b.payment_status = 'REVIEW' AND b.midtrans_review_reason = 'GATEWAY' AS disputed,
            b.payment_gateway = 'MIDTRANS' AND b.status = 'CANCELLED' AND NOT b.legacy_payment_review
-             AND CASE WHEN :cancelled_at IS NOT NULL THEN
+             AND CASE WHEN c.cancelled_at IS NOT NULL THEN
+                   :cancelled_at IS NULL AND b.payment_expired_at IS NULL AND c.cancelled_at <= v.reviewed_at
+                   AND btrim(c.actor_id) <> '' AND btrim(c.actor_name) <> '' AND c.actor_role IN ('STAFF', 'OWNER')
+                 WHEN c.actor_id IS NOT NULL OR c.actor_name IS NOT NULL OR c.actor_role IS NOT NULL THEN false
+                 WHEN :cancelled_at IS NOT NULL THEN
                    b.payment_expired_at IS NULL AND :cancelled_at <= v.reviewed_at
                    AND b.cancel_reason = 'Dibatalkan oleh pasien melalui portal'
                  ELSE
@@ -360,23 +377,26 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
                     AND (SELECT sum(f.amount) FROM public.payment_refunds f WHERE f.receipt_id = r.id) = r.amount)
                     FROM public.payment_receipts r WHERE r.booking_id = b.id) AS matches_review
       FROM public.bookings b
+      CROSS JOIN LATERAL (VALUES (:clinic_evidence)) AS c(cancelled_at, actor_id, actor_name, actor_role)
       LEFT JOIN public.expired_deposit_reviews v ON v.booking_id = b.id
      WHERE v.booking_id IS NOT NULL OR
            (b.payment_status = 'REFUNDED' AND b.payment_gateway = 'MIDTRANS'
-             AND (:cancelled_at IS NOT NULL OR b.payment_expired_at IS NOT NULL OR
+             AND (c.cancelled_at IS NOT NULL OR :cancelled_at IS NOT NULL OR b.payment_expired_at IS NOT NULL OR
                   (b.payment_due_at IS NOT NULL AND b.cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.')))
   )
-  SELECT count(*) FILTER (WHERE recorded AND NOT patient_cancelled),
-         count(*) FILTER (WHERE recorded AND closed AND NOT patient_cancelled),
+  SELECT count(*) FILTER (WHERE recorded AND NOT patient_cancelled AND NOT clinic_cancelled),
+         count(*) FILTER (WHERE recorded AND closed AND NOT patient_cancelled AND NOT clinic_cancelled),
          CASE WHEN :'has_patient_cancellation'::boolean THEN count(*) FILTER (WHERE recorded AND patient_cancelled)::text ELSE '-' END,
          CASE WHEN :'has_patient_cancellation'::boolean THEN count(*) FILTER (WHERE recorded AND closed AND patient_cancelled)::text ELSE '-' END,
+         CASE WHEN :'has_clinic_cancellation'::boolean THEN count(*) FILTER (WHERE recorded AND clinic_cancelled)::text ELSE '-' END,
+         CASE WHEN :'has_clinic_cancellation'::boolean THEN count(*) FILTER (WHERE recorded AND closed AND clinic_cancelled)::text ELSE '-' END,
          count(*) FILTER (WHERE (recorded AND (closed OR disputed) AND matches_review) IS NOT TRUE)
     FROM cases;
 \elif :has_expiry
   -- The expiry marker and the review table ship together.
-  \echo -|-|-|-|1
+  \echo -|-|-|-|-|-|1
 \else
-  \echo -|-|-|-|0
+  \echo -|-|-|-|-|-|0
 \endif
 
 -- Both features shipped in 2.22. A partial schema is not a legacy snapshot.
@@ -491,7 +511,7 @@ SQL
   IFS='|' read -r closings variance
   read -r reviews
   IFS='|' read -r overpayment_reviews closed_overpayments invalid_overpayments
-  IFS='|' read -r expired_reviews closed_expired patient_reviews closed_patient invalid_expired
+  IFS='|' read -r expired_reviews closed_expired patient_reviews closed_patient clinic_reviews closed_clinic invalid_cancelled
   IFS='|' read -r waitlist invalid_waitlist
   IFS='|' read -r events invalid_events
   IFS='|' read -r series invalid_series
@@ -529,8 +549,10 @@ metric 'Riwayat penutupan pembayaran terlambat' "$expired_reviews" "$expected_ex
 metric 'Kasus pembayaran terlambat tetap ditutup' "$closed_expired" "$expected_closed_expired"
 metric 'Riwayat penutupan pembatalan pasien' "$patient_reviews" ''
 metric 'Kasus pembatalan pasien tetap ditutup' "$closed_patient" ''
-if [ "$invalid_expired" != 0 ]; then
-  printf '%s\n' 'Riwayat penutupan pembayaran terlambat atau pembatalan pasien tidak lengkap atau tidak cocok dengan pengembalian.' >&2
+metric 'Riwayat penutupan pembatalan klinik' "$clinic_reviews" ''
+metric 'Kasus pembatalan klinik tetap ditutup' "$closed_clinic" ''
+if [ "$invalid_cancelled" != 0 ]; then
+  printf '%s\n' 'Riwayat penutupan pembayaran terlambat, pembatalan pasien atau pembatalan klinik tidak lengkap atau tidak cocok dengan pengembalian.' >&2
   mismatch=1
 fi
 metric 'Entri daftar tunggu' "$waitlist" "$expected_waitlist"

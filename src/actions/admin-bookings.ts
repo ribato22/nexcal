@@ -19,7 +19,7 @@ import { checkoutOptions, missingMidtransCheckoutFilter, openBookingCheckout, ow
 import { CalendarFeedError } from "@/lib/calendar-feed";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
 import { canCloseOverpayment, clearReopenedDeskCheck, closeExpiredDeposit, closeMidtransRecovery, closeOverpayment, closeUnpaidDeposit, DepositReceivedError, expiredDepositState, recoveryDeadline, recoveryHistory, reviewReceipts } from "@/lib/payment/overpayment";
-import { applyMidtransStatus, PaymentActionError, recordCashBalance, recordMidtransPayment, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
+import { applyMidtransStatus, paymentOnCancellation, PaymentActionError, recordCashBalance, recordMidtransPayment, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
 // ============================================================
 // Tipe & Interface
@@ -89,6 +89,8 @@ export interface BookingWithService {
   amountReceived: number;
   amountRefunded: number;
   cancelledByPatient?: boolean;
+  cancelledByClinic?: boolean;
+  clinicCancellation?: { at: Date; name: string; role: "OWNER" | "STAFF" };
   canCloseOverpayment: boolean;
   overpaymentReview: { reviewedByName: string; reviewedAt: Date; note: string } | null;
   expiredDepositReview: { reviewedByName: string; reviewedAt: Date; note: string } | null;
@@ -222,6 +224,9 @@ async function findBookingRows(
       paymentDueAt: true,
       paymentExpiredAt: true,
       patientCancelledAt: true,
+      clinicCancelledAt: true,
+      clinicCancelledByName: owner,
+      clinicCancelledByRole: owner,
       paymentRefId: true,
       paymentUrl: true,
       totalPrice: true,
@@ -255,6 +260,7 @@ async function findBookingRows(
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
   return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentExpiredAt, patientCancelledAt, paymentRefId, rescheduleCount, updatedAt,
+    clinicCancelledAt, clinicCancelledByName, clinicCancelledByRole,
     midtransRecoveryChecks, midtransNextCheckAt,
     midtransReviewReason, overpaymentReview, expiredDepositReview, depositReviewRequest, seriesSource, _count, whatsappFollowUps, ...booking }) => {
     const amountRefunded = totalReceived(receipts.flatMap(row => row.refunds));
@@ -265,13 +271,12 @@ async function findBookingRows(
     const upcoming = !released && ["PENDING", "CONFIRMED"].includes(booking.status) && booking.startTime > now;
     const pending = pendingMidtransDeposit({ ...booking, paymentDueAt }, receipts.length, now);
     const request = access !== "STAFF" && depositReviewRequest?.organizationId === organizationId ? depositReviewRequest : null;
-    const expired = request && openDepositRequest({ ...booking, paymentDueAt, paymentExpiredAt, patientCancelledAt, midtransReviewReason },
-      receipts.length, now, request.decisions);
+    const payment = { ...booking, paymentDueAt, paymentExpiredAt, patientCancelledAt, clinicCancelledAt, midtransReviewReason };
+    const expired = request && openDepositRequest(payment, receipts.length, now, request.decisions);
     const decision = owner && request?.decisions[0];
     const last = owner ? midtransRecoveryChecks.at(-1) : undefined;
     const deadline = owner && !depositReviewRequest && last?.needsReview
-      ? recoveryDeadline({ ...booking, paymentDueAt, paymentExpiredAt, patientCancelledAt, midtransReviewReason, paymentRefId,
-          midtransNextCheckAt, midtransRecoveryChecks }, receipts.length, now) : undefined;
+      ? recoveryDeadline({ ...payment, paymentRefId, midtransNextCheckAt, midtransRecoveryChecks }, receipts.length, now) : undefined;
     // A follow-up can itself be the starting point of a separate series.
     const seriesSummaryIds: string[] = [];
     if (canScheduleSeries && organizationId) {
@@ -281,9 +286,12 @@ async function findBookingRows(
     const { id: serviceId, userId: serviceProviderId, isVirtual, ...serviceType } = booking.serviceType;
     const canBookReturn = serviceType.isActive && serviceProviderId === booking.user.id
       && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
-    return { ...booking, user, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
+    return { ...booking, user, serviceType, ...checkoutOptions({ ...payment, paymentUrl, paymentRefId }, receipts.length > 0),
       ...(released && { status: "CANCELLED", paymentStatus: "FAILED", cancelReason: paymentExpiredReason }),
       ...(patientCancelledAt && { cancelledByPatient: true }),
+      ...(clinicCancelledAt && { cancelledByClinic: true }),
+      ...(owner && clinicCancelledAt && clinicCancelledByName && (clinicCancelledByRole === "OWNER" || clinicCancelledByRole === "STAFF") &&
+        { clinicCancellation: { at: clinicCancelledAt, name: clinicCancelledByName, role: clinicCancelledByRole } }),
       canRequestDepositReview: access === "DESK" && !!organizationId && pending && !depositReviewRequest,
       ...(owner && { midtransRecoveryChecks: midtransRecoveryChecks.map(
         ({ attempt, scheduledFor, startedAt, outcome, needsReview }) => ({ attempt, scheduledFor, startedAt, outcome, needsReview })) }),
@@ -314,7 +322,7 @@ async function findBookingRows(
       amountRefunded, overpaymentReview: overpaymentReview ?? null,
       expiredDepositReview: expiredDepositReview ?? null,
       expiredDepositState: owner && !expiredDepositReview && !overpaymentReview
-        ? expiredDepositState({ ...booking, paymentDueAt, paymentExpiredAt, patientCancelledAt, midtransReviewReason, receipts }, amountRefunded) : null,
+        ? expiredDepositState({ ...payment, receipts }, amountRefunded) : null,
       canCloseOverpayment: owner && !overpaymentReview && canCloseOverpayment({ ...booking, midtransReviewReason, receipts }, amountRefunded),
       scheduleRevision: rescheduleCount, returnVisitServiceId: canBookReturn ? serviceId : null,
       ...(seriesSummaryIds.length > 0 && { seriesSummaryIds }),
@@ -528,8 +536,9 @@ export async function updateBookingStatus(
         where: { id: bookingId },
         select: {
           status: true, rescheduleCount: true,
-          dpAmount: true, totalPrice: true, paymentStatus: true,
-          receipts: { select: { amount: true } },
+          dpAmount: true, totalPrice: true, paymentStatus: true, paymentGateway: true,
+          legacyPaymentReview: true, midtransReviewReason: true,
+          receipts: { select: { amount: true, source: true, receivedAt: true } },
           serviceType: { select: { isVirtual: true } },
         },
       });
@@ -549,6 +558,11 @@ export async function updateBookingStatus(
         return { success: false, error: "Catat pembayaran atau verifikasi DP sebelum mengonfirmasi reservasi." };
       }
 
+      // The authorization lock above also protects the actor's role and name.
+      // The cancellation note is patient-facing and never identifies the actor.
+      const actor = status === "CANCELLED" ? await tx.user.findUniqueOrThrow({
+        where: { id: scope.currentUserId }, select: { id: true, name: true, role: true },
+      }) : null;
       const requiresMeet = status === "CONFIRMED" && booking.serviceType.isVirtual;
       const updated = await tx.booking.updateMany({
         where: {
@@ -562,6 +576,11 @@ export async function updateBookingStatus(
           confirmationRequested: requiresMeet,
           ...((status === "CONFIRMED" || status === "CANCELLED") && { meetingUrl: null }),
           cancelReason: status === "CANCELLED" ? (cancelReason || null) : null,
+          ...(actor && {
+            clinicCancelledAt: new Date(), clinicCancelledById: actor.id, clinicCancelledByRole: actor.role,
+            clinicCancelledByName: actor.name.trim() || (actor.role === "OWNER" ? "Pemilik" : "Praktisi"),
+            paymentUrl: null, ...paymentOnCancellation(booking, "CLINIC_CANCELLED"),
+          }),
         },
       });
       return updated.count === 1 ? { success: true, error: null }
@@ -570,6 +589,7 @@ export async function updateBookingStatus(
     if (!result.success) return result;
 
     revalidatePath("/admin/bookings");
+    revalidatePath("/admin/today");
     revalidatePath("/admin/dashboard");
 
     return { success: true, error: null };
