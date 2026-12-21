@@ -122,12 +122,22 @@ test("a new owner publishes a service and hours, then a patient books its first 
   await firstSlot.click();
   await patient.getByRole("button", { name: "Lanjut isi data diri" }).click();
   await patient.getByLabel("Nama lengkap").fill(patientName);
-  await patient.getByLabel("Nomor WhatsApp").fill("0000000000");
+  const contact = patient.getByLabel("Nomor WhatsApp");
+  await contact.fill("447700900123");
+  await patient.getByRole("button", { name: "Konfirmasi reservasi" }).click();
+  await patient.getByRole("alert").filter({ hasText: /nomor.*internasional.*\+/i }).waitFor();
+  assert.equal(await prisma.booking.count({ where: { userId: owner.id } }), 0);
+  assert.equal(await patient.getByLabel("Nama lengkap").inputValue(), patientName);
+  assert.ok(await patient.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await contact.scrollIntoViewIfNeeded();
+  await capture(patient, "phone-correction.png");
+  await contact.fill("+44 7700 900123");
   await patient.getByRole("button", { name: "Konfirmasi reservasi" }).click();
   await patient.getByRole("heading", { name: "Reservasi tercatat." }).waitFor();
   const bookings = await prisma.booking.findMany({ where: { userId: owner.id }, include: { serviceType: true } });
   assert.equal(bookings.length, 1);
   assert.equal(bookings[0].patientName, patientName);
+  assert.equal(bookings[0].patientPhone, "+44 7700 900123");
   assert.equal(bookings[0].serviceType.name, serviceName);
   assert.equal(format(bookings[0].startTime, "yyyy-MM-dd HH:mm"), format(day, "yyyy-MM-dd") + " 09:00");
 

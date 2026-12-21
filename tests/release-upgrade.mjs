@@ -339,7 +339,9 @@ async function checkDailyDeposit(page, practitioner, id, pending) {
       .getByRole("heading", { name: "Simulasi otomatis" }).waitFor();
   } else {
     assert.equal(await task.count(), 0);
-    await page.getByRole("link", { name: /Simulasi otomatis/ }).waitFor();
+    // A separate WhatsApp follow-up can share the same patient name.
+    await page.getByRole("link", { name: /Simulasi otomatis/ })
+      .and(page.locator(`a[href="/admin/bookings?visit=${id}"]`)).waitFor();
   }
   console.log(JSON.stringify({ phase: "daily-deposit", pending, status: visit.status, practitionerDenied: true }));
 }
@@ -615,7 +617,7 @@ async function exerciseUpgradedSeries(page, original, owner, verifyLedger) {
 
 async function verifyClinicOperations(page, baseline, count, owner, boot, version, existingQueue, previousSeries, carriedFrom) {
   await page.goto(origin + "/admin/health");
-  if (["2.34.0", "2.35.0", "2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0"].includes(version)) {
+  if (["2.34.0", "2.35.0", "2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1"].includes(version)) {
     // The mounted directory starts empty. Missing evidence cannot imply a healthy archive or drill.
     const checks = ["Cadangan lokal", "Salinan di server pemulihan", "Uji pemulihan mingguan"];
     for (const name of checks) {
@@ -631,7 +633,7 @@ async function verifyClinicOperations(page, baseline, count, owner, boot, versio
     const weekly = { state: "failed", at, lastSuccessAt: null, operationsVerified: false };
     for (const success of [false, true]) {
       const result = success ? { state: "success", at, lastSuccessAt: at, operationsVerified: true } : weekly;
-      if (["2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0"].includes(version)) result.midtransVerified = success;
+      if (["2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1"].includes(version)) result.midtransVerified = success;
       writeFileSync(recoveryFile, JSON.stringify({ checkedAt: at, copy, weekly: result }), { mode: 0o644 });
       await page.getByRole("button", { name: "Periksa lagi" }).click();
       await page.getByText("Salinan valid", { exact: true }).waitFor();
@@ -1137,6 +1139,7 @@ try {
     "2.36.0": { next: "2.36.1", migrations: [] },
     "2.36.1": { next: "2.37.0", migrations: ["20261221090000_patient_cancellation_review"] },
     "2.37.0": { next: "2.38.0", migrations: ["20261221130000_clinic_cancellation_review"] },
+    "2.38.0": { next: "2.38.1", migrations: [] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -1151,7 +1154,7 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkMidtransHistory = ["2.35.0", "2.35.1", "2.36.0", "2.36.1", "2.37.0"].includes(before.version);
+  const checkMidtransHistory = ["2.35.0", "2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0"].includes(before.version);
   const checkCrossDayHandoff = checkMidtransHistory || ["2.32.1", "2.33.0", "2.34.0"].includes(before.version);
   const checkOperationsHistory = before.version === "2.32.0" || checkCrossDayHandoff;
   const checkExpiredRequest = before.version === "2.31.0" || checkOperationsHistory;
@@ -1299,7 +1302,7 @@ try {
     verifyStaleReview = await prepareStaleReview({ browser, origin, password, practitionerLogin, patient, bookingId, baseline, sql, appNode });
   }
   const missedId = "upgrade-missed-webhook";
-  const priorPortalId = before.version === "2.37.0" ? "upgrade-patient-cancelled" : null;
+  const priorPortalId = ["2.37.0", "2.38.0"].includes(before.version) ? "upgrade-patient-cancelled" : null;
   let expiredRequest;
   let verifyOpenMidtransReview;
   if (closedBeforeUpgrade) {
@@ -1343,7 +1346,7 @@ try {
         WHERE id = '${priorPortalId}'`);
     }
     // The next patient's issued Snap order has no callback before the upgrade.
-    issueOrder(missedId, "Simulasi otomatis", "0000000002");
+    issueOrder(missedId, "Simulasi otomatis", before.version === "2.38.0" ? "447700900123" : "0000000002");
   }
   const bookingCount = (closedBeforeUpgrade ? 3 : missingCheckout || occupiedBefore || overpayment ? 2 : 1)
     + (previousSeries?.length ?? 0) + (expiredRequest ? 1 : 0) + (verifyOpenMidtransReview ? 1 : 0)
@@ -1356,7 +1359,7 @@ try {
   const existingQueue = hasWaitingList && sql("SELECT to_jsonb(w) FROM waitlist_entries w WHERE id='upgrade-queue'");
   if (hasWaitingList) assert.ok(existingQueue);
   const readBookings = () => JSON.parse(sql("SELECT json_agg(b ORDER BY b.id) FROM bookings b"));
-  const legacyBookings = ["2.36.0", "2.36.1", "2.37.0"].includes(before.version) ? readBookings() : null;
+  const legacyBookings = ["2.36.0", "2.36.1", "2.37.0", "2.38.0"].includes(before.version) ? readBookings() : null;
   env.NEXCAL_IMAGE = toImage;
   if (checkCrossDayHandoff) {
     mkdirSync(recoveryDir, { mode: 0o755 });
@@ -1390,14 +1393,14 @@ try {
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
   let originalCancellations;
-  if (after.version === "2.38.0") {
+  if (["2.38.0", "2.38.1"].includes(after.version)) {
     assert.equal(legacyBookings.length, bookingCount);
     assert.ok(legacyBookings.find(row => row.id === priorPortalId)?.patient_cancelled_at);
     assert.ok(legacyBookings.some(row => row.payment_expired_at));
-    const expected = legacyBookings.map(row => ({
+    const expected = after.version === "2.38.0" ? legacyBookings.map(row => ({
       ...row, clinic_cancelled_at: null, clinic_cancelled_by_id: null,
       clinic_cancelled_by_name: null, clinic_cancelled_by_role: null,
-    }));
+    })) : legacyBookings;
     assert.deepEqual(readBookings(), expected);
     assert.equal(sql(`SELECT 'CLINIC_CANCELLED'::"MidtransReviewReason"`), "CLINIC_CANCELLED");
     originalCancellations = expected.filter(row => row.status === "CANCELLED");
@@ -1410,7 +1413,7 @@ try {
     assert.equal(sql(`SELECT 'PATIENT_CANCELLED'::"MidtransReviewReason"`), "PATIENT_CANCELLED");
   }
   verifyOpenMidtransReview?.(after.version, "upgraded-midtrans-review");
-  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0", "2.34.0", "2.35.0", "2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0"].includes(after.version);
+  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0", "2.34.0", "2.35.0", "2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1"].includes(after.version);
   if (checkDepositRequest) assert.equal(sql("SELECT count(*) FROM deposit_review_requests"), expiredRequest ? "1" : "0");
   if (checkHandling || ["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
@@ -1580,11 +1583,27 @@ try {
     await waitForPublicWebhook();
     await Promise.all([callback(missedId), callback(missedId)]);
     assert.equal(result(), recovered);
+    const heldConfirmation = () => sql(`SELECT j.state, j.reason, j.attempts, j.sending_revision IS NULL, f.id
+      FROM booking_lifecycle_jobs j JOIN whatsapp_follow_ups f
+        ON f.booking_id = j.booking_id AND f.kind = j.kind AND f.reviewed_at IS NULL AND f.reason = j.reason
+      WHERE j.booking_id = '${missedId}' AND j.channel = 'whatsapp' AND j.kind = 'confirmed'`);
+    let held;
+    if (after.version === "2.38.1") {
+      // A legacy international number without "+" must stay in review, even after a webhook replay.
+      for (let attempt = 0; attempt < 30 && !heldConfirmation(); attempt++) await delay(1000);
+      held = heldConfirmation();
+      assert.match(held, /^attention\|invalid_phone\|1\|t\|[a-f0-9-]{36}$/);
+    }
     if (checkToday) await checkDailyDeposit(reportPage, practitionerContext, missedId, false);
     if (verifyClosedRequest) {
       await verifyClosedRequest();
       verifyRestoredRequest = async () => {
         assert.equal(result(), recovered);
+        if (held) {
+          assert.equal(heldConfirmation(), held);
+          console.log(JSON.stringify({ phase: "recovered-whatsapp-destination", openCases: 1,
+            sameIncident: true, automaticRetry: false }));
+        }
         await verifyClosedRequest();
         console.log(JSON.stringify({ phase: "recovered-deposit-request", requests: 1, open: 0, receipts: 1,
           amount: 175000, sameReceipt: true, sameRequest: true }));
@@ -1669,7 +1688,7 @@ try {
     if (checkHandoff) await checkHandoff();
     if (verifyRestoredRequest) await verifyRestoredRequest();
     if (expiredRequest) await verifyExpiredRequest(reportPage, expiredRequest, missedId, "recovered-expired-request");
-    if (verifyOpenMidtransReview && ["2.36.0", "2.36.1", "2.37.0", "2.38.0"].includes(after.version)) {
+    if (verifyOpenMidtransReview && ["2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1"].includes(after.version)) {
       await exerciseRecoveredMidtransReview(reportPage, boot, missedId);
     }
   }

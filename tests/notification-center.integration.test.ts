@@ -193,6 +193,32 @@ test("WhatsApp reviews respect clinic boundaries and only resolve the current in
   const history = await readNotifications({ history: true });
   assert.deepEqual(history?.rows[0].startTime, startTime, "A later move must not rewrite the time the operator reviewed");
 
+  await t.test("invalid_phone cannot be verified as received by MultiWA, even with a forged reason", async () => {
+    const at = addMinutes(startTime, 120);
+    const ambiguous = await prisma.booking.create({ data: {
+      userId: doctor.id, serviceTypeId: service.id, status: "CONFIRMED",
+      date: toDatabaseDate(at), startTime: at, endTime: addMinutes(at, 30),
+      patientName: "Nomor ambigu", patientPhone: "447700900123",
+      lifecycleJobs: { create: { channel: "whatsapp", kind: "confirmed", state: "attention", reason: "invalid_phone" } },
+      whatsappReminder: { create: { scheduledFor: at, nextAttemptAt: at, status: "FAILED", failureReason: "invalid_phone" } },
+    } });
+    const cases = await prisma.whatsAppFollowUp.findMany({ where: { bookingId: ambiguous.id } });
+    assert.equal(cases.length, 2);
+    for (const [kind, reviewer, outcome] of [["confirmed", owner.id, "manual"], ["reminder", colleague.id, "skip"]] as const) {
+      const issue = cases.find(c => c.kind === kind)!;
+      assert.equal(issue.reason, "invalid_phone");
+      assert.equal(await act(reviewer, await row(reviewer, issue.id), "claim"), true);
+      const claimed = await row(reviewer, issue.id);
+      const review = (choice: string) => session.run(reviewer, () =>
+        reviewNotification({ ...claimed, reason: "delivery_unknown", outcome: choice }));
+      assert.equal(await review("verified"), false, kind + " held before dispatch cannot be verified");
+      assert.deepEqual(await row(reviewer, issue.id), claimed);
+      assert.equal(await review(outcome), true);
+      const saved = await prisma.whatsAppFollowUp.findUniqueOrThrow({ where: { id: issue.id } });
+      assert.deepEqual([saved.reason, saved.actorId, saved.outcome], ["invalid_phone", reviewer, outcome]);
+    }
+  });
+
   await t.test("handoff links follow the exact open incident across page changes within one clinic", async () => {
     const at = addMinutes(startTime, -1440);
     const bookings = Array.from({ length: 26 }, () => randomUUID());

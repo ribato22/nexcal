@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.38.1
+
+- NexCal meminta pasien memperbaiki nomor WhatsApp yang ambigu sebelum membuat reservasi, termasuk saat pengingat 24 jam tidak dipilih. Gunakan awalan + dan kode negara untuk nomor internasional.
+- Pesan reservasi lama dengan nomor ambigu ditahan sebelum NexCal membuat tautan pribadi untuk pesan atau menghubungi MultiWA. Pemilik dan resepsionis dapat meninjau **Nomor tidak valid** di **Notifikasi** tanpa mengirim ulang.
+- Tidak ada migrasi baru. [Panduan upgrade dari v2.38.0](https://github.com/ribato22/nexcal/blob/v2.38.1/docs/upgrades.md#upgrade-from-2380-to-2381).
+
 ## 2.38.0
 
 - Jika praktisi atau pemilik membatalkan reservasi, satu tugas di **Hari ini** mengingatkan pemilik untuk meninjau DP Midtrans. Tugas tetap satu meskipun DP baru masuk setelah pembatalan atau resepsionis sudah menandainya.

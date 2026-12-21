@@ -12,6 +12,38 @@ test("reminders preserve explicit country codes and reject ambiguous destination
   }
 });
 
+test("an ambiguous destination never reaches MultiWA, even with a private portal link", async t => {
+  process.env.MULTIWA_API_URL = "https://gateway.example.invalid/";
+  process.env.MULTIWA_API_KEY = "testing-only";
+  process.env.MULTIWA_SESSION_ID = "appointment desk";
+  const { sendLifecycleWhatsApp, sendBookingReminder } = await import("../src/lib/whatsapp");
+  const cfg = { apiUrl: process.env.MULTIWA_API_URL, apiKey: "testing-only", sessionId: "appointment desk" };
+  const info = {
+    patientName: "Fixture", serviceName: "Consultation", date: new Date(2035, 0, 9), startTime: "09:00", duration: 30,
+    manageUrl: "https://appointments.example.invalid/booking/manage/private-fixture",
+  };
+  const sent: { to: string; text: string }[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)));
+    return new Response(null, { status: 200 });
+  });
+  for (const patientPhone of ["447700900123", "+08-123456789", "081++2345678", "0800 ext 12345"]) {
+    for (const kind of ["received", "confirmed", "rescheduled", "cancelled"] as const) {
+      await assert.rejects(sendLifecycleWhatsApp(kind, { ...info, patientPhone }), /invalid.*phone/i);
+    }
+    await assert.rejects(sendBookingReminder(patientPhone, info.date, "Clinic", cfg), /invalid.*phone/i);
+  }
+  assert.equal(sent.length, 0);
+  for (const [patientPhone, expected] of [["+44 7700 900123", "447700900123"], ["+81 90-1234-5678", "819012345678"], ["0812-3456-7890", "6281234567890"]]) {
+    await sendLifecycleWhatsApp("confirmed", { ...info, patientPhone });
+    await sendBookingReminder(patientPhone, info.date, "Clinic", cfg);
+    assert.deepEqual(sent.map(m => m.to), [expected, expected]);
+    assert.ok(sent[0].text.includes(info.manageUrl));
+    assert.ok(!sent[1].text.includes(info.manageUrl));
+    sent.length = 0;
+  }
+});
+
 test("lifecycle messages use the latest schedule and distinguish an unknown delivery from a rejection", async t => {
   process.env.MULTIWA_API_URL = "https://gateway.example.invalid/";
   process.env.MULTIWA_API_KEY = "testing-only";

@@ -9,6 +9,12 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.38.0 to 2.38.1
+
+There is no schema migration. Stop the previous app and its notification workers before you [start the target release](#start-the-target-release). Keep the existing database and MultiWA settings. The upgrade does not rewrite patient numbers or resend old messages.
+
+Check **Notifikasi** for [numbers that need confirmation](reminder-pilot.md#nomor-tidak-valid). New bookings require an Indonesian mobile number or an international number starting with + and the country code. Already queued messages are checked when processed. If you must return to v2.38.0, keep WhatsApp delivery disabled until the destination checks are back in place.
+
 ## Upgrade from 2.37.0 to 2.38.0
 
 Verify a backup, update `scripts/restore-drill.sh` on every recovery host and stop all previous app instances before you [start the target release](#start-the-target-release). Keep the database, time zone, Midtrans settings and callback URL. Migration `20261221130000_clinic_cancellation_review` adds a cancellation timestamp, the staff member’s ID, name and role, and the `CLINIC_CANCELLED` review reason. The four new booking columns start empty. Existing notes cannot establish who cancelled an appointment, so review older unresolved cancellations separately.
@@ -546,13 +552,13 @@ If you use `-p` or `--env-file`, pass those options as well. The check returns z
 
 ## Start the target release
 
-These Bash commands install v2.38.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.38.1 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.38.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.38.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.38.1 checkout defaults to `ghcr.io/ribato22/nexcal:2.38.1`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.38.0
-git switch --detach v2.38.0
+git fetch origin tag v2.38.1
+git switch --detach v2.38.1
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait

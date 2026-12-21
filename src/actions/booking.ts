@@ -27,11 +27,9 @@ const bookingSchema = z.object({
     .string()
     .min(2, "Nama minimal 2 karakter.")
     .max(100, "Nama terlalu panjang."),
-  patientPhone: z
-    .string()
-    .min(10, "Nomor WhatsApp minimal 10 digit.")
-    .max(20, "Nomor WhatsApp terlalu panjang.")
-    .regex(/^[0-9+\-\s]+$/, "Format nomor tidak valid."),
+  patientPhone: z.string().trim().max(32, "Nomor WhatsApp terlalu panjang.")
+    .refine(phone => !!normalizeReminderPhone(phone),
+      "Periksa nomor WhatsApp. Untuk nomor internasional, awali dengan + dan kode negara."),
   patientNotes: z.string().max(500, "Catatan terlalu panjang.").optional(),
 });
 
@@ -45,6 +43,7 @@ const bookingSchema = z.object({
 
 export interface BookingResult {
   success: boolean;
+  invalidPhone?: boolean;
   error: string | null;
   bookingId: string | null;
   summary: {
@@ -83,7 +82,7 @@ export async function createBookingAction(
     const parsed = bookingSchema.safeParse(raw);
     if (!parsed.success) {
       const firstError = parsed.error.issues[0]?.message || "Data tidak valid.";
-      return { ...empty, error: firstError };
+      return { ...empty, error: firstError, invalidPhone: parsed.error.issues[0]?.path[0] === "patientPhone" };
     }
 
     const { serviceTypeId, date, startTime, patientName, patientPhone, patientNotes } = parsed.data;
@@ -127,9 +126,6 @@ export async function createBookingAction(
       const offeredOrganization = formData.get("expectedReminderOrganizationId");
       const reminderOrganizationId = reminderRequested && owner?.organizationId === offeredOrganization &&
         await isWhatsAppReminderEnabled(owner?.organizationId) ? owner.organizationId : null;
-      if (reminderOrganizationId && !normalizeReminderPhone(patientPhone)) {
-        return { ...empty, error: "Untuk pengingat WhatsApp, gunakan nomor seluler Indonesia atau nomor internasional dengan awalan +." };
-      }
       const holdMinutes = owner?.organization?.paymentHoldMinutes ?? 30;
       const paymentAmount = isPaid
         ? calculatePaymentAmount(service.price, service.dpPercentage)

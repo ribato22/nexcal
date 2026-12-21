@@ -86,7 +86,7 @@ test("two receptionists hand over WhatsApp across midnight, takeover and disconn
   const incident = (page: Page, kind: string) => page.getByRole("article").filter({ hasText: visit.patientName }).filter({ hasText: kind });
   const reminder = (page: Page) => incident(page, "Pengingat kunjungan");
   const message = (page: Page) => incident(page, "Konfirmasi reservasi");
-  async function openQueue(email: string, phone: boolean) {
+  async function signIn(email: string, phone: boolean) {
     const page = await browser.newPage({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
       isMobile: phone, hasTouch: phone, locale: "id-ID", timezoneId: "Asia/Jakarta", reducedMotion: "reduce" });
     await ignoreDevReloads(page);
@@ -95,6 +95,10 @@ test("two receptionists hand over WhatsApp across midnight, takeover and disconn
     await page.getByLabel("Kata sandi", { exact: true }).fill(password);
     await page.getByRole("button", { name: "Masuk", exact: true }).click();
     await page.waitForURL(/\/admin\//);
+    return page;
+  }
+  async function openQueue(email: string, phone: boolean) {
+    const page = await signIn(email, phone);
     await page.goto(url + "/admin/notifications");
     await page.getByRole("heading", { name: "Notifikasi WhatsApp" }).waitFor();
     await page.getByRole("link", { name: /Perlu ditinjau/ }).waitFor();
@@ -326,6 +330,85 @@ test("two receptionists hand over WhatsApp across midnight, takeover and disconn
   await detail.getByText("Penanganan WhatsApp sebelumnya", { exact: true }).click();
   await detail.getByText(staff[1 - winner].name + " mulai menangani", { exact: true }).waitFor();
   await capture(other, "visit-history");
+
+  await t.test("an ambiguous WhatsApp confirmation is held for manual follow-up without a retry or private link", async () => {
+    // Simulate a legacy booking and let the worker and database trigger open the case.
+    const at = addMinutes(startTime, 90);
+    const ambiguous = await prisma.booking.create({ data: {
+      userId: doctor.id, serviceTypeId: doctor.serviceTypes[0].id, status: "CONFIRMED",
+      date: toDatabaseDate(at), startTime: at, endTime: addMinutes(at, 30),
+      patientName: "Laras Simulasi", patientPhone: "447700900123", patientNotes: "Catatan pribadi Laras",
+    } });
+    const { dispatchNextBookingLifecycle } = await import("../src/lib/booking-lifecycle-queue");
+    const jobKey = { bookingId: ambiguous.id, channel: "whatsapp" };
+    await prisma.bookingLifecycleJob.create({ data: { ...jobKey, kind: "confirmed" } });
+    const send = t.mock.fn(async () => {});
+    const dispatch = () => dispatchNextBookingLifecycle({ whatsapp: send, calendar: async () => ({ meetingUrl: null }) }, ambiguous.id);
+    assert.equal(await dispatch(), true);
+    assert.equal(await dispatch(), false);
+    assert.equal(send.mock.callCount(), 0);
+    const held = await prisma.bookingLifecycleJob.findUniqueOrThrow({ where: { bookingId_channel: jobKey } });
+    assert.deepEqual([held.state, held.reason, held.attempts], ["attention", "invalid_phone", 1]);
+    const cases = () => prisma.whatsAppFollowUp.findMany({ where: { bookingId: ambiguous.id } });
+    const opened = await cases();
+    assert.deepEqual(opened.map(c => [c.kind, c.reason, c.reviewedAt]), [["confirmed", "invalid_phone", null]]);
+    const card = (page: Page) => page.locator("#case-" + opened[0].id);
+    const retry = /kirim ulang|coba lagi/i;
+    function assertPrivate(payload: string) {
+      for (const value of [ambiguous.patientPhone, ambiguous.patientNotes!, ambiguous.managementToken, "/booking/manage/"]) {
+        assert.ok(!payload.includes(value), "The notification queue must not expose patient contact data or management links");
+      }
+    }
+    // Check with an owner before anyone claims the case. Receptionists never
+    // have the retry control even for a normal transient delivery failure.
+    const owner = await prisma.user.create({ data: {
+      ...member, role: "OWNER", name: "Pemilik Simulasi", email: randomUUID() + "@example.invalid",
+    } });
+    const ownerPage = await signIn(owner.email, false);
+    await ownerPage.goto(url + "/admin/bookings");
+    const row = ownerPage.getByRole("row").filter({ hasText: ambiguous.patientName });
+    await row.getByText("Dikonfirmasi", { exact: true }).waitFor();
+    await row.getByText("WhatsApp ditahan. Konfirmasikan nomor pasien.", { exact: true }).waitFor();
+    assert.equal(await row.getByRole("button", { name: retry }).count(), 0);
+    await ownerPage.close();
+
+    await Promise.all(views.map(async page => {
+      await page.goto(url + "/admin/notifications?filter=message");
+      await card(page).getByText("Nomor tidak valid", { exact: true }).waitFor();
+      await card(page).getByText("Konfirmasi reservasi", { exact: true }).waitFor();
+      await card(page).getByRole("heading", { name: ambiguous.patientName }).waitFor();
+      assert.equal(await card(page).getByRole("button", { name: retry }).count(), 0);
+      assertPrivate(await page.content());
+    }));
+    const snapshot = await mobile.request.get(syncUrl + "?filter=message");
+    assert.equal(snapshot.status(), 200);
+    const body = await snapshot.text();
+    assert.ok(body.includes(opened[0].id));
+    assertPrivate(body);
+    const problem = card(mobile);
+    await problem.getByRole("button", { name: "Saya tangani" }).click();
+    await problem.getByRole("button", { name: "Tinjau" }).click();
+    assert.equal(await problem.getByRole("radio", { name: "Sudah diterima MultiWA" }).count(), 0);
+    assert.equal(await problem.getByRole("radio", { name: "Tidak perlu dikirim" }).count(), 1);
+    await problem.getByRole("radio", { name: "Ditangani di luar NexCal" }).check();
+    assert.equal(await problem.getByRole("button", { name: retry }).count(), 0);
+    await mobile.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    await capture(mobile, "invalid-number");
+    await problem.getByRole("button", { name: "Simpan hasil" }).click();
+    await problem.waitFor({ state: "hidden" });
+    await refresh(desktop);
+    await card(desktop).waitFor({ state: "hidden" });
+    await desktop.getByRole("link", { name: "Riwayat", exact: true }).click();
+    await card(desktop).getByText("Ditangani di luar NexCal", { exact: true }).waitFor();
+    await card(desktop).getByText("Nomor tidak valid", { exact: true }).waitFor();
+    assertPrivate(await desktop.content());
+    await capture(desktop, "invalid-phone-history");
+    assert.deepEqual((await cases()).map(c => [c.id, c.actorId, c.outcome]), [[opened[0].id, desk.id, "manual"]]);
+    assert.deepEqual(await prisma.bookingLifecycleJob.findMany({ where: { bookingId: ambiguous.id } }), [held]);
+    assert.equal(await dispatch(), false);
+    assert.equal(send.mock.callCount(), 0);
+  });
+
   await prisma.user.update({ where: { id: staff[1 - winner].id }, data: { deactivatedAt: new Date() } });
   const forbidden = await other.request.get(syncUrl);
   assert.equal(forbidden.status(), 403);

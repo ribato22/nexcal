@@ -37,7 +37,7 @@ test("a practitioner transfer is scoped, auditable and preserves the existing bo
   const visit = async (hour: number, practitioner = source, serviceId = practitioner.serviceTypes[0].id) => {
     const startTime = setHours(day, hour);
     return prisma.booking.create({ data: { userId: practitioner.id, serviceTypeId: serviceId, patientName: "Pasien Simulasi",
-      patientPhone: "000", date: new Date(date), startTime, endTime: addMinutes(startTime, 30),
+      patientPhone: "080000000000", date: new Date(date), startTime, endTime: addMinutes(startTime, 30),
       status: "CONFIRMED", paymentStatus: "PARTIAL", dpAmount: 175000, totalPrice: 350000 } });
   };
   const original = await visit(9);

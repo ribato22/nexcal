@@ -60,7 +60,7 @@ test("suggestions exclude external busy time, holidays and service buffers; stal
   assert.deepEqual((await getAvailableSlotsAction(display, serviceTypeId)).slots.filter(row => row.available).map(s => s.startTime), expected);
   assert.equal((await getActiveServices(provider.id))[0].dueNow, 0);
   const form = new FormData();
-  Object.entries({ serviceTypeId, patientName: "Fixture", patientPhone: "0000000000", date: display, startTime: "10:30",
+  Object.entries({ serviceTypeId, patientName: "Fixture", patientPhone: "080000000000", date: display, startTime: "10:30",
     expectedTotal: "350000", expectedDueNow: "175000" }).forEach(([key, value]) => form.set(key, value));
   const submit = () => createBookingAction({ success: false, error: null, bookingId: null, summary: null }, form);
   assert.match((await submit()).error ?? "", /biaya telah berubah/i);

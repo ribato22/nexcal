@@ -33,7 +33,7 @@ test("durable booking lifecycle coalesces changes, recovers leases and separates
     const startTime = new Date(Date.UTC(2031, 0, ++slot, 10));
     return prisma.booking.create({ data: {
       ...scope, serviceTypeId: user.serviceTypes.find(s => s.isVirtual === virtual)!.id, status,
-      date: startTime, startTime, endTime: new Date(+startTime + 1800000), patientName: "Test", patientPhone: "0000000000",
+      date: startTime, startTime, endTime: new Date(+startTime + 1800000), patientName: "Test", patientPhone: "080000000000",
       totalPrice: paid ? 350000 : 0, dpAmount: paid ? 175000 : 0, paymentGateway: paid ? "MIDTRANS" : null,
     } });
   }
@@ -175,6 +175,31 @@ test("durable booking lifecycle coalesces changes, recovers leases and separates
       await prisma.user.update({ where: { id: user.id }, data: { googleCalendarGrantId: grantId } });
     }
     assert.deepEqual(messages.map(([kind]) => kind), ["confirmed"]);
+  });
+
+  await t.test("two workers hold ambiguous destinations for one manual review before preparing a private link", async () => {
+    const { delivery, messages } = recorder();
+    for (const kind of ["received", "confirmed", "rescheduled", "cancelled"]) {
+      const visit = await create(false);
+      await prisma.booking.update({ where: { id: visit.id }, data: {
+        patientPhone: kind === "received" ? "081++2345678" : "447700900123",
+        status: kind === "received" ? "PENDING" : kind === "cancelled" ? "CANCELLED" : "CONFIRMED",
+      } });
+      const key = { bookingId: visit.id, channel: "whatsapp" };
+      await prisma.bookingLifecycleJob.upsert({
+        where: { bookingId_channel: key }, create: { ...key, kind }, update: { kind, state: "pending" },
+      });
+      await Promise.all([dispatch(delivery, visit.id), dispatch(delivery, visit.id)]);
+      await drain(delivery, visit.id);
+      assert.equal(messages.length, 0);
+      const held = await job(visit.id, "whatsapp");
+      assert.deepEqual([held.state, held.reason, held.attempts, held.sendingRevision, held.leaseId],
+        ["attention", "invalid_phone", 1, null, null]);
+      const issues = await prisma.whatsAppFollowUp.findMany({ where: { bookingId: visit.id, reviewedAt: null } });
+      assert.deepEqual(issues.map(i => [i.kind, i.reason]), [[kind, "invalid_phone"]]);
+      assert.equal(await dispatch(delivery, visit.id), false);
+      assert.deepEqual(await job(visit.id, "whatsapp"), held);
+    }
   });
 
   await t.test("only one worker sends, an ambiguous result or abandoned send enters manual review", async () => {

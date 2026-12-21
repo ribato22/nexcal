@@ -436,7 +436,7 @@ test("dashboard counts appointments by schedule and gross cash by receipt date w
     assert.ok((await getNearestSlotsAction(serviceId)).error);
     const request = new FormData();
     for (const [field, value] of Object.entries({ serviceTypeId: serviceId, date: "2026-02-02", startTime: "09:00",
-      patientName: "Pasien Simulasi", patientPhone: "0000000000" })) request.set(field, value);
+      patientName: "Pasien Simulasi", patientPhone: "080000000000" })) request.set(field, value);
     const creation = await createBookingAction({ success: false, error: null, bookingId: null, summary: null }, request);
     assert.match(creation.error ?? "", /layanan.*tidak tersedia/i);
     const unpaidPortal = await getBookingByToken(unpaid.managementToken);
