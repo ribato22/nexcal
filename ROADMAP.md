@@ -1,6 +1,6 @@
 # NexCal roadmap
 
-## 2.36.0 — self-hosted clinics
+## 2.36.1 — self-hosted clinics
 
 One installation serves one independent practice. The patient chooses a practitioner and time. Staff follow the appointment and collect its balance. The owner reviews individual receipts and gross receipts for the practice.
 

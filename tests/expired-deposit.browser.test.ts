@@ -6,7 +6,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { hash } from "bcryptjs";
-import { chromium, type Locator, type Page } from "playwright-core";
+import { chromium, type Locator, type Page, type Route } from "playwright-core";
 import { toDatabaseDate } from "../src/lib/booking-date";
 import { ignoreDevReloads } from "./fixtures/dev-reloads";
 
@@ -30,16 +30,55 @@ async function capture(page: Page, filename: string, fullPage = false) {
   await page.screenshot({ path: join(directory, filename), fullPage, animations: "disabled", style: "nextjs-portal {display:none}" });
 }
 
+async function closeFromTwoTabs(tabs: Page[], notes: string[]) {
+  const dialogs = tabs.map(tab => tab.getByRole("dialog", { name: "Detail reservasi" }));
+  const buttons = dialogs.map(dialog => dialog.getByRole("button", { name: "Tutup tanpa penerimaan" }));
+  await Promise.all(dialogs.map(async (dialog, i) => {
+    await buttons[i].waitFor();
+    assert.ok(await buttons[i].isDisabled());
+    await dialog.getByLabel("Catatan peninjauan").fill(notes[i]);
+  }));
+  // Release both server actions together, after both tabs have submitted the same deadline.
+  const pending = tabs.map(() => Promise.withResolvers<Route>());
+  const pattern = "**/admin/bookings*";
+  const gates = pending.map(({ resolve }, i) => (route: Route) => {
+    const request = route.request();
+    if (!request.headers()["next-action"] || !request.postData()?.includes(notes[i])) return route.continue();
+    resolve(route);
+  });
+  await Promise.all(tabs.map((tab, i) => tab.route(pattern, gates[i])));
+  const timer = setTimeout(() => pending.forEach(p => p.reject(Error("Expected both owner notes"))), 20_000);
+  try {
+    const [routes] = await Promise.all([Promise.all(pending.map(p => p.promise)), ...buttons.map(b => b.click())]);
+    await Promise.all(routes.map(route => route.continue()));
+  } finally {
+    clearTimeout(timer);
+    await Promise.all(tabs.map((tab, i) => tab.unroute(pattern, gates[i])));
+  }
+  const results = await Promise.all(dialogs.map(async (dialog, i) => {
+    const saved = dialog.getByRole("status").getByText(notes[i], { exact: true });
+    const conflict = dialog.getByRole("alert").filter({ hasText: "Permintaan ini sudah ditutup" });
+    await saved.or(conflict).first().waitFor();
+    return conflict.isVisible();
+  }));
+  assert.equal(results.filter(Boolean).length, 1);
+  await capture(tabs[1], "dp-dua-tab-hp.png");
+  return notes[results.indexOf(false)];
+}
+
 for (const [charged, checkedEarlier] of [[175000, false], [175000, true], [350000, false]] as const) {
   const full = charged === 350000;
   const screenshot = full ? "penuh-kedaluwarsa" : checkedEarlier ? "dp-diperiksa" : "dp-kedaluwarsa";
-  test(`returning a late ${full ? "full payment" : "deposit"}${checkedEarlier ? " after a no-receipt decision" : ""} closes the expired visit without disturbing the new patient on webhook replay`,
+  const scenario = full ? "late full payment" : checkedEarlier ? "two owner tabs close before the third missed check"
+    : "owner discovers a paid deposit before closing after three missed checks";
+  test(`${scenario} — refund and webhook replay leave the replacement patient undisturbed`,
     { timeout: 240_000 }, async t => {
     assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a disposable, migrated PostgreSQL database");
     process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
     process.env.TZ = "Asia/Jakarta";
     const { prisma } = await import("../src/lib/prisma");
     const { getAvailableSlotsAction } = await import("../src/actions/slots");
+    const { reconcileNextMidtransPayment } = await import("../src/lib/payment/midtrans-reconciliation");
     const signingKey = "expired-deposit-signature-fixture";
     const clinic = await prisma.organization.create({ data: {
       slug: randomUUID(), name: "Klinik Simulasi Melati", midtransServerKey: "SB-Mid-server-upgrade-fixture",
@@ -89,6 +128,7 @@ for (const [charged, checkedEarlier] of [[175000, false], [175000, true], [35000
       execArgv: ["--require", join(__dirname, "fixtures", "upgrade-midtrans.cjs")],
       env: { ...process.env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1", AUTH_SECRET: randomUUID(),
         NEXCAL_TEST_MIDTRANS_BOOKING: original.id, NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true",
+        NEXCAL_TEST_MIDTRANS_DANA_BOOKING: checkedEarlier ? original.id : "",
         NEXCAL_TEST_MIDTRANS_FULL_BOOKING: full ? original.id : "", NEXCAL_MIDTRANS_RECONCILIATION_DISABLED: "true",
         NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true", NEXCAL_REMINDER_DELIVERY_DISABLED: "true" },
     });
@@ -105,7 +145,8 @@ for (const [charged, checkedEarlier] of [[175000, false], [175000, true], [35000
     async function notify() {
       const response = await fetch(url + "/api/payment/callback", {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ order_id: order, status_code: "200", gross_amount: gross, signature_key: signature }),
+        body: JSON.stringify({ order_id: order, status_code: "200", gross_amount: gross, signature_key: signature,
+          ...(checkedEarlier && { payment_type: "dana", transaction_id: "DANA-STATUS-FIXTURE" }) }),
       });
       assert.equal(response.status, 200);
       assert.deepEqual(await response.json(), { status: "ok" });
@@ -114,7 +155,8 @@ for (const [charged, checkedEarlier] of [[175000, false], [175000, true], [35000
       ? { executablePath: process.env.NEXCAL_BROWSER_EXECUTABLE } : { channel: "chrome" });
     t.after(() => browser.close());
     const options = { timezoneId: "Asia/Jakarta", locale: "id-ID", reducedMotion: "reduce" } as const;
-    const page = await browser.newPage({ ...options, viewport: { width: 1440, height: 960 } });
+    const ownerContext = await browser.newContext({ ...options, viewport: { width: 1440, height: 960 } });
+    const page = await ownerContext.newPage();
     const patient = await browser.newPage({ ...options, viewport: { width: 390, height: 844 } });
     await Promise.all([page, patient].map(ignoreDevReloads));
     async function login(tab: Page, user: typeof owner) {
@@ -140,7 +182,11 @@ for (const [charged, checkedEarlier] of [[175000, false], [175000, true], [35000
       await desk.close();
     }
     // Reading availability runs the real expiry sweep before the second patient books.
-    await prisma.booking.update({ where: { id: original.id }, data: { paymentDueAt: new Date(Date.now() - 60000) } });
+    const hour = 3600000;
+    await prisma.booking.update({ where: { id: original.id }, data: {
+      paymentDueAt: new Date(Date.now() - 30 * hour),
+      midtransNextCheckAt: full ? null : new Date(Date.now() - 29 * hour),
+    } });
     assert.deepEqual(await available(), ["09:00", "09:30"]);
     const expired = await read();
     assert.deepEqual([expired.status, expired.paymentStatus, expired.paymentUrl], ["CANCELLED", "FAILED", null]);
@@ -154,10 +200,34 @@ for (const [charged, checkedEarlier] of [[175000, false], [175000, true], [35000
       assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: replacement.id } }), 0);
     }
     await checkSlot();
+    // Simulate a 30-hour outage. Only advance the worker's lease, preserving the booking revision.
+    async function missedCheck(attempt: number, review: boolean) {
+      if (attempt > 1) {
+        const moved = await prisma.$executeRaw`UPDATE bookings SET midtrans_next_check_at = CURRENT_TIMESTAMP
+          WHERE id = ${original.id} AND midtrans_next_check_at IS NOT NULL`;
+        assert.equal(moved, 1);
+      }
+      const gateway = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 404 }));
+      try {
+        assert.equal(await reconcileNextMidtransPayment(), true);
+        assert.equal(gateway.mock.callCount(), 1);
+      } finally { gateway.mock.restore(); }
+      const check = await prisma.midtransRecoveryCheck.findUniqueOrThrow({
+        where: { bookingId_attempt: { bookingId: original.id, attempt } },
+      });
+      assert.deepEqual([check.outcome, check.needsReview], ["NOT_FOUND", review], "missed check " + attempt);
+    }
+    if (!full) {
+      await missedCheck(1, false);
+      if (!checkedEarlier) {
+        await missedCheck(2, false);
+        await missedCheck(3, true);
+      }
+    }
     await login(page, owner);
     const detail = page.getByRole("dialog", { name: "Detail reservasi" });
     const task = page.locator(`a[href="${visit}"]`);
-    const earlierNote = "Mutasi dan riwayat Midtrans belum menunjukkan pembayaran.";
+    let earlierNote = "Mutasi dan riwayat Midtrans belum menunjukkan pembayaran.";
     async function checkTask(open: boolean) {
       await page.goto(url + "/admin/today");
       await page.getByRole("heading", { name: "Tindak lanjut" }).waitFor();
@@ -181,24 +251,61 @@ for (const [charged, checkedEarlier] of [[175000, false], [175000, true], [35000
       await detail.getByRole("heading", { name: original.patientName }).waitFor();
       await checkSlot();
       if (checkedEarlier) {
-        const finish = detail.getByRole("button", { name: "Tutup tanpa penerimaan" });
-        assert.ok(await finish.isDisabled());
-        await detail.getByLabel("Catatan peninjauan").fill(earlierNote);
-        await finish.click();
-        await detail.getByText(earlierNote, { exact: true }).waitFor();
+        const second = await page.context().newPage();
+        await ignoreDevReloads(second);
+        await second.setViewportSize({ width: 390, height: 844 });
+        await second.goto(url + visit);
+        earlierNote = await closeFromTwoTabs([page, second], [earlierNote, "Mutasi rekening dan DANA belum mencatat DP."]);
+        await second.close();
         await checkTask(false);
+        await missedCheck(2, false);
+        await missedCheck(3, false);
+        await checkTask(false);
+        await page.goto(url + "/admin/dashboard");
+        await page.getByRole("link", { name: "Tinjau pembayaran", exact: true }).click();
+        await page.getByText("0 reservasi", { exact: true }).waitFor();
+        await page.goto(url + visit);
+        await detail.getByText(earlierNote, { exact: true }).waitFor();
+        await detail.getByText("Permintaan cek DP ditutup", { exact: true }).waitFor();
+        assert.equal(await detail.getByRole("button", { name: "Tutup tanpa penerimaan" }).count(), 0);
+        await detail.getByText("Riwayat pemeriksaan otomatis", { exact: true }).click();
+        await detail.getByText("Pemeriksaan 3 · Transaksi belum ditemukan", { exact: true }).scrollIntoViewIfNeeded();
+        await capture(page, "dp-ditutup-cek-ketiga.png");
         await checkSlot();
         const checked = await read();
         assert.deepEqual(checked.receipts, []);
-        assert.equal(checked.depositReviewRequest?.decisions.length, 1);
+        assert.deepEqual(checked.depositReviewRequest?.decisions.map(d => [d.reviewedById, d.deadline, d.note]),
+          [[owner.id, expired.paymentDueAt, earlierNote]]);
+        // The DANA transaction now arrives by ID despite the three missing order lookups.
+        await notify();
+      } else {
+        // The server fixture now reports settlement. No notification or manual check has run.
+        await detail.getByLabel("Catatan peninjauan").fill(earlierNote);
+        await detail.getByRole("button", { name: "Tutup tanpa penerimaan" }).click();
+        await detail.getByText("Perlu rekonsiliasi", { exact: true }).waitFor();
+        await detail.getByRole("alert").filter({ hasText: "DP tercatat" }).waitFor();
+        assert.equal(await detail.getByRole("button", { name: "Tutup tanpa penerimaan" }).count(), 0);
+        const paid = await read();
+        assert.deepEqual(paid.receipts.map(r => [r.source, r.amount]), [["MIDTRANS", charged]]);
+        assert.deepEqual(paid.depositReviewRequest?.decisions, []);
+        await detail.getByRole("heading", { name: "Peninjauan DP terlambat" }).waitFor();
+        await detail.getByRole("heading", { name: original.patientName }).scrollIntoViewIfNeeded();
+        await capture(page, "dp-ditemukan-sebelum-tutup.png");
       }
-    }
-    await notify();
+    } else await notify();
     const received = await read();
     assert.deepEqual([received.status, received.paymentStatus, received.midtransReviewReason], ["CANCELLED", "REVIEW", "EXPIRED_DEPOSIT"]);
     assert.deepEqual(received.receipts.map(r => [r.source, r.amount, r.refunds]), [["MIDTRANS", charged, []]]);
     await checkSlot();
-    if (!full) await checkTask(true);
+    if (!full) {
+      await checkTask(true);
+      await Promise.all([notify(), notify()]);
+      assert.deepEqual(await read(), received);
+      await checkSlot();
+      await checkTask(true);
+      await page.goto(url + "/admin/dashboard");
+      await page.getByRole("link", { name: "Tinjau pembayaran (1)", exact: true }).waitFor();
+    }
     let patientLoads = 0;
     patient.on("load", () => { patientLoads++; });
     await patient.goto(url + "/booking/manage/" + original.managementToken);

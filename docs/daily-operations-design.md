@@ -31,6 +31,10 @@ Reservasi kedaluwarsa melepaskan slot. Jika resepsionis sudah menandai DP, satu 
 | DP masuk terlambat | Buka **Penerimaan dan pengembalian**. Setelah benar-benar mengembalikan uang, catat pengembalian pada kuitansi Midtrans asal. Mencatat pengembalian di NexCal tidak mengirim uang. |
 | Seluruh DP sudah dikembalikan | Pastikan bruto Rp175.000, pengembalian Rp175.000, dan penerimaan bersih Rp0. Di detail reservasi awal, isi **Catatan peninjauan** lalu pilih **Tutup peninjauan**. Tugas hilang setelah penutupan dan reservasi tetap dibatalkan. |
 
+Saat pemilik memilih **Tutup tanpa penerimaan**, NexCal mengecek ulang pesanan Midtrans jika tautan sudah diterbitkan. Jika DP terverifikasi, NexCal mencatat satu kuitansi dan menampilkan **Peninjauan DP terlambat**. Pembayaran yang masih diproses, sengketa, pengembalian dari Midtrans, atau kegagalan verifikasi membuat tugas tetap terbuka.
+
+Jika dua tab menutup tugas yang sama, catatan pertama yang tersimpan tetap berlaku. Pemeriksaan otomatis berikutnya tetap terlihat dalam riwayat. Jika ketiga pemeriksaan tidak menemukan transaksi, tugas yang sudah ditutup tetap hilang dari **Hari ini** dan **Tinjau pembayaran**.
+
 Jika DP pertama masuk setelah keputusan **Tutup tanpa penerimaan**, tugas muncul kembali untuk menangani uang yang baru tercatat. Webhook ulang untuk kuitansi yang sudah dikembalikan dan ditutup tidak membuka tugas lagi. Jika pembayaran dibuka kembali untuk reservasi yang sama dengan batas baru, keputusan lama tetap tersimpan dan tidak menutup pemeriksaan baru.
 
 ## Prototipe latihan tanpa server
