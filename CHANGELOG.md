@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.36.1
+
+- Saat pemilik menutup permintaan cek DP dari resepsionis, NexCal memeriksa ulang pesanan Midtrans yang sudah dibuat. Jika DP sudah masuk, satu kuitansi tercatat dan kasus tetap terbuka untuk peninjauan.
+- Dua tab pemilik hanya bisa menyimpan satu keputusan untuk tenggat yang sama. Pemeriksaan otomatis ketiga yang tidak menemukan transaksi tetap masuk riwayat tanpa memunculkan tugas yang sudah ditutup.
+- Tanpa migrasi database. Jika tugas lama telanjur muncul lagi di v2.36.0, gunakan [Cek status Midtrans](https://github.com/ribato22/nexcal/blob/v2.36.1/docs/upgrades.md#upgrade-from-2360-to-2361) pada pesanan asal.
+
 ## 2.36.0
 
 - Pemilik kini bisa memilih **Tutup tanpa penerimaan** untuk DP kedaluwarsa yang tidak ditemukan setelah pemeriksaan otomatis, meski resepsionis tidak membuat permintaan. Periksa transaksi dan mutasi terlebih dahulu. NexCal mewajibkan catatan dan mengecek ulang pesanan sebelum menyimpan keputusan.

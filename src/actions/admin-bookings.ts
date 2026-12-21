@@ -18,7 +18,7 @@ import { openDepositRequest, ownerPaymentReviewFilter, pastDepositDeadline, paym
 import { checkoutOptions, missingMidtransCheckoutFilter, openBookingCheckout, ownerMidtransBookingFilter } from "@/lib/payment/booking-checkout";
 import { CalendarFeedError } from "@/lib/calendar-feed";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
-import { canCloseOverpayment, closeExpiredDeposit, closeMidtransRecovery, closeOverpayment, closeUnpaidDeposit, expiredDepositState, recoveryDeadline, recoveryHistory, reviewReceipts } from "@/lib/payment/overpayment";
+import { canCloseOverpayment, clearReopenedDeskCheck, closeExpiredDeposit, closeMidtransRecovery, closeOverpayment, closeUnpaidDeposit, DepositReceivedError, expiredDepositState, recoveryDeadline, recoveryHistory, reviewReceipts } from "@/lib/payment/overpayment";
 import { applyMidtransStatus, PaymentActionError, recordCashBalance, recordMidtransPayment, reconcileLegacyPayment, totalReceived, type LegacyDecision } from "@/lib/payment/receipts";
 
 // ============================================================
@@ -416,7 +416,7 @@ export async function checkMidtransStatusAction(bookingId: string, danaTransacti
     }
     const where = ownerMidtransBookingFilter(bookingId, ownerId);
     const booking = await prisma.booking.findFirst({ where,
-      select: { totalPrice: true, dpAmount: true, user: { select: { organizationId: true } } },
+      select: { totalPrice: true, dpAmount: true, paymentDueAt: true, paymentRefId: true, user: { select: { organizationId: true } } },
     });
     if (!booking) return { success: false, error: "Reservasi Midtrans tidak ditemukan atau akses pemilik diperlukan." };
     const organizationId = booking.user.organizationId;
@@ -427,6 +427,10 @@ export async function checkMidtransStatusAction(bookingId: string, danaTransacti
     let message: string;
     switch (checked.status) {
       case "NOT_FOUND":
+        if (danaTransactionId === undefined && await clearReopenedDeskCheck(bookingId, ownerId, booking)) {
+          message = "Transaksi tetap tidak ditemukan. Keputusan pemilik sebelumnya berlaku. Tanda pemeriksaan ulang dihapus.";
+          break;
+        }
         return { success: false, canCheckDana: true, error: "Transaksi belum ditemukan di Midtrans. Periksa riwayat transaksi atau coba lagi setelah pasien membayar." };
       case "REJECTED":
       case "IGNORED":
@@ -600,18 +604,25 @@ export async function closeUnpaidDepositAction(bookingId: string, deadline: stri
 }
 
 async function closeReviewAction(bookingId: string, note: string, close: typeof closeOverpayment): Promise<
-  { success: true; booking: BookingWithService } | { success: false; error: string }
+  { success: true; booking: BookingWithService } | { success: false; error: string; booking?: BookingWithService }
 > {
   try {
     const ownerId = (await auth())?.user?.id;
     if (!ownerId) return { success: false, error: "Masuk sebagai pemilik untuk menutup peninjauan." };
-    await close(bookingId, ownerId, note);
+    let paymentNotice: string | undefined;
+    try {
+      await close(bookingId, ownerId, note);
+    } catch (error) {
+      if (!(error instanceof DepositReceivedError)) throw error;
+      paymentNotice = error.message;
+    }
     revalidatePath("/admin/today");
     revalidatePath("/admin/bookings");
     revalidatePath("/admin/dashboard");
     revalidatePath("/admin/reports");
     const [booking] = await findBookingRows(ownerMidtransBookingFilter(bookingId, ownerId), "asc", "OWNER", ownerId);
     if (!booking) return { success: false, error: "Akses reservasi berubah. Muat ulang daftar reservasi." };
+    if (paymentNotice) return { success: false, error: paymentNotice, booking };
     return { success: true, booking };
   } catch (error) {
     return { success: false, error: error instanceof PaymentActionError ? error.message :

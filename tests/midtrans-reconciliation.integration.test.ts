@@ -171,12 +171,97 @@ test("recover a missing Midtrans notification without racing another worker, the
     where: { bookingId }, orderBy: { attempt: "asc" },
   });
 
-  await t.test("an owner decision cannot hide a late DP before, during or after closure", async () => {
-    const { closeMidtransRecovery } = await import("../src/lib/payment/overpayment");
+  const { closeMidtransRecovery, closeUnpaidDeposit } = await import("../src/lib/payment/overpayment");
+  const deskRequest = (bookingId: string) => prisma.depositReviewRequest.create({ data: {
+    bookingId, organizationId: clinic.id, requestedByName: "Resepsionis",
+  } });
+
+  await t.test("only a matching desk decision resolves an inconclusive third attempt, including a crash", async () => {
+    for (const outcome of ["NOT_FOUND", "INTERRUPTED", "UNAVAILABLE", "PENDING", "new window", "PAID"]) {
+      const visit = await missedCheckout();
+      const { id } = visit;
+      await deskRequest(id);
+      await expireDepositHolds(prisma, scope);
+      for (const attempt of [1, 2]) {
+        if (attempt === 2) await due(id);
+        http.mock.mockImplementationOnce(async () => new Response(null, { status: 404 }));
+        assert.ok(await reconcileNextMidtransPayment());
+      }
+      http.mock.mockImplementationOnce(async () => new Response(null, { status: 404 }));
+      await closeUnpaidDeposit(id, owner.id, "Mutasi diperiksa", visit.paymentDueAt!.toISOString());
+      const decision = await prisma.depositRequestDecision.findFirstOrThrow({ where: { bookingId: id } });
+      await due(id);
+      if (outcome === "INTERRUPTED") {
+        await prisma.midtransRecoveryCheck.create({ data: { bookingId: id, attempt: 3, scheduledFor: past } });
+      } else {
+        if (outcome === "new window") await prisma.booking.update({ where: { id },
+          data: { paymentDueAt: new Date(+visit.paymentDueAt! + 60000) } });
+        http.mock.mockImplementationOnce(async () => {
+          if (outcome === "PENDING") return Response.json({ order_id: "NEXCAL-" + id, status_code: "201",
+            transaction_status: "pending", payment_type: "bank_transfer", gross_amount: "175000.00", currency: "IDR" });
+          if (outcome === "PAID") return settlement(id);
+          return new Response(null, { status: outcome === "UNAVAILABLE" ? 503 : 404 });
+        });
+      }
+      assert.ok(await reconcileNextMidtransPayment());
+      const last = (await history(id))[2];
+      assert.deepEqual([last.outcome, last.needsReview], [outcome === "new window" ? "NOT_FOUND" : outcome,
+        ["PENDING", "new window"].includes(outcome)]);
+      assert.deepEqual(await prisma.depositRequestDecision.findMany({ where: { bookingId: id } }), [decision]);
+      assert.equal((await read(id)).midtransNextCheckAt, null);
+      assert.deepEqual((await read(id)).receipts.map(r => r.amount), outcome === "PAID" ? [175000] : []);
+    }
+  });
+
+  await t.test("an owner can finish while the third check is waiting for Midtrans", async () => {
+    const { id, paymentDueAt } = await missedCheckout();
+    await deskRequest(id);
+    await expireDepositHolds(prisma, scope);
+    await prisma.midtransRecoveryCheck.createMany({ data: [1, 2].map(attempt => ({
+      bookingId: id, attempt, scheduledFor: past, finishedAt: past, outcome: "NOT_FOUND",
+    })) });
+    const started = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    http.mock.mockImplementationOnce(async () => {
+      started.resolve();
+      return response.promise;
+    });
+    const worker = reconcileNextMidtransPayment();
+    try {
+      await Promise.race([started.promise, worker.then(() => assert.fail("worker skipped the third lookup"))]);
+      http.mock.mockImplementationOnce(async () => new Response(null, { status: 404 }));
+      await closeUnpaidDeposit(id, owner.id, "Tidak ditemukan di mutasi.", paymentDueAt!.toISOString());
+    } finally {
+      response.resolve(new Response(null, { status: 404 }));
+      await worker;
+    }
+    const last = (await history(id))[2];
+    assert.deepEqual([last.outcome, last.needsReview], ["NOT_FOUND", false]);
+    assert.equal(await prisma.depositRequestDecision.count({ where: { bookingId: id } }), 1);
+  });
+
+  await t.test("a previous pending response cannot be dismissed as three missing orders", async () => {
+    const { id, paymentDueAt } = await missedCheckout();
+    await deskRequest(id);
+    await expireDepositHolds(prisma, scope);
+    await prisma.booking.update({ where: { id }, data: { midtransNextCheckAt: null } });
+    await prisma.midtransRecoveryCheck.createMany({ data: [1, 2, 3].map(attempt => ({
+      bookingId: id, attempt, scheduledFor: past, finishedAt: past,
+      outcome: attempt === 1 ? "PENDING" : "NOT_FOUND", needsReview: attempt === 3,
+    })) });
+    http.mock.mockImplementationOnce(async () => new Response(null, { status: 404 }));
+    await assert.rejects(closeUnpaidDeposit(id, owner.id, "Mutasi diperiksa", paymentDueAt!.toISOString()), /tetap terbuka/);
+    assert.equal((await history(id))[2].needsReview, true);
+    assert.equal(await prisma.depositRequestDecision.count({ where: { bookingId: id } }), 0);
+  });
+
+  for (const desk of [false, true]) await t.test(
+    `a ${desk ? "desk" : "recovery"} decision cannot hide a late DP before, during or after closure`, async () => {
     const { ownerPaymentReviewFilter } = await import("../src/lib/payment/deposit-hold");
     for (const when of ["during", "after", "fresh lookup", "other tab"]) {
       const visit = await missedCheckout();
       const { id } = visit;
+      if (desk) await deskRequest(id);
       await expireDepositHolds(prisma, scope);
       const replacement = await prisma.booking.create({ data: {
         ...scope, serviceTypeId: service.id, startTime: visit.startTime, endTime: visit.endTime, date: visit.date,
@@ -188,7 +273,7 @@ test("recover a missing Midtrans notification without racing another worker, the
         assert.equal(await reconcileNextMidtransPayment(), true);
       }
       assert.equal((await history(id))[2].needsReview, true);
-      const close = () => closeMidtransRecovery(id, owner.id, "Tidak ditemukan di mutasi.", visit.paymentDueAt!.toISOString());
+      const close = () => (desk ? closeUnpaidDeposit : closeMidtransRecovery)(id, owner.id, "Tidak ditemukan di mutasi.", visit.paymentDueAt!.toISOString());
       const pay = () => recordMidtransPayment(id, 175000, new Date());
       const requested = Promise.withResolvers<void>();
       const response = Promise.withResolvers<Response>();
@@ -197,7 +282,7 @@ test("recover a missing Midtrans notification without racing another worker, the
         return response.promise;
       });
       const closing = close();
-      await requested.promise;
+      await Promise.race([requested.promise, closing.then(() => assert.fail("closed without checking Midtrans"))]);
       if (when === "during") await pay();
       if (when === "other tab") {
         // The other tab finishes before the in-flight settlement. No webhook follows.
@@ -216,7 +301,9 @@ test("recover a missing Midtrans notification without racing another worker, the
         assert.equal((await read(id)).receipts.length, 1);
       }
       const decisions = await history(id);
-      assert.equal(decisions.filter(row => row.reviewedAt).length, ["after", "other tab"].includes(when) ? 1 : 0);
+      const expected = ["after", "other tab"].includes(when) ? 1 : 0;
+      assert.equal(decisions.filter(row => row.reviewedAt).length, desk ? 0 : expected);
+      assert.equal(await prisma.depositRequestDecision.count({ where: { bookingId: id } }), desk ? expected : 0);
       assert.deepEqual(decisions.map(row => row.outcome), ["NOT_FOUND", "NOT_FOUND", "NOT_FOUND"]);
       await Promise.all([pay(), pay(), pay()]);
       await assert.rejects(close());
@@ -315,6 +402,15 @@ test("recover a missing Midtrans notification without racing another worker, the
     await reconcileNextMidtransPayment();
     assert.deepEqual((await history(id)).map(c => c.outcome), ["INTERRUPTED", "UNAVAILABLE", "PAID"]);
     assert.equal((await read(id)).receipts.length, 1);
+  });
+
+  await t.test("a cleared checkout cannot get stuck or be escalated on a worker restart", async () => {
+    const { id } = await missedCheckout();
+    await prisma.midtransRecoveryCheck.create({ data: { bookingId: id, attempt: 3, scheduledFor: past } });
+    await prisma.booking.update({ where: { id }, data: { paymentRefId: null } });
+    assert.ok(await reconcileNextMidtransPayment());
+    const [last] = await history(id);
+    assert.deepEqual([last.outcome, last.needsReview, (await read(id)).midtransNextCheckAt], ["INTERRUPTED", false, null]);
   });
 
   await t.test("an interrupted final attempt goes to the owner instead of issuing a fourth lookup", async () => {

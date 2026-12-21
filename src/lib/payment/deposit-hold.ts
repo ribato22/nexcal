@@ -2,6 +2,10 @@ import type { Booking, Prisma } from "@prisma/client";
 
 export const paymentExpiredReason = "Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.";
 
+// Only these outcomes carry no evidence of a transaction. A pending payment,
+// dispute or refund always deserves its own review, even after a desk decision.
+export const inconclusiveOutcomes = ["NOT_FOUND", "UNAVAILABLE", "INTERRUPTED"];
+
 // An inconclusive check is an owner task, not proof of a payment or a reason to hold a slot.
 export const ownerPaymentReviewFilter = {
   OR: [{ paymentStatus: "REVIEW" }, { midtransRecoveryChecks: { some: { needsReview: true } } }],

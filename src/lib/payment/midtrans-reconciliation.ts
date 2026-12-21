@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
+import { inconclusiveOutcomes } from "./deposit-hold";
 import { MidtransProvider } from "./midtrans";
 import { postMidtransPayment, recordMidtransPayment } from "./receipts";
 
@@ -9,6 +10,7 @@ type DueCheck = {
   organizationId: string | null;
   amount: number;
   eligible: boolean;
+  deadline: Date;
   scheduledFor: Date;
   missed: boolean;
   nextRegularCheck: Date | null;
@@ -29,14 +31,31 @@ async function schedule(tx: Prisma.TransactionClient, id: string, next: Date | n
   await tx.$executeRaw`UPDATE bookings SET midtrans_next_check_at = ${next} WHERE id = ${id}`;
 }
 
+// Read after acquiring the booking lock, so even a decision committed while
+// the last lookup was in flight is visible. Never suppress an actual payment.
+async function alreadyReviewed(tx: Prisma.TransactionClient, check: DueCheck) {
+  if (!check.organizationId) return false;
+  const decision = await tx.depositRequestDecision.findFirst({
+    where: {
+      bookingId: check.id, deadline: check.deadline,
+      request: { organizationId: check.organizationId, booking: {
+        receipts: { none: {} },
+        midtransRecoveryChecks: { every: { outcome: { in: [...inconclusiveOutcomes, "CHECKING"] } } },
+      } },
+    },
+    select: { bookingId: true },
+  });
+  return !!decision;
+}
+
 // Reserve the next retry before releasing the booking lock for network I/O.
 // Only missed polls within the original window qualify, never a normal
 // end-of-window cleanup, a completed payment or an unscheduled old order.
 async function claim(tx: Prisma.TransactionClient) {
   const [check] = await tx.$queryRaw<DueCheck[]>`
     SELECT b.id, b.payment_ref_id AS "paymentRefId", u.organization_id AS "organizationId",
-      COALESCE(NULLIF(b.dp_amount, 0), b.total_price) AS amount, (${eligible}) AS eligible,
-      b.midtrans_next_check_at AS "scheduledFor",
+      COALESCE(NULLIF(b.dp_amount, 0), b.total_price) AS amount, (${eligible}) IS TRUE AS eligible,
+      b.payment_due_at AS deadline, b.midtrans_next_check_at AS "scheduledFor",
       b.midtrans_next_check_at < b.payment_due_at + interval '24 hours' AS missed,
       CASE WHEN b.payment_due_at > CURRENT_TIMESTAMP - interval '24 hours' THEN
         CURRENT_TIMESTAMP + CASE
@@ -58,9 +77,10 @@ async function claim(tx: Prisma.TransactionClient) {
   });
   if (previous?.outcome === "CHECKING") {
     // A crash left the last lookup unfinished. Count it against the retry budget.
+    const needsReview = check.eligible && previous.attempt === maxAttempts && !await alreadyReviewed(tx, check);
     await tx.midtransRecoveryCheck.update({
       where: { bookingId_attempt: { bookingId: check.id, attempt: previous.attempt } },
-      data: { outcome: "INTERRUPTED", finishedAt: new Date(), needsReview: Boolean(check.eligible && previous.attempt === maxAttempts) },
+      data: { outcome: "INTERRUPTED", finishedAt: new Date(), needsReview },
     });
   }
   const attempt = (previous?.attempt ?? 0) + 1;
@@ -81,12 +101,13 @@ async function finishRecovery(tx: Prisma.TransactionClient, check: DueCheck, att
     SELECT (${eligible} AND b.midtrans_next_check_at IS NOT NULL
       AND b.payment_ref_id = ${check.paymentRefId} AND u.organization_id IS NOT DISTINCT FROM ${check.organizationId}
       AND COALESCE(NULLIF(b.dp_amount, 0), b.total_price) = ${check.amount}
-      AND b.payment_due_at <= CURRENT_TIMESTAMP - interval '24 hours') IS TRUE AS matches
+      AND b.payment_due_at = ${check.deadline} AND b.payment_due_at <= CURRENT_TIMESTAMP - interval '24 hours') IS TRUE AS matches
     FROM bookings b JOIN users u ON u.id = b.user_id WHERE b.id = ${check.id} FOR UPDATE OF b`;
   if (!current) return;
   const uncertain = ["UNAVAILABLE", "NOT_FOUND", "PENDING", "IGNORED", "REJECTED"].includes(result.status);
   const retry = uncertain && attempt < maxAttempts;
-  const needsReview = current.matches && !retry && (uncertain || result.status === "REVIEW" || result.status === "REFUND_NOTICE");
+  const needsReview = current.matches && !retry && (uncertain || result.status === "REVIEW" || result.status === "REFUND_NOTICE") &&
+    !(inconclusiveOutcomes.includes(result.status) && await alreadyReviewed(tx, check));
   const updated = await tx.midtransRecoveryCheck.updateMany({
     where: { bookingId: check.id, attempt, outcome: "CHECKING" },
     data: { outcome: current.matches ? result.status : "SUPERSEDED", finishedAt: new Date(), needsReview },

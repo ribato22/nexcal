@@ -22,14 +22,15 @@ test("one owner request survives a shift change and ends on receipt without gran
   loader.cache[path] = mock;
   t.after(() => { if (previous) loader.cache[path] = previous; else delete loader.cache[path]; });
   t.mock.method(nextCache, "revalidatePath", () => {});
-  const { getBookings, requestDepositReviewAction, closeUnpaidDepositAction, updateBookingStatus } =
+  const { getBookings, requestDepositReviewAction, closeUnpaidDepositAction, checkMidtransStatusAction, updateBookingStatus } =
     await import("../src/actions/admin-bookings");
   const { readDeskToday } = await import("../src/lib/desk-today");
   const { applyMidtransStatus, recordMidtransPayment } = await import("../src/lib/payment/receipts");
   const { expireDepositHolds } = await import("../src/lib/payment/deposit-hold");
   const { prisma } = await import("../src/lib/prisma");
+  const gateway = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 404 }));
   const [clinic, other] = await Promise.all(["Melati", "Mawar"].map(name =>
-    prisma.organization.create({ data: { name, slug: randomUUID() } })));
+    prisma.organization.create({ data: { name, slug: randomUUID(), midtransServerKey: "SB-Mid-server-deposit-request" } })));
   const members = { organizationId: { in: [clinic.id, other.id] } };
   t.after(async () => {
     try {
@@ -125,6 +126,15 @@ test("one owner request survives a shift change and ends on receipt without gran
   for (const actor of [a, b, doctor, outsider]) assert.equal((await session.run(actor, () => close())).success, false);
   assert.equal((await session.run(owner, () => close("   "))).success, false);
   assert.equal((await session.run(owner, () => close("Salah", now.toISOString()))).success, false);
+  assert.equal(gateway.mock.callCount(), 0);
+  for (const status of ["unavailable", "pending", "refund", "chargeback", "settlement"]) {
+    gateway.mock.mockImplementationOnce(async () => status === "unavailable" ? new Response(null, { status: 503 }) :
+      Response.json({ order_id: "NEXCAL-" + visit.id, status_code: "200", transaction_status: status,
+        currency: "IDR", payment_type: "bank_transfer", gross_amount: status === "settlement" ? "123.00" : "175000.00" }));
+    assert.equal((await session.run(owner, () => close())).success, false, status);
+    assert.equal(await prisma.depositRequestDecision.count({ where }), 0);
+    assert.equal((await session.run(owner, detail)).depositReviewRequest?.state, "expired");
+  }
   const decisions = await Promise.all(["Mutasi diperiksa", "Tidak ada transaksi"].map(note =>
     session.run(owner, () => close(note))));
   assert.equal(decisions.filter(result => result.success).length, 1);
@@ -135,6 +145,22 @@ test("one owner request survives a shift change and ends on receipt without gran
   assert.equal((await session.run(b, detail)).depositReviewRequest?.noReceiptDecision, undefined);
   assert.deepEqual((await session.run(owner, readDeskToday))?.depositTasks, []);
   assert.equal(await prisma.paymentReceipt.count({ where }), 0);
+  // A 2.36.0 worker could already have flagged the third miss after closure.
+  // Only a fresh lookup of this order can clear the stale flag, never an unrelated DANA ID.
+  const oldDecision = await prisma.depositRequestDecision.findFirstOrThrow({ where });
+  await prisma.midtransRecoveryCheck.createMany({ data: [1, 2, 3].map(attempt => ({
+    ...where, attempt, scheduledFor: now, finishedAt: new Date(+oldDecision.reviewedAt + attempt * 60000),
+    outcome: "NOT_FOUND", needsReview: attempt === 3,
+  })) });
+  const queued = () => session.run(owner, async () => (await getBookings({ visitId: visit.id, reviewOnly: true })).total);
+  assert.equal(await queued(), 1);
+  assert.equal((await session.run(owner, () => checkMidtransStatusAction(visit.id, "other-dana-id"))).success, false);
+  assert.equal(await queued(), 1);
+  assert.equal((await session.run(owner, () => checkMidtransStatusAction(visit.id))).success, true);
+  assert.equal(await queued(), 0);
+  assert.deepEqual(await prisma.depositRequestDecision.findMany({ where }), [oldDecision]);
+  assert.equal(await prisma.paymentReceipt.count({ where }), 0);
+
   // A new checkout window on the same booking must not inherit the prior decision.
   await prisma.booking.update({ where: { id: visit.id }, data: { paymentDueAt: addMinutes(now, 30),
     status: "PENDING", paymentStatus: "UNPAID", cancelReason: null, paymentExpiredAt: null } });
@@ -167,7 +193,9 @@ test("one owner request survives a shift change and ends on receipt without gran
     bookingId: later.id, attempt: 3, scheduledFor: now, finishedAt: now, outcome: "NOT_FOUND", needsReview: true,
   } });
   const decide = () => closeUnpaidDepositAction(later.id, later.paymentDueAt!.toISOString(), "Bukti belum ditemukan");
+  const calls = gateway.mock.callCount();
   assert.equal((await session.run(owner, decide)).success, true);
+  assert.equal(gateway.mock.callCount(), calls, "no checkout was issued");
   assert.deepEqual(await prisma.midtransRecoveryCheck.findFirst({ where: { bookingId: later.id } }),
     { ...recovery, needsReview: false });
   assert.deepEqual((await session.run(owner, readDeskToday))?.depositTasks, []);

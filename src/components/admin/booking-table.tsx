@@ -241,7 +241,7 @@ function MidtransStatusCheck({ booking, keepInDetail }: {
   </form>;
 }
 
-type KeepInDetail = (row: BookingWithService, reviewError?: string) => void;
+type KeepInDetail = (row: BookingWithService | string, reviewError?: string) => void;
 
 function PaymentReview({ booking, timeZone, keepInDetail }: {
   booking: BookingWithService; timeZone: string; keepInDetail: KeepInDetail;
@@ -270,9 +270,9 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
         const closeUnpaid = recoveryDeadline ? closeMidtransRecoveryAction : closeUnpaidDepositAction;
         const result = deadline ? await closeUnpaid(booking.id, deadline, trimmed) : await close(booking.id, trimmed);
         if (result.success) keepInDetail(result.booking);
-        else keepInDetail(booking, result.error);
+        else keepInDetail(result.booking ?? booking.id, result.error);
       } catch {
-        keepInDetail(booking, "Hasil peninjauan belum diterima. Periksa status pembayaran sebelum mencoba lagi.");
+        keepInDetail(booking.id, "Hasil peninjauan belum diterima. Periksa status pembayaran sebelum mencoba lagi.");
       }
       router.refresh();
     });
@@ -308,7 +308,7 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
         </label>
         <p id={hintId}>Catatan wajib diisi, maksimal 500 karakter. {recoveryDeadline
           ? "Saldo dan jadwal tetap. Jika DP masuk kemudian, reservasi muncul lagi di Tinjau pembayaran." : deadline
-          ? "Saldo dan jadwal tetap. Jika DP masuk kemudian, tugas akan muncul kembali." : expired
+          ? "Jika tautan sudah dibuat, NexCal mengecek Midtrans sebelum menutup. DP yang masuk tetap ditampilkan untuk ditinjau." : expired
           ? "Seluruh dana sudah dikembalikan. Reservasi tetap dibatalkan setelah peninjauan ditutup."
           : "Setelah ditutup, pembayaran ditandai lunas."}</p>
         <button type="submit" className="ops-primary" disabled={pending || !note.trim()}>
@@ -872,11 +872,11 @@ export function BookingTable({ bookings, role, timeZone, reminderAttention, miss
   // Payment updates can move the open booking out of a filtered list.
   const selected = detail && (bookings.find(b => b.id === detail.id) ?? (role === "OWNER" ? detail.checked : undefined));
   const reviewError = detail?.reviewError;
-  function keepCheckedInDetail(row: BookingWithService, error?: string) {
-    // A rejected review must not retain an outdated booking if a second owner closed it.
-    setDetail(current => current?.id !== row.id ? current : error
-      ? { id: row.id, reviewError: error }
-      : { id: row.id, checked: row });
+  function keepCheckedInDetail(row: BookingWithService | string, reviewError?: string) {
+    // Keep the fresh receipt even when it prevents closure. A stale tab sends only the ID.
+    const id = typeof row === "string" ? row : row.id;
+    const checked = typeof row === "string" ? undefined : row;
+    setDetail(current => current?.id === id ? { id, checked, reviewError } : current);
   }
   const transfer = canManageSchedule && bookings.find(b => b.id === transferId && b.canTransferAtDesk);
   function cancellationNote(booking: BookingWithService) {
