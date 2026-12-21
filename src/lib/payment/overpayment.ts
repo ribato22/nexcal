@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { authorizedBookingUsers, lockBookingForStaff } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
-import { expiredRequestState, hasExpiredDeposit, inconclusiveOutcomes, type DepositReviewBooking } from "./deposit-hold";
+import { cancelledChargeReason, expiredRequestState, inconclusiveOutcomes, type DepositReviewBooking } from "./deposit-hold";
 import { hasFullCashierPayment, PaymentActionError, postMidtransPayment, totalReceived } from "./receipts";
 import { ownerMidtransBookingFilter } from "./booking-checkout";
 import { MidtransProvider } from "./midtrans";
@@ -30,9 +30,10 @@ export function canCloseOverpayment(booking: ReviewBooking, refunded: number) {
 
 export function expiredDepositState(booking: DepositReviewBooking, refunded: number) {
   const [receipt] = booking.receipts;
-  if (!hasExpiredDeposit(booking) || refunded > receipt.amount) return null;
-  if (booking.midtransReviewReason === null) return "CHECK";
-  if (booking.midtransReviewReason !== "EXPIRED_DEPOSIT" || !receipt.receivedAt) return null;
+  const reason = cancelledChargeReason(booking);
+  if (!reason || refunded > receipt.amount) return null;
+  if (reason === "EXPIRED_DEPOSIT" && booking.midtransReviewReason === null) return "CHECK";
+  if (booking.midtransReviewReason !== reason || !receipt.receivedAt) return null;
   return refunded === receipt.amount ? "READY" : "REFUND";
 }
 
@@ -53,7 +54,7 @@ export const recoveryHistory = {
 } as const;
 
 const recoveryVisit = {
-  status: true, paymentGateway: true, paymentStatus: true, paymentDueAt: true, paymentExpiredAt: true,
+  status: true, paymentGateway: true, paymentStatus: true, paymentDueAt: true, paymentExpiredAt: true, patientCancelledAt: true,
   cancelReason: true, legacyPaymentReview: true, dpAmount: true, totalPrice: true, midtransReviewReason: true,
   midtransNextCheckAt: true, paymentRefId: true, user: { select: { organizationId: true } },
   _count: { select: { receipts: true } }, depositReviewRequest: { select: { organizationId: true } },
@@ -215,7 +216,7 @@ async function closeReview(kind: "EXPIRED_DEPOSIT" | "OVERPAYMENT", bookingId: s
       where: { id: bookingId },
       select: {
         status: true, paymentGateway: true, paymentStatus: true, legacyPaymentReview: true,
-        paymentExpiredAt: true, paymentDueAt: true, cancelReason: true,
+        paymentExpiredAt: true, patientCancelledAt: true, paymentDueAt: true, cancelReason: true,
         midtransReviewReason: true, totalPrice: true, dpAmount: true, receipts: reviewReceipts,
         overpaymentReview: { select: { reviewedById: true, note: true } },
         expiredDepositReview: { select: { reviewedById: true, note: true } },

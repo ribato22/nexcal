@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.37.0
+
+- Saat pasien membatalkan lewat tautan pribadi, pemilik mendapat satu tugas untuk meninjau pembayaran Midtrans, baik dana masuk sebelum maupun sesudah pembatalan. Jadwal pasien pengganti tetap aman.
+- Setelah dana dikembalikan, catat pengembalian pada kuitansi asal. Pemilik dapat menutup peninjauan dengan catatan ketika saldo sudah Rp0. Notifikasi pembayaran yang sama tidak menambah kuitansi atau membuka lagi kasus.
+- Satu migrasi menandai pembatalan baru dari portal tanpa mengubah reservasi lama. [Perbarui skrip uji pemulihan](https://github.com/ribato22/nexcal/blob/v2.37.0/docs/upgrades.md#upgrade-from-2361-to-2370) agar pemeriksaan membedakan pembatalan pasien dari kedaluwarsa.
+
 ## 2.36.1
 
 - Saat pemilik menutup permintaan cek DP dari resepsionis, NexCal memeriksa ulang pesanan Midtrans yang sudah dibuat. Jika DP sudah masuk, satu kuitansi tercatat dan kasus tetap terbuka untuk peninjauan.

@@ -310,6 +310,14 @@ sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 1 1750
 
 Tanpa pembanding pun, uji gagal jika riwayat penutupan hilang dari pembayaran kedaluwarsa yang sudah berstatus **Dikembalikan**, kasus dibuka kembali tanpa sengketa, atau pengembalian salah kuitansi meski total neto klinik cocok.
 
+### Periksa pengembalian setelah pasien membatalkan reservasi
+
+Mulai v2.37.0, uji pulih mingguan juga memeriksa pembayaran Midtrans yang ditutup setelah pasien membatalkan reservasi lewat portal. Perbarui `restore-drill.sh` di server pemulihan sebelum menguji cadangan versi ini. Jadwal mingguan yang sudah ada tetap berlaku.
+
+Untuk setiap penutupan, uji mencocokkan waktu dan alasan pembatalan dengan catatan pemilik. Satu kuitansi Midtrans bertanggal harus sesuai dengan DP atau harga penuh. Seluruh pengembalian pada kuitansi asal harus berjumlah tepat sebesar penerimaan. Jika bukti hilang atau tidak cocok, uji gagal meskipun neto klinik tetap Rp0.
+
+**Riwayat penutupan pembatalan pasien** menghitung seluruh keputusan pemilik untuk kasus ini. **Kasus pembatalan pasien tetap ditutup** hanya menghitung kasus yang masih berstatus **Dikembalikan**. Jika Midtrans melaporkan sengketa baru, catatan penutupan tetap tersimpan. Kedua angka terpisah dari hitungan reservasi kedaluwarsa dan ditampilkan sebagai **tidak tersedia** pada cadangan sebelum v2.37.0.
+
 ### Periksa riwayat Midtrans
 
 Mulai v2.36.0, pemeriksaan juga mencakup keputusan pemilik saat menutup kasus tanpa penerimaan, termasuk batas pembayaran, identitas pemeriksa, waktu dan catatan. Perbarui `midtrans-history.sql` di server pemulihan lalu di server klinik sebelum memakai fitur ini. Bukti v2.35.1 tetap berlaku untuk cadangan lama. Berkas bukti tidak memuat nama atau isi catatan.

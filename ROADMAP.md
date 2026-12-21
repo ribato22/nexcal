@@ -1,14 +1,15 @@
 # NexCal roadmap
 
-## 2.36.1 — self-hosted clinics
+## 2.37.0 — self-hosted clinics
 
 One installation serves one independent practice. The patient chooses a practitioner and time. Staff follow the appointment and collect its balance. The owner reviews individual receipts and gross receipts for the practice.
 
-| Available in the 2.36 release line | What a clinic can do |
+| Available in the 2.37 release line | What a clinic can do |
 |---|---|
 | Scheduling and Buku Janji | Owners and receptionists can reschedule an upcoming visit with an active practitioner, or transfer one from a deactivated practitioner after the patient agrees. The visit keeps its booking ID and payment history. Set practitioner hours and service buffer times, import blocked times from an ICS calendar, and test the first available appointment from the dashboard. [Hari ini](docs/daily-operations-design.md) combines the clinic’s schedule and pending tasks for receptionists and owners. |
 | Payments | Collect a Midtrans deposit, settle the balance at the cashier, and review the two receipts on one booking. Owners can find upcoming visits with missing checkout links from their dashboard, recover a link on the original booking, and check a payment with Midtrans when a receipt is missing. |
 | Missing deposits | Receptionists can [flag a missing Midtrans deposit](docs/daily-operations-design.md#menindaklanjuti-dp) for the owner. Two receptionists flagging the same booking create one task. An on-time receipt clears it. After expiry, the owner can record that no payment was found. Any later payment still needs review. |
+| Patient cancellations | A verified Midtrans payment on a booking cancelled through the patient portal creates one owner task regardless of which happened first. Record the refund and close the review at zero net receipts. The replacement patient's slot stays booked. |
 | Late Midtrans deposits | If a deposit arrives after full payment at the cashier, patients can see how much the clinic has returned and any excess still due. Once the full excess has been refunded and recorded, the owner can close the review with a dated note. |
 | Missing notifications and expired orders | After an outage, owners can review automatic Midtrans checks and document a missing deposit without creating a receipt. If the money arrives later, the clinic can review and refund it without taking the slot from another patient. Restore drills check the attempts, scheduled retries and owner decisions. |
 | Refunds | If another tab has already recorded a refund, staff can review the updated booking balance before recording a separate return. |

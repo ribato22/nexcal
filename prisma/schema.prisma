@@ -251,6 +251,7 @@ model Booking {
   dpAmount        Int           @default(0) @map("dp_amount")         // Jumlah DP (Rupiah)
   paymentDueAt    DateTime?     @map("payment_due_at") @db.Timestamptz(3)
   paymentExpiredAt DateTime?    @map("payment_expired_at") @db.Timestamptz(3)
+  patientCancelledAt DateTime?  @map("patient_cancelled_at") @db.Timestamptz(3)
   midtransNextCheckAt DateTime? @map("midtrans_next_check_at") @db.Timestamptz(3)
   midtransRecoveryChecks MidtransRecoveryCheck[]
   paymentGateway  String?       @map("payment_gateway")              // 'MIDTRANS', 'XENDIT', dll
@@ -561,8 +562,11 @@ enum MidtransReviewReason {
   OVERPAYMENT
   GATEWAY
   EXPIRED_DEPOSIT
+  PATIENT_CANCELLED
 }
 
+// Shared owner audit for a returned Midtrans charge on a released slot.
+// Booking.paymentExpiredAt and patientCancelledAt distinguish the two routes.
 model ExpiredDepositReview {
   bookingId      String    @id @map("booking_id")
   booking        Booking   @relation(fields: [bookingId], references: [id], onDelete: Restrict)

@@ -271,6 +271,7 @@ test("a custom backup restores a paid booking, receipt protections and staff rep
     }
     const beforeSeries = runDrill(dump());
     assert.equal(beforeSeries.status, 0, beforeSeries.stderr);
+    assert.match(beforeSeries.stdout, /Riwayat penutupan pembatalan pasien: tidak tersedia/);
     assert.match(beforeSeries.stdout, /Entri daftar tunggu: tidak tersedia/);
     assert.match(beforeSeries.stdout, /Kunjungan berulang: tidak tersedia/);
     applyMigration("20261214170000_waitlist");
@@ -876,6 +877,63 @@ test("the restore drill accepts a fully returned duplicate full payment", { skip
   const result = runDrill(archive, "1", "700000", "--receipts", "2", "--refunds", "1", "--refund-total", "350000",
     "--net", "350000", "--overpayment-reviews", "1", "--closed-overpayments", "1");
   assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+test("restoring patient cancellations checks the original refund and keeps genuine expiries separate", { skip: !hasShell }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "nexcal-cancellation-drill-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = freshDatabase(t, "original");
+  migrate(source.url, "deploy");
+  execFileSync(process.execPath, ["--import", "tsx", "tests/fixtures/expired-before-backup.ts"], {
+    env: { ...process.env, DATABASE_URL: source.url },
+  });
+  const snapshot = snapshots(root, source);
+  const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: source.url }) });
+  const id = "expired-dp";
+  try {
+    // Model the portal cancellation before the payment deadline. The second
+    // booking remains a genuine expiry with two transfers on its own receipt.
+    await db.$executeRaw`UPDATE bookings SET patient_cancelled_at = payment_expired_at,
+      payment_due_at = payment_expired_at + interval '15 minutes', payment_expired_at = NULL,
+      cancel_reason = 'Dibatalkan oleh pasien melalui portal' WHERE id = ${id}`;
+    const good = snapshot("nexcal-20260101T010001Z-healthy0");
+    await db.booking.update({ where: { id }, data: { paymentStatus: "REVIEW", midtransReviewReason: "GATEWAY" } });
+    const disputed = snapshot("dispute");
+    await db.booking.update({ where: { id }, data: { paymentStatus: "REFUNDED", midtransReviewReason: null } });
+    await db.$executeRaw`UPDATE bookings SET patient_cancelled_at = NULL WHERE id = ${id}`;
+    const noMarker = snapshot("missing-marker");
+    await db.$executeRaw`UPDATE bookings SET patient_cancelled_at = payment_due_at - interval '15 minutes' WHERE id = ${id}`;
+    await db.expiredDepositReview.delete({ where: { bookingId: id } });
+    const missing = snapshot("nexcal-20260101T010000Z-missing0");
+    await db.$executeRaw`ALTER TABLE bookings DROP COLUMN patient_cancelled_at`;
+    const brokenSchema = snapshot("missing-migrated-column");
+    for (const archive of [noMarker, missing, brokenSchema]) {
+      const rejected = runDrill(archive);
+      assert.equal(rejected.status, 1, basename(archive) + rejected.stdout + rejected.stderr);
+      assert.match(rejected.stderr, /pembatalan pasien/i);
+    }
+    const expected = ["2", "525000", "--receipts", "2", "--refunds", "3", "--net", "0",
+      "--expired-payment-reviews", "1", "--closed-expired-payments", "1"];
+    for (const archive of [good, disputed]) {
+      const result = runDrill(archive, ...expected);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /Riwayat penutupan pembatalan pasien: 1\b/);
+      assert.ok(result.stdout.includes("Kasus pembatalan pasien tetap ditutup: " + (archive === good ? 1 : 0)));
+      assert.doesNotMatch(result.stdout, /Pemilik Simulasi|Pasien Simulasi|Bukti transfer|expired-dp/);
+    }
+    await t.test("weekly monitoring rejects missing portal evidence and recovers on a valid copy",
+      { skip: process.platform !== "linux" }, () => {
+        const copies = join(root, "recovery");
+        const state = join(root, "state");
+        for (const archive of [missing, good]) {
+          cpSync(archive, join(copies, basename(archive)), { recursive: true });
+          const result = weekly("run", copies, state);
+          const status = archive === good ? 0 : 1;
+          assert.equal(result.status, status, result.stdout + result.stderr);
+          assert.equal(weekly("check", state).status, status);
+        }
+      });
+  } finally { await db.$disconnect(); }
 });
 
 test("restoring expired Midtrans payments verifies each cancelled booking even when the clinic net is zero", async t => {
