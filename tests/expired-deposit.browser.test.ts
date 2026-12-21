@@ -176,24 +176,44 @@ async function practiceClinic(t: test.TestContext, { full = false, checkedEarlie
     reconcileNextMidtransPayment, notify, charged };
 }
 
+async function settleInFull(page: Page, bookings: string, patientName: string, method: "CASH" | "BANK_TRANSFER") {
+  const actions = page.getByRole("button", { name: "Aksi reservasi " + patientName });
+  await page.goto(bookings);
+  await actions.click();
+  await page.getByRole("button", { name: /Catat pelunasan kasir\s*Rp\s*350\.000/ }).click();
+  const cashier = page.getByRole("dialog", { name: "Pelunasan kasir" });
+  await cashier.getByRole("radio", { name: method === "CASH" ? "Tunai" : "Transfer bank", exact: true }).check();
+  await cashier.getByRole("button", { name: "Simpan pelunasan" }).click();
+  await cashier.waitFor({ state: "hidden" });
+  await page.goto(bookings);
+  await actions.click();
+  await page.getByRole("button", { name: "Konfirmasi", exact: true }).click();
+  await page.getByRole("row").filter({ hasText: patientName }).getByText("Dikonfirmasi", { exact: true }).waitFor();
+}
+
 for (const mode of [
   "expired", "checked", "full", "paid-before-cancel", "paid-after-cancel",
   "staff-before-cancel", "staff-after-cancel", "owner-before-cancel", "owner-after-cancel",
   "mixed-after-settlement", "mixed-race",
+  "late-cash-before-cancel", "late-transfer-after-cancel",
 ] as const) {
   const full = mode === "full";
   const checkedEarlier = mode === "checked";
   const mixed = mode.startsWith("mixed-");
   const racing = mode === "mixed-race";
+  const lateCashier = mode.startsWith("late-");
+  const cashierAmount = lateCashier ? 350000 : 175000;
+  const cashierMethod = mode === "late-transfer-after-cancel" ? "BANK_TRANSFER" : "CASH";
   const paidBefore = mixed || mode.endsWith("-before-cancel");
-  const cancelledByClinic = racing || mode.startsWith("staff-") || mode.startsWith("owner-");
-  const cancelledByPatient = mode === "mixed-after-settlement" || mode.startsWith("paid-");
+  const practitioner = racing || mode.startsWith("staff-") || mode === "late-transfer-after-cancel";
+  const cancelledByClinic = practitioner || mode.startsWith("owner-");
+  const cancelledByPatient = mode === "mixed-after-settlement" || mode.startsWith("paid-") || mode === "late-cash-before-cancel";
   const cancelled = cancelledByClinic || cancelledByPatient;
-  const practitioner = racing || mode.startsWith("staff-");
   const deskRequest = !full && !paidBefore;
   const screenshot = cancelled ? mode : full ? "penuh-kedaluwarsa" : checkedEarlier ? "dp-diperiksa" : "dp-kedaluwarsa";
   const cancellation = cancelledByClinic ? `clinic cancellation by ${practitioner ? "staff" : "owner"}` : "patient self-cancellation";
-  const scenario = racing ? "mixed payment: cashier settles while practitioner cancels"
+  const scenario = lateCashier ? `late cashier DP: ${cashierMethod} settled in full, DP received ${paidBefore ? "before" : "after"} ${cancellation}`
+    : racing ? "mixed payment: cashier settles while practitioner cancels"
     : mixed ? "mixed payment: patient cancels after cashier settlement"
     : cancelled ? `${cancellation} with deposit received ${paidBefore ? "before" : "after"} cancellation`
     : full ? "late full payment" : checkedEarlier ? "two owner tabs close before the third missed check"
@@ -203,7 +223,7 @@ for (const mode of [
     const { prisma, members, owner, provider, slot, startTime, original, read, available, url, browser, options, page, patient, login, visit, task,
       reconcileNextMidtransPayment, notify, charged } = await practiceClinic(t, { full, checkedEarlier });
     let cashierSettled = false;
-    async function checkTask(open: boolean, remaining?: number) {
+    async function checkTask(open: boolean, remaining?: number, gross = cashierAmount + charged) {
       await page.goto(url + "/admin/today");
       await page.getByRole("heading", { name: "Tindak lanjut" }).waitFor();
       assert.equal(await task.count(), open ? 1 : 0);
@@ -213,7 +233,8 @@ for (const mode of [
         if (cancelledByClinic) assert.match(await task.innerText(), /Dibatalkan oleh klinik/);
         if (cashierSettled && remaining !== undefined) {
           const text = (await task.innerText()).replace(/\s/g, "");
-          assert.ok(text.includes("BrutoRp350.000") && text.includes("SisapengembalianRp" + remaining.toLocaleString("id-ID")), text);
+          assert.ok(text.includes("BrutoRp" + gross.toLocaleString("id-ID")) &&
+            text.includes("SisapengembalianRp" + remaining.toLocaleString("id-ID")), text);
         }
       }
     }
@@ -264,13 +285,25 @@ for (const mode of [
     }
     await login(page, owner);
     if (cancelled) {
+      if (lateCashier) {
+        await settleInFull(page, bookings, original.patientName, cashierMethod);
+        cashierSettled = true;
+        const paid = await read();
+        assert.deepEqual([paid.status, paid.paymentStatus], ["CONFIRMED", "PAID"]);
+        assert.deepEqual(paid.receipts.map(r => [r.source, r.amount, r.cashierMethod]), [["MANUAL", cashierAmount, cashierMethod]]);
+      }
       if (paidBefore) {
         await checkTask(false);
         await notify();
       }
       const active = await read();
-      assert.deepEqual([active.status, active.paymentStatus], paidBefore ? ["CONFIRMED", "PARTIAL"] : ["PENDING", "UNPAID"]);
-      assert.deepEqual(active.receipts.map(r => [r.source, r.amount]), paidBefore ? [["MIDTRANS", charged]] : []);
+      if (lateCashier) {
+        assert.deepEqual([active.status, active.paymentStatus, active.midtransReviewReason],
+          paidBefore ? ["CONFIRMED", "REVIEW", "OVERPAYMENT"] : ["CONFIRMED", "PAID", null]);
+      } else assert.deepEqual([active.status, active.paymentStatus], paidBefore ? ["CONFIRMED", "PARTIAL"] : ["PENDING", "UNPAID"]);
+      assert.deepEqual(active.receipts.map(r => [r.source, r.amount]), [
+        ...(lateCashier ? [["MANUAL", cashierAmount]] : []), ...(paidBefore ? [["MIDTRANS", charged]] : []),
+      ]);
       assert.deepEqual(await available(), ["09:30"]);
       if (cancelledByClinic) {
         const tab = practitioner ? await browser.newPage(options) : page;
@@ -318,7 +351,7 @@ for (const mode of [
         assert.ok(result.patientCancelledAt);
         assert.equal(result.clinicCancelledAt, null);
       }
-      if (cashierSettled) {
+      if (mixed && cashierSettled) {
         assert.deepEqual(result.receipts.map(r => [r.source, r.amount, r.cashierMethod]),
           [["MANUAL", 175000, "CASH"], ["MIDTRANS", 175000, null]]);
         assert.deepEqual(result.receipts[1], active.receipts[0]);
@@ -379,8 +412,17 @@ for (const mode of [
       // The late callback must find an already occupied slot. The earlier payment
       // must reach the owner's queue on cancellation alone, with no second callback.
       if (!paidBefore) {
-        await checkTask(true);
-        assert.match(await task.innerText(), cancelledByClinic ? /belum tercatat.*Dibatalkan oleh klinik/ : /belum tercatat.*Dibatalkan oleh pasien/);
+        if (lateCashier) {
+          assert.equal(released.paymentStatus, "REVIEW");
+          await checkTask(true, cashierAmount, cashierAmount);
+          await task.click();
+          await detail.getByText(/DP Midtrans belum tercatat/).waitFor();
+          await amount(detail.locator('dl[aria-label="Pengembalian kasir"]'), "Sisa pengembalian", cashierAmount);
+          await capture(page, screenshot + "-sebelum-dp.png");
+        } else {
+          await checkTask(true);
+          assert.match(await task.innerText(), cancelledByClinic ? /belum tercatat.*Dibatalkan oleh klinik/ : /belum tercatat.*Dibatalkan oleh pasien/);
+        }
         await notify();
       }
     } else await checkTask(!full);
@@ -441,9 +483,10 @@ for (const mode of [
     const received = await read();
     assert.deepEqual([received.status, received.paymentStatus, received.midtransReviewReason],
       ["CANCELLED", "REVIEW", cancelledByClinic ? "CLINIC_CANCELLED" : cancelledByPatient ? "PATIENT_CANCELLED" : "EXPIRED_DEPOSIT"]);
-    const grossReceived = cashierSettled ? slot.totalPrice : charged;
+    const grossReceived = charged + (cashierSettled ? cashierAmount : 0);
     assert.deepEqual(received.receipts.map(r => [r.source, r.amount, r.refunds]), cashierSettled
-      ? [["MANUAL", 175000, []], ["MIDTRANS", 175000, []]] : [["MIDTRANS", charged, []]]);
+      ? [["MANUAL", cashierAmount, []], ["MIDTRANS", charged, []]] : [["MIDTRANS", charged, []]]);
+    if (lateCashier) assert.deepEqual(received.receipts[0], released.receipts[0]);
     await checkSlot();
     if (!full) {
       await checkTask(true, grossReceived);
@@ -482,7 +525,7 @@ for (const mode of [
       await amount(review, "Pelunasan kasir", cash);
     }
     if (cashierSettled) {
-      await remainingByReceipt(175000, 175000);
+      await remainingByReceipt(charged, cashierAmount);
       await reviewHeading.scrollIntoViewIfNeeded();
     }
     if (cancelled) await capture(page, screenshot + "-tinjauan.png");
@@ -494,7 +537,7 @@ for (const mode of [
     await amount(report, "Bruto", grossReceived);
     await amount(report, "Dikembalikan", 0);
     const reason = "Pengembalian dana untuk jadwal yang sudah terisi.";
-    const cashReason = "Pelunasan tunai dikembalikan kepada pasien.";
+    const cashReason = "Pelunasan kasir dikembalikan kepada pasien.";
     async function refund(source: "MIDTRANS" | "MANUAL", method: "CASH" | "BANK_TRANSFER", text: string, total: number) {
       const receipt = received.receipts.find(r => r.source === source)!;
       await report.getByText("Catat pengembalian dana", { exact: true }).click();
@@ -518,10 +561,10 @@ for (const mode of [
     let refunded = await refund("MIDTRANS", "BANK_TRANSFER", reason, charged);
     if (cashierSettled) {
       assert.equal(refunded.receipts.flatMap(r => r.refunds).length, 1);
-      await checkTask(true, 175000);
+      await checkTask(true, cashierAmount);
       await task.click();
       await reviewHeading.waitFor();
-      await remainingByReceipt(0, 175000);
+      await remainingByReceipt(0, cashierAmount);
       assert.equal(await close.count(), 0);
       assert.equal(await detail.getByLabel("Catatan peninjauan").count(), 0);
       await page.setViewportSize({ width: 390, height: 844 });
@@ -529,9 +572,9 @@ for (const mode of [
       await capture(page, screenshot + "-sisa-hp.png");
       await page.setViewportSize({ width: 1440, height: 960 });
       await detail.getByRole("link", { name: "Penerimaan dan pengembalian" }).click();
-      await amount(report, "Sisa sebelum biaya", 175000);
+      await amount(report, "Sisa sebelum biaya", cashierAmount);
       const firstRefund = refunded.receipts.find(r => r.source === "MIDTRANS")!.refunds;
-      refunded = await refund("MANUAL", "CASH", cashReason, grossReceived);
+      refunded = await refund("MANUAL", cashierMethod, cashReason, grossReceived);
       assert.deepEqual(refunded.receipts.find(r => r.source === "MIDTRANS")!.refunds, firstRefund);
       assert.equal(refunded.receipts.flatMap(r => r.refunds).length, 2);
     }
@@ -654,17 +697,7 @@ for (const [method, label, cancelledBy] of [
     // Public bookings keep the service's quoted deposit even without an online gateway.
     assert.deepEqual([original.status, original.paymentStatus, original.paymentGateway, original.paymentRefId,
       original.paymentDueAt, original.paymentUrl], ["PENDING", "UNPAID", null, null, null, null]);
-    await page.goto(bookings);
-    await actions(page).click();
-    await page.getByRole("button", { name: /Catat pelunasan kasir\s*Rp\s*350\.000/ }).click();
-    const cashier = page.getByRole("dialog", { name: "Pelunasan kasir" });
-    await cashier.getByRole("radio", { name: label, exact: true }).check();
-    await cashier.getByRole("button", { name: "Simpan pelunasan" }).click();
-    await cashier.waitFor({ state: "hidden" });
-    await page.goto(bookings);
-    await actions(page).click();
-    await page.getByRole("button", { name: "Konfirmasi", exact: true }).click();
-    await page.getByRole("row").filter({ hasText: original.patientName }).getByText("Dikonfirmasi", { exact: true }).waitFor();
+    await settleInFull(page, bookings, original.patientName, method);
     const paid = await read();
     assert.deepEqual([paid.status, paid.paymentStatus], ["CONFIRMED", "PAID"]);
     assert.deepEqual(paid.receipts.map(r => [r.source, r.cashierMethod, r.amount]), [["MANUAL", method, 350000]]);

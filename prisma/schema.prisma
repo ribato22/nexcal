@@ -99,6 +99,7 @@ model User {
   cashClosingReviews     DailyCashClosingReview[]
   overpaymentReviews     OverpaymentReview[]
   expiredDepositReviews  ExpiredDepositReview[]
+  cashierCancellationReviews CashierCancellationReview[]
   waitlistEvents         WaitlistEvent[]
   whatsappHandlingEvents WhatsAppHandlingEvent[]
   depositReviewRequests  DepositReviewRequest[]
@@ -266,6 +267,7 @@ model Booking {
   midtransReviewReason MidtransReviewReason? @map("midtrans_review_reason")
   overpaymentReview OverpaymentReview?
   expiredDepositReview ExpiredDepositReview?
+  cashierCancellationReview CashierCancellationReview?
   depositReviewRequest DepositReviewRequest?
   receipts        PaymentReceipt[]
 
@@ -584,6 +586,21 @@ model ExpiredDepositReview {
   amount         Int
 
   @@map("expired_deposit_reviews")
+}
+
+// When the first Midtrans payment is still outstanding, a cashier refund
+// has its own decision. A later DP never replaces the original note.
+model CashierCancellationReview {
+  bookingId      String    @id @map("booking_id")
+  booking        Booking   @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  reviewedById   String?   @map("reviewed_by_id")
+  reviewedBy     User?     @relation(fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedByName String    @map("reviewed_by_name")
+  reviewedAt     DateTime  @default(now()) @map("reviewed_at") @db.Timestamptz(3)
+  note           String    @db.VarChar(500)
+  amount         Int
+
+  @@map("cashier_cancellation_reviews")
 }
 
 model OverpaymentReview {

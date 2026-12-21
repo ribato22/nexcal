@@ -30,6 +30,7 @@ test("Hari ini shows only the current clinic's local day and never changes a res
     const user = { OR: [{ organizationId: clinic.id }, { id: soloId }] };
     try {
       await prisma.expiredDepositReview.deleteMany({ where: { booking: { user } } });
+      await prisma.cashierCancellationReview.deleteMany({ where: { booking: { user } } });
       await prisma.paymentRefund.deleteMany({ where: { receipt: { booking: { user } } } });
       await prisma.paymentReceipt.deleteMany({ where: { booking: { user } } });
       await prisma.booking.deleteMany({ where: { user } });
@@ -137,16 +138,19 @@ test("Hari ini shows only the current clinic's local day and never changes a res
   assert.equal(overview.messages[1].mine, false);
 
   const { closeExpiredDeposit } = await import("../src/lib/payment/overpayment");
-  const cancellations = [null, doctor, owner].flatMap(by =>
-    ([null, "CASH", "BANK_TRANSFER"] as const).map(method => ({ by, method })));
-  for (const [index, { by, method }] of cancellations.entries()) {
-    await t.test(`one ${method ?? "mixed"} refund task after cancellation by ${by?.role ?? "patient"}`, async () => {
+  const { recordMidtransPayment } = await import("../src/lib/payment/receipts");
+  const cancellations = [null, doctor, owner].flatMap(by => ([
+    [null, false], ["CASH", false], ["BANK_TRANSFER", false], ["CASH", true], ["BANK_TRANSFER", true],
+  ] as const).map(([method, late]) => ({ by, method, late })));
+  for (const [index, { by, method, late }] of cancellations.entries()) {
+    await t.test(`one ${method ?? "mixed"}${late ? " + late deposit" : ""} refund task after cancellation by ${by?.role ?? "patient"}`, async () => {
       const original = visit("Kunjungan dibatalkan", 1440 + 60 * index);
-      const marked = !method && by !== owner;
+      const marked = (!method || late) && by !== owner;
       const booking = await prisma.booking.create({ data: {
         ...original, status: "CANCELLED", paymentStatus: "REVIEW",
-        ...(method ? { dpAmount: by === owner ? 350000 : by === doctor ? 175000 : 0 } : {
-          ...deposit, midtransReviewReason: by ? "CLINIC_CANCELLED" as const : "PATIENT_CANCELLED" as const,
+        ...(method && !late ? { dpAmount: by === owner ? 350000 : by === doctor ? 175000 : 0 } : {
+          ...deposit, paymentRefId: late ? randomUUID() : null,
+          midtransReviewReason: by ? "CLINIC_CANCELLED" as const : "PATIENT_CANCELLED" as const,
         }),
         ...(by ? { clinicCancelledAt: now,
           clinicCancelledById: by.id, clinicCancelledByName: by.name, clinicCancelledByRole: by.role }
@@ -163,30 +167,62 @@ test("Hari ini shows only the current clinic's local day and never changes a res
       }, include: { receipts: true } });
       const tasks = async (handoff = false) => (await readDeskToday(handoff ? { previous: 1, upcoming: 1 } : undefined))!
         .depositTasks.filter(task => task.id === booking.id);
-      actor = desk;
-      assert.deepEqual((await tasks()).map(task => [task.showDepositOnly, task.dpAmount, task.refund]),
-        marked ? [[true, 175000, undefined]] : []);
+      async function checkDesk(waiting: boolean) {
+        actor = desk;
+        const rows = await tasks();
+        assert.deepEqual(rows.map(task => [task.state, task.showDepositOnly, task.dpAmount, task.refund, task.cashierMethod]),
+          marked ? [[waiting ? "cancelledPending" : "cancelled", true, 175000, undefined, undefined]] : []);
+        assert.deepEqual(await tasks(true), rows);
+        assert.doesNotMatch(JSON.stringify(rows), /amountReceived|paymentRefId|cashierMethod|refund|gross|remaining|Catatan kasir/);
+        actor = owner;
+      }
+      await checkDesk(late);
       actor = solo;
       assert.deepEqual(await tasks(), []);
       actor = owner;
-      async function check(remaining: number) {
+      async function check(remaining: number, gross = 350000) {
         const current = await tasks();
         assert.deepEqual(current.map(task => [task.state, !!task.cancelledByClinic, task.today, task.cashierMethod, task.refund]),
-          [["cancelled", !!by, false, method ?? undefined, { gross: 350000, remaining }]]);
+          [["cancelled", !!by, false, gross === 350000 ? method ?? undefined : undefined, { gross, remaining }]]);
         assert.deepEqual(await tasks(true), current);
         assert.doesNotMatch(JSON.stringify(current), /Catatan privat|Catatan kasir|managementToken|receiptId/);
       }
       await check(350000);
-      for (const [source, amount, remaining] of [
-        ["MANUAL", 100000, 250000], [method ? "MANUAL" : "MIDTRANS", 175000, 75000], ["MANUAL", 75000, 0],
-      ] as const) {
+      async function refund(source: "MANUAL" | "MIDTRANS", amount: number) {
         await prisma.paymentRefund.create({ data: {
           id: randomUUID(), receiptId: booking.receipts.find(r => r.source === source)!.id, amount,
           reason: "Catatan kasir", method: "BANK_TRANSFER", refundedAt: now, recordedById: owner.id, recordedByName: owner.name,
         } });
-        await check(remaining);
       }
+      await refund("MANUAL", 100000);
+      await check(250000);
+      const closedEarlier = late && method === "BANK_TRANSFER";
+      if (closedEarlier) {
+        await refund("MANUAL", 250000);
+        await check(0);
+        await closeExpiredDeposit(booking.id, owner.id, "Catatan kasir sebelum DP.");
+        assert.deepEqual(await tasks(), []);
+        assert.deepEqual(await tasks(true), []);
+      }
+      if (late) {
+        await recordMidtransPayment(booking.id, 175000, now);
+        booking.receipts.push(await prisma.paymentReceipt.findFirstOrThrow({
+          where: { bookingId: booking.id, source: "MIDTRANS" },
+        }));
+        await checkDesk(false);
+        await check(closedEarlier ? 175000 : 425000, 525000);
+        await refund("MIDTRANS", 175000);
+        if (!closedEarlier) await check(250000, 525000);
+      }
+      const gross = late ? 525000 : 350000;
+      if (!closedEarlier) {
+        await refund(method ? "MANUAL" : "MIDTRANS", 175000);
+        await check(75000, gross);
+        await refund("MANUAL", 75000);
+      }
+      await check(0, gross);
       await closeExpiredDeposit(booking.id, owner.id, "Seluruh pengembalian sudah diperiksa.");
+      if (late) await recordMidtransPayment(booking.id, 175000, now);
       assert.deepEqual(await tasks(), []);
       assert.deepEqual(await tasks(true), []);
     });

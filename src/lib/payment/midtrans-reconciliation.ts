@@ -22,8 +22,17 @@ const maxAttempts = 3;
 // A cashier receipt is deliberately eligible: the late payment may be an overpayment.
 const eligible = Prisma.sql`b.payment_gateway = 'MIDTRANS' AND b.payment_ref_id <> ''
   AND b.payment_due_at IS NOT NULL AND b.total_price > 0 AND b.dp_amount BETWEEN 0 AND b.total_price
-  AND b.payment_status IN ('UNPAID', 'FAILED', 'PAID')
-  AND NOT b.legacy_payment_review AND b.midtrans_review_reason IS NULL
+  AND NOT b.legacy_payment_review
+  AND ((b.payment_status IN ('UNPAID', 'FAILED', 'PAID') AND b.midtrans_review_reason IS NULL)
+    OR (b.status = 'CANCELLED' AND b.payment_expired_at IS NULL
+      AND b.dp_amount > 0 AND b.dp_amount < b.total_price
+      AND (b.patient_cancelled_at IS NOT NULL OR b.clinic_cancelled_at IS NOT NULL)
+      AND ((b.payment_status = 'REVIEW' AND
+            ((b.midtrans_review_reason = 'PATIENT_CANCELLED' AND b.patient_cancelled_at IS NOT NULL) OR
+             (b.midtrans_review_reason = 'CLINIC_CANCELLED' AND b.clinic_cancelled_at IS NOT NULL)))
+        OR (b.payment_status = 'REFUNDED' AND b.midtrans_review_reason IS NULL))
+      AND EXISTS (SELECT 1 FROM payment_receipts r WHERE r.booking_id = b.id AND r.source = 'MANUAL'
+        AND r.received_at IS NOT NULL AND r.cashier_method IN ('CASH', 'BANK_TRANSFER') AND r.amount = b.total_price)))
   AND NOT EXISTS (SELECT 1 FROM payment_receipts r WHERE r.booking_id = b.id AND r.source IN ('MIDTRANS', 'LEGACY'))`;
 
 // Scheduling alone must not change the booking revision used by open tabs.

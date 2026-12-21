@@ -28,10 +28,13 @@ export class RefundBalanceChanged extends PaymentActionError {
 // Only the opaque token and balances within the operator's scope go to the browser.
 export async function readRefundBalance(tx: Prisma.TransactionClient, bookingId: string) {
   const rows = await tx.$queryRaw<{
-    id: string; amount: number; refunded: number; price: number; status: string; payment: string; reviewed: boolean;
+    id: string; amount: number; refunded: number; price: number; status: string; payment: string; reviewed: boolean; cancelledReturn: boolean;
   }[]>`
     SELECT r.id, r.amount, coalesce(sum(f.amount), 0)::int AS refunded,
-           b.total_price AS price, b.status, b.payment_status AS payment, v.booking_id IS NOT NULL AS reviewed
+           b.total_price AS price, b.status, b.payment_status AS payment, v.booking_id IS NOT NULL AS reviewed,
+           (b.status = 'CANCELLED' AND b.payment_status = 'REVIEW' AND
+             ((b.midtrans_review_reason = 'PATIENT_CANCELLED' AND b.patient_cancelled_at IS NOT NULL) OR
+              (b.midtrans_review_reason = 'CLINIC_CANCELLED' AND b.clinic_cancelled_at IS NOT NULL))) IS TRUE AS "cancelledReturn"
     FROM bookings b
     JOIN payment_receipts r ON r.booking_id = b.id
     LEFT JOIN payment_refunds f ON f.receipt_id = r.id
@@ -44,7 +47,8 @@ export async function readRefundBalance(tx: Prisma.TransactionClient, bookingId:
   return {
     balanceToken: createHash("sha256").update(JSON.stringify([bookingId, rows])).digest("hex"),
     refunded: new Map(rows.map(row => [row.id, row.refunded])),
-    excess: gross > price ? Math.max(0, gross - price - returned) : null,
+    // During a cancellation, return each entire receipt instead of limiting refunds to the excess.
+    excess: gross > price && !rows[0].cancelledReturn ? Math.max(0, gross - price - returned) : null,
   };
 }
 

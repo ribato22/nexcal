@@ -11,7 +11,7 @@ test("recover a missing Midtrans notification without racing another worker, the
   const { recordMidtransPayment, recordCashBalance, applyMidtransStatus } = await import("../src/lib/payment/receipts");
   const { openBookingCheckout } = await import("../src/lib/payment/booking-checkout");
   const { expireDepositHolds } = await import("../src/lib/payment/deposit-hold");
-  const { closeOverpayment } = await import("../src/lib/payment/overpayment");
+  const { closeExpiredDeposit, closeOverpayment } = await import("../src/lib/payment/overpayment");
   const { readRefundBalance, recordRefund } = await import("../src/lib/payment/refunds");
   const key = "SB-Mid-server-" + randomUUID();
   const clinic = await prisma.organization.create({ data: { slug: randomUUID(), midtransServerKey: key, name: "Simulasi" } });
@@ -21,6 +21,7 @@ test("recover a missing Midtrans notification without racing another worker, the
   const scope = { userId: owner.id };
   t.after(async () => {
     try {
+      await prisma.cashierCancellationReview.deleteMany({ where: { booking: scope } });
       await prisma.overpaymentReview.deleteMany({ where: { booking: scope } });
       await prisma.paymentRefund.deleteMany({ where: { receipt: { booking: scope } } });
       await prisma.paymentReceipt.deleteMany({ where: { booking: scope } });
@@ -124,6 +125,47 @@ test("recover a missing Midtrans notification without racing another worker, the
     }
   });
 
+  async function cancelledCashier(settled: boolean) {
+    const { id } = await create();
+    await recordCashBalance(id, owner.id, 350000, "CASH");
+    await prisma.booking.update({ where: { id }, data: {
+      status: "CANCELLED", patientCancelledAt: new Date(), cancelReason: "Dibatalkan oleh pasien melalui portal",
+      paymentStatus: "REVIEW", midtransReviewReason: "PATIENT_CANCELLED",
+    } });
+    if (settled) {
+      await recordRefund(owner.id, {
+        requestId: randomUUID(), receiptId: (await read(id)).receipts[0].id, amount: 350000, method: "CASH",
+        reason: "Pembatalan pasien", balanceToken: (await readRefundBalance(prisma, id)).balanceToken,
+        refundedAt: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
+      });
+      await closeExpiredDeposit(id, owner.id, "Kasir sudah mengembalikan dana", 350000);
+    }
+    return id;
+  }
+
+  await t.test("a gateway refund notice before the first DP cannot be mistaken for a cashier refund replay", async () => {
+    for (const settled of [false, true]) {
+      const id = await cancelledCashier(settled);
+      await applyMidtransStatus(id, "REFUND_NOTICE");
+      const current = await read(id);
+      assert.deepEqual([current.paymentStatus, current.midtransReviewReason, current.receipts.length], ["REVIEW", "GATEWAY", 1]);
+      await reconcileNextMidtransPayment();
+    }
+  });
+
+  await t.test("automatic checks still recover a DP after cancellation and a full cashier payment", async () => {
+    for (const settled of [false, true]) {
+      const id = await cancelledCashier(settled);
+      http.mock.mockImplementationOnce(async () => settlement(id));
+      await reconcileNextMidtransPayment();
+      const recovered = await read(id);
+      assert.deepEqual([recovered.status, recovered.paymentStatus, recovered.midtransReviewReason, recovered.receipts.length],
+        ["CANCELLED", "REVIEW", "PATIENT_CANCELLED", 2]);
+      await recordMidtransPayment(id, 175000, new Date());
+      assert.deepEqual(await read(id), recovered);
+    }
+  });
+
   await t.test("a full Snap payment after a full cashier payment is closable only after returning the excess", async () => {
     for (const dpAmount of [0, 350000]) {
       const { id } = await create(dpAmount);
@@ -175,6 +217,34 @@ test("recover a missing Midtrans notification without racing another worker, the
   const deskRequest = (bookingId: string) => prisma.depositReviewRequest.create({ data: {
     bookingId, organizationId: clinic.id, requestedByName: "Resepsionis",
   } });
+
+  await t.test("three missed DP checks after returning the cashier payment need a separate owner decision", async () => {
+    for (const found of [false, true]) {
+      const id = await cancelledCashier(true);
+      if (found) await deskRequest(id);
+      const paymentDueAt = new Date(Date.now() - 30 * 3600000);
+      await prisma.booking.update({ where: { id }, data: {
+        paymentDueAt, midtransNextCheckAt: new Date(+paymentDueAt - 60000),
+      } });
+      for (const attempt of [1, 2, 3]) {
+        if (attempt > 1) await due(id);
+        http.mock.mockImplementationOnce(async () => new Response(null, { status: 404 }));
+        assert.equal(await reconcileNextMidtransPayment(), true);
+      }
+      assert.equal((await history(id))[2].needsReview, true);
+      http.mock.mockImplementationOnce(async () => found ? settlement(id) : new Response(null, { status: 404 }));
+      const closing = closeMidtransRecovery(id, owner.id, "Mutasi diperiksa", paymentDueAt.toISOString());
+      if (found) await assert.rejects(closing, /DP tercatat/);
+      else await closing;
+      const last = (await history(id))[2];
+      assert.deepEqual([last.needsReview, last.reviewNote], [false, found ? null : "Mutasi diperiksa"]);
+      const before = await read(id);
+      assert.equal(before.paymentStatus, found ? "REVIEW" : "REFUNDED");
+      await recordMidtransPayment(id, 175000, new Date());
+      const after = await read(id);
+      assert.deepEqual([after.status, after.midtransReviewReason, after.receipts.length], ["CANCELLED", "PATIENT_CANCELLED", 2]);
+    }
+  });
 
   await t.test("only a matching desk decision resolves an inconclusive third attempt, including a crash", async () => {
     for (const outcome of ["NOT_FOUND", "INTERRUPTED", "UNAVAILABLE", "PENDING", "new window", "PAID"]) {

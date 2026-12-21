@@ -80,7 +80,9 @@ export function PaymentDetails({ booking, showCheckout = false }: PaymentDetails
             <Amount label="Penerimaan bruto" value={amountReceived} />
             <Amount label="Pengembalian dana" value={amountRefunded} />
             <Amount label="Penerimaan bersih" value={netReceived} />
-            {overpaid && <Amount label="Sisa kelebihan" value={Math.max(0, netReceived - totalPrice)} />}
+            {overpaid && (status === "CANCELLED"
+              ? <Amount label="Sisa pengembalian" value={Math.max(0, netReceived)} />
+              : <Amount label="Sisa kelebihan" value={Math.max(0, netReceived - totalPrice)} />)}
             {collectible && paymentStatus === "PAID" && <Amount label="Sisa pembayaran" value={remaining} />}
           </>
         ) : needsReview ? (

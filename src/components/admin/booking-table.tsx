@@ -248,6 +248,16 @@ function MidtransStatusCheck({ booking, keepInDetail }: {
 
 type KeepInDetail = (row: BookingWithService | string, reviewError?: string) => void;
 
+function ReviewRecord({ review, title, timeZone, current = false }: {
+  review: NonNullable<BookingWithService["expiredDepositReview"]>; title: string; timeZone: string; current?: boolean;
+}) {
+  return <div className="space-y-1 [overflow-wrap:anywhere]" role={current ? "status" : undefined}>
+    <strong>{title}</strong>
+    <p>{review.reviewedByName} · {reminderTimestamp(review.reviewedAt, timeZone)}</p>
+    <p className="whitespace-pre-wrap">{review.note}</p>
+  </div>;
+}
+
 function PaymentReview({ booking, timeZone, keepInDetail }: {
   booking: BookingWithService; timeZone: string; keepInDetail: KeepInDetail;
 }) {
@@ -255,7 +265,7 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   const [note, setNote] = useState("");
   const [pending, start] = useTransition();
   const hintId = useId();
-  const expired = Boolean(booking.expiredDepositState || booking.expiredDepositReview);
+  const expired = Boolean(booking.expiredDepositState || booking.expiredDepositReview || booking.cashierCancellationReview);
   const recoveryDeadline = booking.midtransRecoveryReview?.deadline;
   const deadline = recoveryDeadline ?? booking.depositReviewRequest?.deadline;
   const actor = booking.clinicCancellation;
@@ -265,7 +275,8 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
     : booking.cancelledByPatient ? "Pembayaran pada reservasi yang dibatalkan pasien"
     : booking.amountReceived === booking.totalPrice
     ? "Pembayaran penuh setelah batas waktu" : "Peninjauan DP terlambat";
-  const review = booking.expiredDepositReview ?? booking.overpaymentReview;
+  const review = booking.expiredDepositReview ?? (booking.expiredDepositState || recoveryDeadline
+    ? null : booking.cashierCancellationReview ?? booking.overpaymentReview);
   const canClose = !!deadline || (expired ? booking.expiredDepositState === "READY" : booking.canCloseOverpayment);
   const netReceived = booking.amountReceived - booking.amountRefunded;
   if (!deadline && !expired && !review && (booking.paymentStatus !== "REVIEW" || booking.amountReceived <= booking.totalPrice)) return null;
@@ -276,9 +287,10 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
     keepInDetail(booking);
     start(async () => {
       try {
-        const close = expired ? closeExpiredDepositAction : closeOverpaymentAction;
         const closeUnpaid = recoveryDeadline ? closeMidtransRecoveryAction : closeUnpaidDepositAction;
-        const result = deadline ? await closeUnpaid(booking.id, deadline, trimmed) : await close(booking.id, trimmed);
+        const result = deadline ? await closeUnpaid(booking.id, deadline, trimmed)
+          : expired ? await closeExpiredDepositAction(booking.id, trimmed, booking.amountReceived)
+          : await closeOverpaymentAction(booking.id, trimmed);
         if (result.success) keepInDetail(result.booking);
         else keepInDetail(result.booking ?? booking.id, result.error);
       } catch {
@@ -301,12 +313,16 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
       <Amount label="Bruto" value={booking.amountReceived} />
       <Amount label="Sisa pengembalian" value={netReceived} />
     </dl>}
-    {review ? <div className="space-y-1 [overflow-wrap:anywhere]" role="status">
-      <strong>{booking.paymentStatus === "REVIEW" ? "Peninjauan sebelumnya ditutup" : "Peninjauan ditutup"}</strong>
-      <p>{review.reviewedByName} · {reminderTimestamp(review.reviewedAt, timeZone)}</p>
-      <p className="whitespace-pre-wrap">{review.note}</p>
-    </div> : <>
-      {cashierMethod ? <p>{canClose
+    {cashierMethod && booking.paymentGateway === "MIDTRANS" && <p>
+      DP Midtrans belum tercatat. Jika DP masuk kemudian, periksa juga kuitansi Midtrans di tugas pemilik.
+    </p>}
+    {booking.overpaymentReview && review !== booking.overpaymentReview && <ReviewRecord
+      title="Peninjauan kelebihan bayar sebelumnya" review={booking.overpaymentReview} timeZone={timeZone} />}
+    {booking.cashierCancellationReview && review !== booking.cashierCancellationReview && <ReviewRecord
+      title="Peninjauan kasir sebelumnya" review={booking.cashierCancellationReview} timeZone={timeZone} />}
+    {review ? <ReviewRecord current review={review} timeZone={timeZone}
+      title={booking.paymentStatus === "REVIEW" ? "Peninjauan sebelumnya ditutup" : "Peninjauan ditutup"} /> : <>
+      {cashierMethod && !deadline ? <p>{canClose
         ? "Cocokkan kuitansi kasir dengan bukti pengembalian sebelum menutup peninjauan."
         : "Catat dana yang sudah dikembalikan pada kuitansi kasir. Peninjauan bisa ditutup setelah sisa pengembalian mencapai Rp0."}</p>
       : mixed ? <>
@@ -350,7 +366,8 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
           ? "Seluruh dana sudah dikembalikan. Reservasi tetap dibatalkan setelah peninjauan ditutup."
           : "Setelah ditutup, pembayaran ditandai lunas."}</p>
         <button type="submit" className="ops-primary" disabled={pending || !note.trim()}>
-          {pending ? "Menyimpan…" : deadline ? "Tutup tanpa penerimaan" : "Tutup peninjauan"}
+          {pending ? "Menyimpan…" : deadline && cashierMethod ? "Tutup tanpa penerimaan DP"
+            : deadline ? "Tutup tanpa penerimaan" : "Tutup peninjauan"}
         </button>
       </form>}
     </>}
@@ -412,13 +429,15 @@ function BookingDetail({ booking, timeZone, reception, onClose, onRescheduled, o
       <section><h3>Pembayaran</h3><PaymentDetails booking={booking} />
         {(reception || keepCheckedInDetail) && <DepositReview booking={booking} timeZone={timeZone} reception={reception} />}
         {keepCheckedInDetail && <MidtransRecovery booking={booking} timeZone={timeZone} />}
-        {keepCheckedInDetail && booking.paymentGateway === "MIDTRANS" && booking.paymentStatus !== "REFUNDED" && <>
-          <MidtransCheckoutLink booking={booking} keepInDetail={keepCheckedInDetail} />
+        {keepCheckedInDetail && booking.paymentGateway === "MIDTRANS" && (booking.paymentStatus !== "REFUNDED" ||
+          (booking.cashierCancellationReview && booking.cashierRefundMethod)) && <>
+          {booking.paymentStatus !== "REFUNDED" && <MidtransCheckoutLink booking={booking} keepInDetail={keepCheckedInDetail} />}
           <MidtransStatusCheck key={booking.midtransRecoveryReview?.deadline ?? booking.id}
             booking={booking} keepInDetail={keepCheckedInDetail} />
         </>}
       </section>
-      {keepCheckedInDetail && <PaymentReview key={booking.midtransRecoveryReview?.deadline ?? booking.depositReviewRequest?.deadline ?? booking.id}
+      {keepCheckedInDetail && <PaymentReview key={booking.midtransRecoveryReview?.deadline ?? booking.depositReviewRequest?.deadline
+        ?? booking.id + "-" + booking.amountReceived}
         booking={booking} timeZone={timeZone} keepInDetail={keepCheckedInDetail} />}
       {reviewError && <div className="mb-3 text-[var(--nc-danger)]" role="alert">{reviewError}</div>}
       {reviewFirst && scheduleForm}

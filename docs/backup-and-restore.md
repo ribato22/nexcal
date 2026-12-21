@@ -280,7 +280,7 @@ Arsip lama menampilkan **tidak tersedia** untuk data yang belum didukung versiny
 
 ### Periksa riwayat penutupan kelebihan bayar
 
-Untuk cadangan mulai v2.20.0, setiap uji pulih otomatis mencocokkan riwayat penutupan dengan kedua kuitansi bertanggal dan pengembalian pada masing-masing reservasi. Uji gagal jika catatan penutupan hilang dari kasus yang sudah lunas, nominalnya tidak cocok, atau kasus kembali terbuka tanpa sengketa baru. Ringkasan tidak menampilkan isi catatan pemilik. Pada cadangan sebelum v2.20.0, riwayat penutupan ditandai **tidak tersedia**.
+Untuk cadangan mulai v2.20.0, setiap uji pulih otomatis mencocokkan riwayat penutupan dengan kedua kuitansi bertanggal dan pengembalian pada masing-masing reservasi. Uji gagal jika catatan penutupan hilang dari kasus yang sudah lunas, nominalnya tidak cocok, atau kasus kembali terbuka tanpa sengketa baru atau bukti pembatalan. Ringkasan tidak menampilkan isi catatan pemilik. Pada cadangan sebelum v2.20.0, riwayat penutupan ditandai **tidak tersedia**.
 
 Dalam contoh ini pasien sudah membayar Rp350.000 di kasir saat DP Midtrans Rp175.000 masuk. Kedua kuitansi berjumlah Rp525.000. Setelah satu pengembalian Rp175.000, neto menjadi Rp350.000 dan pemilik menutup kasus.
 
@@ -291,7 +291,7 @@ sh scripts/restore-drill.sh "$HOME/nexcal-backups/NAMA-CADANGAN-SIMULASI" 1 5250
 ```
 
 - `--overpayment-reviews` menghitung seluruh catatan penutupan kelebihan bayar. Opsi `--reviews` tetap menghitung pemeriksaan transaksi susulan pada tutup kas.
-- `--closed-overpayments` menghitung kasus yang tetap berstatus **Lunas**. Jika ada sengketa baru dari Midtrans, riwayat penutupan tetap ada meski pembayaran perlu diperiksa lagi.
+- `--closed-overpayments` menghitung kasus yang tetap berstatus **Lunas**. Jika ada sengketa baru dari Midtrans atau reservasi kemudian dibatalkan, riwayat penutupan tetap ada meski status pembayaran berubah.
 - `--net` memeriksa penerimaan neto dalam rupiah. Skrip mengurangi bruto bertanggal dengan seluruh pengembalian dalam cadangan. Pengembalian tambahan yang sah mengurangi neto tanpa mengubah angka saat kasus ditutup. Nilai neto bisa negatif.
 
 ### Periksa pembayaran setelah reservasi kedaluwarsa
@@ -334,9 +334,18 @@ Setiap kuitansi harus dikembalikan seluruhnya, termasuk bila pengembalian dilaku
 
 ### Periksa pembatalan setelah pembayaran penuh di kasir
 
-Mulai v2.40.0, perbarui `restore-drill.sh` di server pemulihan untuk memeriksa kasus yang dibayar penuh di kasir. Skrip memeriksa bukti pembatalan oleh pasien atau klinik, catatan penutupan pemilik, dan satu kuitansi bertanggal senilai harga layanan. Metode penerimaan harus tunai atau transfer bank. Reservasi boleh mencantumkan besaran DP, tetapi penyedia pembayaran, referensi transaksi daring, tenggat pembayaran, dan waktu kedaluwarsa harus kosong.
+Mulai v2.40.0, perbarui `restore-drill.sh` di server pemulihan untuk memeriksa kasus yang dibayar penuh di kasir tanpa pembayaran daring. Skrip memeriksa bukti pembatalan oleh pasien atau klinik, catatan penutupan pemilik, dan satu kuitansi bertanggal senilai harga layanan. Metode penerimaan harus tunai atau transfer bank. Reservasi boleh mencantumkan besaran DP, tetapi penyedia pembayaran, referensi transaksi daring, tenggat pembayaran, dan waktu kedaluwarsa harus kosong.
 
 Seluruh pengembalian harus tercatat pada kuitansi asal dan jumlahnya harus sama dengan nominal penutupan serta harga layanan. Jika Rp75.000 dari pengembalian Rp350.000 tercatat pada reservasi lain, uji gagal meski neto klinik Rp0. Hasilnya masuk ke hitungan pembatalan pasien atau klinik sesuai pihak yang membatalkan.
+
+### Periksa DP Midtrans setelah pembayaran penuh di kasir
+
+Mulai v2.41.0, gunakan `restore-drill.sh` versi yang sama atau lebih baru. Untuk reservasi Rp350.000 yang dibatalkan setelah pembayaran penuh di kasir, cocokkan riwayat sesuai urutan transaksi.
+
+- Jika pemilik menutup pengembalian kasir sebelum DP masuk, keputusan Rp350.000 tetap tersimpan di `cashier_cancellation_reviews`. Saat DP Rp175.000 masuk, reservasi kembali perlu diperiksa. Setelah DP dikembalikan, penutupan akhir di `expired_deposit_reviews` mencakup kedua kuitansi senilai Rp525.000. Nominal penutupan awal sudah termasuk di dalamnya.
+- Jika pemilik menutup kelebihan bayar Rp175.000 sebelum pembatalan, keputusan itu tetap tersimpan di `overpayment_reviews`. Setelah pembatalan dan seluruh pengembalian, penutupan akhir juga harus mencakup Rp525.000.
+
+Uji menolak dua jenis keputusan awal pada reservasi yang sama. Uji juga menolak pengembalian yang salah kuitansi meski neto Rp0. Satu reservasi tetap dihitung sebagai satu kasus pembatalan. Cadangan sebelum v2.41.0 tetap dapat diperiksa tanpa tabel baru.
 
 ### Periksa riwayat Midtrans
 

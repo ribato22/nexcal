@@ -114,17 +114,28 @@ export type CancellationPayment = Pick<DepositReviewBooking,
   "paymentGateway" | "paymentRefId" | "paymentDueAt" | "paymentExpiredAt" | "legacyPaymentReview" |
   "dpAmount" | "totalPrice" | "receipts" | "paymentStatus" | "midtransReviewReason">;
 
-// The portal can quote a deposit even with no checkout. Only the dated
-// receipt proves full payment, and an outstanding gateway order is separate.
-export function hasFullCashierReceipt(booking: Omit<CancellationPayment, "paymentStatus">) {
-  const [receipt] = booking.receipts;
-  return booking.paymentGateway === null && booking.paymentRefId === null &&
-    booking.paymentDueAt === null && booking.paymentExpiredAt === null &&
-    !booking.legacyPaymentReview && booking.midtransReviewReason === null &&
-    booking.totalPrice > 0 && booking.dpAmount >= 0 && booking.dpAmount <= booking.totalPrice &&
-    booking.receipts.length === 1 && receipt.source === "MANUAL" && !!receipt.receivedAt &&
-    (receipt.cashierMethod === "CASH" || receipt.cashierMethod === "BANK_TRANSFER") &&
-    receipt.amount === booking.totalPrice;
+type CashierPayment = Omit<CancellationPayment, "paymentStatus">;
+
+function fullCashierReceipt(booking: CashierPayment) {
+  return !booking.legacyPaymentReview && booking.paymentExpiredAt === null && booking.totalPrice > 0 &&
+    booking.receipts.some(r => r.source === "MANUAL" && !!r.receivedAt &&
+      (r.cashierMethod === "CASH" || r.cashierMethod === "BANK_TRANSFER") && r.amount === booking.totalPrice);
+}
+
+// A quoted deposit alone does not imply there is an online order.
+export function hasFullCashierReceipt(booking: CashierPayment) {
+  return booking.paymentGateway === null && booking.paymentRefId === null && booking.paymentDueAt === null &&
+    booking.midtransReviewReason === null && booking.dpAmount >= 0 && booking.dpAmount <= booking.totalPrice &&
+    booking.receipts.length === 1 && fullCashierReceipt(booking);
+}
+
+// A full cashier payment on a Midtrans order can precede its first DP.
+// Once cancelled, the refund must account for both receipts.
+export function hasMidtransCashierPayment(booking: CashierPayment) {
+  const { receipts, dpAmount, totalPrice } = booking;
+  return booking.paymentGateway === "MIDTRANS" && dpAmount > 0 && dpAmount < totalPrice &&
+    fullCashierReceipt(booking) && (receipts.length === 1 || (receipts.length === 2 &&
+      receipts.some(r => r.source === "MIDTRANS" && !!r.receivedAt && r.amount === dpAmount)));
 }
 
 export function hasSingleMidtransCharge(booking: CancellationPayment) {
@@ -133,9 +144,8 @@ export function hasSingleMidtransCharge(booking: CancellationPayment) {
     receipt.source === "MIDTRANS" && matchesHoldCharge(booking, receipt.amount);
 }
 
-// A cashier balance complements the deposit. A full cashier payment plus a
-// late deposit is an overpayment and needs its own reconciliation.
 export function hasCancellableMidtransPayment(booking: CancellationPayment) {
+  if (hasMidtransCashierPayment(booking)) return true;
   if (booking.receipts.some(r => !r.receivedAt)) return false;
   if (booking.receipts.length === 1) return hasSingleMidtransCharge(booking);
   const { dpAmount, totalPrice, receipts } = booking;
