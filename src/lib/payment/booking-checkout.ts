@@ -16,8 +16,12 @@ function providersManagedBy(ownerId: string): Prisma.UserWhereInput {
   return { OR: [owner, { organization: { members: { some: owner } } }] };
 }
 
+export function ownerBookingFilter(bookingId: string, ownerId: string): Prisma.BookingWhereInput {
+  return { id: bookingId, user: providersManagedBy(ownerId) };
+}
+
 export function ownerMidtransBookingFilter(bookingId: string, ownerId: string): Prisma.BookingWhereInput {
-  return { id: bookingId, paymentGateway: "MIDTRANS", user: providersManagedBy(ownerId) };
+  return { ...ownerBookingFilter(bookingId, ownerId), paymentGateway: "MIDTRANS" };
 }
 
 // Mirrors checkoutOptions for paginated owner reads. Slot availability is checked under lock on recovery.

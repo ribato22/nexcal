@@ -345,6 +345,106 @@ test("only the clinic owner can clear a fully returned payment on an expired hol
     }
   }
 
+  async function cashierVisit(method: "CASH" | "BANK_TRANSFER", dpAmount: number) {
+    const startTime = new Date(nextSlot);
+    nextSlot += 3600000;
+    const visit = await prisma.booking.create({ data: {
+      ...scope, serviceTypeId: service.id, totalPrice: 350000, dpAmount, status: "CONFIRMED",
+      startTime, date: startTime, endTime: new Date(+startTime + 1800000),
+      patientName: "Simulasi kasir", patientPhone: "0000000000",
+    } });
+    await recordCashBalance(visit.id, owner.id, visit.totalPrice, method);
+    const receiptId = (await read(visit.id)).receipts[0].id;
+    const refund = async (amount: number) => ({
+      receiptId, requestId: randomUUID(), method, amount, reason: "Pembatalan di kasir",
+      balanceToken: (await readRefundBalance(prisma, visit.id)).balanceToken, refundedAt: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
+    });
+    return { id: visit.id, managementToken: visit.managementToken, refund };
+  }
+
+  for (const by of [null, staff, owner]) {
+    for (const method of ["CASH", "BANK_TRANSFER"] as const) {
+      await t.test(`cashier-only ${method} cancellation by ${by?.role ?? "patient"} requires a fully returned receipt`, async () => {
+        // A portal visit can store a quoted DP even when online checkout is disabled.
+        const { id, managementToken, refund } = await cashierVisit(method, method === "CASH" ? 0 : 175000);
+        if (by) assert.equal((await cancelInClinic(id, by.id)).success, true);
+        else assert.equal((await cancelBookingByPatient(managementToken, 0)).success, true);
+        const open = await read(id);
+        assert.deepEqual([open.status, open.paymentStatus, open.midtransReviewReason], ["CANCELLED", "REVIEW", null]);
+        assert.deepEqual(open.receipts.map(r => [r.source, r.amount, r.cashierMethod]), [["MANUAL", 350000, method]]);
+        await assert.rejects(recordCashBalance(id, owner.id, 350000, method), /tidak dapat ditagih/);
+        actorId = owner.id;
+        const queue = () => getBookings({ visitId: id, reviewOnly: true });
+        const first = await refund(125000);
+        const stale = await refund(125000);
+        await recordRefund(owner.id, first);
+        await recordRefund(owner.id, first);
+        await assert.rejects(recordRefund(colleague.id, stale), /berubah/);
+        const partial = await queue();
+        assert.equal(partial.total, 1);
+        assert.equal(partial.rows[0].expiredDepositState, "REFUND");
+        assert.equal(partial.rows[0].amountRefunded, 125000);
+        await assert.rejects(closeExpiredDeposit(id, owner.id, note), /berubah/);
+        await recordRefund(owner.id, await refund(225000));
+        assert.equal((await queue()).rows[0].expiredDepositState, "READY");
+        for (const other of [desk, staff, outsider]) await assert.rejects(closeExpiredDeposit(id, other.id, note));
+        const closed = await Promise.allSettled([
+          closeExpiredDeposit(id, owner.id, note), closeExpiredDeposit(id, colleague.id, "Tab kedua"),
+        ]);
+        assert.equal(closed.filter(r => r.status === "fulfilled").length, 1);
+        const result = await read(id);
+        assert.deepEqual([result.status, result.paymentStatus, result.expiredDepositReview?.amount], ["CANCELLED", "REFUNDED", 350000]);
+        assert.equal(result.receipts.length, 1);
+        assert.equal(result.receipts[0].id, first.receiptId);
+        assert.deepEqual(result.receipts[0].refunds.map(f => f.amount).sort((a, b) => a - b), [125000, 225000]);
+        assert.equal((await queue()).total, 0);
+        await assert.rejects(recordMidtransPayment(id, 175000, new Date()), /Midtrans/);
+        await applyMidtransStatus(id, "REFUND_NOTICE");
+        assert.deepEqual(await read(id), result);
+      });
+    }
+  }
+
+  for (const returned of [125000, 350000]) {
+    await t.test(`cashier cancellation credits Rp${returned} already returned before cancellation`, async () => {
+      const { id, refund } = await cashierVisit("BANK_TRANSFER", 0);
+      await recordRefund(owner.id, await refund(returned));
+      assert.equal((await cancelInClinic(id, staff.id)).success, true);
+      actorId = owner.id;
+      const queue = await getBookings({ visitId: id, reviewOnly: true });
+      assert.equal(queue.total, 1);
+      assert.equal(queue.rows[0].amountRefunded, returned);
+      assert.equal(queue.rows[0].expiredDepositState, returned === 350000 ? "READY" : "REFUND");
+      if (returned < 350000) {
+        await assert.rejects(closeExpiredDeposit(id, owner.id, note), /berubah/);
+        await recordRefund(owner.id, await refund(350000 - returned));
+      }
+      await closeExpiredDeposit(id, owner.id, note);
+      const closed = await read(id);
+      assert.equal(closed.expiredDepositReview?.amount, 350000);
+      assert.equal(closed.receipts[0].refunds.length, returned === 350000 ? 1 : 2);
+    });
+  }
+
+  await t.test("a cashier-only review requires a documented cancellation and an unambiguous offline receipt", async () => {
+    const { id, managementToken } = await cashierVisit("CASH", 350000);
+    assert.equal((await cancelBookingByPatient(managementToken, 0)).success, true);
+    const booking = await read(id);
+    const receipt = { ...booking.receipts[0], refunds: [{ amount: 350000 }] };
+    const paidBack = { ...booking, receipts: [receipt] };
+    assert.equal(expiredDepositState(paidBack), "READY");
+    for (const change of [
+      { patientCancelledAt: null }, { legacyPaymentReview: true }, { paymentExpiredAt: new Date() },
+      { paymentGateway: "MIDTRANS" }, { paymentGateway: "OTHER" }, { paymentRefId: "issued" },
+      { paymentDueAt: new Date() }, { midtransReviewReason: "GATEWAY" as const }, { totalPrice: 360000 },
+    ]) assert.equal(expiredDepositState({ ...paidBack, ...change }), null);
+    for (const change of [
+      { cashierMethod: null }, { receivedAt: null }, { source: "LEGACY" }, { amount: 200000 },
+      { refunds: [{ amount: 350001 }] },
+    ]) assert.equal(expiredDepositState({ ...booking, receipts: [{ ...receipt, ...change }] }), null);
+    assert.equal(expiredDepositState({ ...booking, receipts: [receipt, { ...receipt, source: "MIDTRANS" }] }), null);
+  });
+
   for (const by of [null, staff, owner]) {
     for (const order of ["paid", "concurrent", "cancelled"] as const) {
       await t.test(`cashier and ${by?.role ?? "patient"} cancellation: ${order}`, async () => {

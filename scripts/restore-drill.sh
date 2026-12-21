@@ -355,8 +355,8 @@ SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS miss
            :cancelled_at IS NOT NULL AS patient_cancelled,
            c.cancelled_at IS NOT NULL AS clinic_cancelled,
            b.payment_status = 'REFUNDED' AND b.midtrans_review_reason IS NULL AS closed,
-           b.payment_status = 'REVIEW' AND b.midtrans_review_reason = 'GATEWAY' AS disputed,
-           b.payment_gateway = 'MIDTRANS' AND b.status = 'CANCELLED' AND NOT b.legacy_payment_review
+           b.payment_gateway = 'MIDTRANS' AND b.payment_status = 'REVIEW' AND b.midtrans_review_reason = 'GATEWAY' AS disputed,
+           b.status = 'CANCELLED' AND NOT b.legacy_payment_review
              AND CASE WHEN c.cancelled_at IS NOT NULL THEN
                    :cancelled_at IS NULL AND b.payment_expired_at IS NULL AND c.cancelled_at <= v.reviewed_at
                    AND btrim(c.actor_id) <> '' AND btrim(c.actor_name) <> '' AND c.actor_role IN ('STAFF', 'OWNER')
@@ -374,22 +374,33 @@ SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS miss
              AND (SELECT sum(r.amount) = v.amount
                     AND bool_and(r.received_at IS NOT NULL
                       AND coalesce((SELECT sum(f.amount) FROM public.payment_refunds f WHERE f.receipt_id = r.id), 0) = r.amount)
-                    AND count(*) FILTER (WHERE r.source = 'MIDTRANS'
-                      AND r.amount = coalesce(nullif(b.dp_amount, 0), b.total_price)) = 1
-                    -- An expired hold cannot have a cashier settlement.
-                    AND (count(*) = 1 OR (
-                      count(*) = 2 AND (:cancelled_at IS NOT NULL OR c.cancelled_at IS NOT NULL)
-                      AND b.dp_amount > 0 AND b.dp_amount < b.total_price
-                      AND count(*) FILTER (WHERE r.source = 'MANUAL' AND r.amount = b.total_price - b.dp_amount) = 1
-                    ))
+                    AND CASE WHEN b.payment_gateway IS NULL THEN
+                      -- A quoted DP is not evidence of an online payment.
+                      (:cancelled_at IS NOT NULL OR c.cancelled_at IS NOT NULL)
+                      AND b.payment_ref_id IS NULL AND b.payment_due_at IS NULL AND b.payment_expired_at IS NULL
+                      AND b.total_price > 0 AND count(*) = 1
+                      AND count(*) FILTER (WHERE r.source = 'MANUAL' AND r.amount = b.total_price
+                        AND r.cashier_method IN ('CASH', 'BANK_TRANSFER')) = 1
+                    ELSE
+                      b.payment_gateway = 'MIDTRANS' AND count(*) FILTER (WHERE r.source = 'MIDTRANS'
+                        AND r.amount = coalesce(nullif(b.dp_amount, 0), b.total_price)) = 1
+                      -- An expired hold cannot have a cashier settlement.
+                      AND (count(*) = 1 OR (
+                        count(*) = 2 AND (:cancelled_at IS NOT NULL OR c.cancelled_at IS NOT NULL)
+                        AND b.dp_amount > 0 AND b.dp_amount < b.total_price
+                        AND count(*) FILTER (WHERE r.source = 'MANUAL' AND r.amount = b.total_price - b.dp_amount) = 1
+                      ))
+                    END
                     FROM public.payment_receipts r WHERE r.booking_id = b.id) AS matches_review
       FROM public.bookings b
       CROSS JOIN LATERAL (VALUES (:clinic_evidence)) AS c(cancelled_at, actor_id, actor_name, actor_role)
       LEFT JOIN public.expired_deposit_reviews v ON v.booking_id = b.id
      WHERE v.booking_id IS NOT NULL OR
-           (b.payment_status = 'REFUNDED' AND b.payment_gateway = 'MIDTRANS'
-             AND (c.cancelled_at IS NOT NULL OR :cancelled_at IS NOT NULL OR b.payment_expired_at IS NOT NULL OR
-                  (b.payment_due_at IS NOT NULL AND b.cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.')))
+           (b.payment_status = 'REFUNDED' AND (
+             c.cancelled_at IS NOT NULL OR :cancelled_at IS NOT NULL OR
+             (b.payment_gateway = 'MIDTRANS' AND (b.payment_expired_at IS NOT NULL OR
+               (b.payment_due_at IS NOT NULL AND b.cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.')))
+           ))
   )
   SELECT count(*) FILTER (WHERE recorded AND NOT patient_cancelled AND NOT clinic_cancelled),
          count(*) FILTER (WHERE recorded AND closed AND NOT patient_cancelled AND NOT clinic_cancelled),

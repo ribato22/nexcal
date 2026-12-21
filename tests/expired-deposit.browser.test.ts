@@ -71,13 +71,117 @@ async function closeFromTwoTabs(tabs: Page[], notes: string[]) {
   return notes[results.indexOf(false)];
 }
 
+async function practiceClinic(t: test.TestContext, { full = false, checkedEarlier = false, cashierOnly = false } = {}) {
+  const charged = full ? 350000 : 175000;
+  assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a disposable, migrated PostgreSQL database");
+  process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
+  process.env.TZ = "Asia/Jakarta";
+  const { prisma } = await import("../src/lib/prisma");
+  const { getAvailableSlotsAction } = await import("../src/actions/slots");
+  const { reconcileNextMidtransPayment } = await import("../src/lib/payment/midtrans-reconciliation");
+  const signingKey = "expired-deposit-signature-fixture";
+  const clinic = await prisma.organization.create({ data: {
+    slug: randomUUID(), name: "Klinik Simulasi Melati",
+    ...(!cashierOnly && { midtransServerKey: "SB-Mid-server-upgrade-fixture", midtransSignatureSecretKey: signingKey }),
+  } });
+  const members = { organizationId: clinic.id };
+  const scope = { booking: { user: members } };
+  t.after(async () => {
+    try {
+      await prisma.expiredDepositReview.deleteMany({ where: scope });
+      await prisma.paymentRefund.deleteMany({ where: { receipt: scope } });
+      await prisma.paymentReceipt.deleteMany({ where: scope });
+      await prisma.booking.deleteMany({ where: { user: members } });
+      await prisma.user.deleteMany({ where: members });
+      await prisma.organization.delete({ where: { id: clinic.id } });
+    } finally { await prisma.$disconnect(); }
+  });
+
+  const password = randomUUID();
+  const owner = await prisma.user.create({ data: {
+    ...members, role: "OWNER", name: "Sari Pemilik", email: randomUUID() + "@example.invalid", hashedPassword: await hash(password, 4),
+  } });
+  const startTime = new Date();
+  startTime.setDate(startTime.getDate() + 3);
+  startTime.setHours(9, 0, 0, 0);
+  const provider = await prisma.user.create({ data: {
+    ...members, role: "STAFF", name: "Dr. Intan", email: randomUUID() + "@example.invalid", hashedPassword: owner.hashedPassword,
+    schedules: { create: { dayOfWeek: startTime.getDay(), startTime: "09:00", endTime: "10:00" } },
+    serviceTypes: { create: { name: "Konsultasi simulasi", price: 350000, dpPercentage: full ? 100 : 50, duration: 30, bufferTime: 0 } },
+  }, include: { serviceTypes: true } });
+  const slot = { userId: provider.id, serviceTypeId: provider.serviceTypes[0].id, date: toDatabaseDate(startTime),
+    startTime, endTime: new Date(+startTime + 1800000), totalPrice: 350000 };
+  const original = await prisma.booking.create({ data: {
+    ...slot, patientName: "Ayu Simulasi", patientPhone: "0000000000", dpAmount: charged,
+    ...(!cashierOnly && {
+      paymentGateway: "MIDTRANS", paymentDueAt: new Date(Date.now() + 1800000), paymentRefId: "late-dp",
+      paymentUrl: "https://app.sandbox.midtrans.com/snap/v4/redirection/late-dp",
+    }),
+  } });
+  const read = () => prisma.booking.findUniqueOrThrow({ where: { id: original.id },
+    include: { receipts: { orderBy: { source: "asc" }, include: { refunds: { orderBy: { id: "asc" } } } }, expiredDepositReview: true,
+      depositReviewRequest: { include: { decisions: true } } } });
+  async function available() {
+    const result = await getAvailableSlotsAction(slot.date.toISOString().slice(0, 10), slot.serviceTypeId);
+    assert.equal(result.error, null);
+    return result.slots.filter(s => s.available).map(s => s.startTime);
+  }
+  const server = fork(join(__dirname, "fixtures", "booking-browser-server.mjs"), [], {
+    execArgv: cashierOnly ? [] : ["--require", join(__dirname, "fixtures", "upgrade-midtrans.cjs")],
+    env: { ...process.env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1", AUTH_SECRET: randomUUID(),
+      MIDTRANS_SERVER_KEY: "", MIDTRANS_CLIENT_KEY: "", MIDTRANS_SIGNATURE_SECRET_KEY: "",
+      NEXCAL_TEST_MIDTRANS_BOOKING: cashierOnly ? "" : original.id, NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true",
+      NEXCAL_TEST_MIDTRANS_DANA_BOOKING: checkedEarlier ? original.id : "",
+      NEXCAL_TEST_MIDTRANS_FULL_BOOKING: full ? original.id : "", NEXCAL_MIDTRANS_RECONCILIATION_DISABLED: "true",
+      NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true", NEXCAL_REMINDER_DELIVERY_DISABLED: "true" },
+  });
+  t.after(async () => {
+    if (!server.connected) return;
+    const exited = once(server, "exit", { signal: AbortSignal.timeout(10_000) });
+    server.disconnect();
+    await exited;
+  });
+  const [{ url }] = await once(server, "message", { signal: AbortSignal.timeout(75_000) });
+  const order = "NEXCAL-" + original.id;
+  const gross = charged.toFixed(2);
+  const signature = createHash("sha512").update(order + "200" + gross + signingKey).digest("hex");
+  async function notify() {
+    assert.ok(!cashierOnly);
+    const response = await fetch(url + "/api/payment/callback", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ order_id: order, status_code: "200", gross_amount: gross, signature_key: signature,
+        ...(checkedEarlier && { payment_type: "dana", transaction_id: "DANA-STATUS-FIXTURE" }) }),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { status: "ok" });
+  }
+  const browser = await chromium.launch(process.env.NEXCAL_BROWSER_EXECUTABLE
+    ? { executablePath: process.env.NEXCAL_BROWSER_EXECUTABLE } : { channel: "chrome" });
+  t.after(() => browser.close());
+  const options = { timezoneId: "Asia/Jakarta", locale: "id-ID", reducedMotion: "reduce" } as const;
+  const ownerContext = await browser.newContext({ ...options, viewport: { width: 1440, height: 960 } });
+  const page = await ownerContext.newPage();
+  const patient = await browser.newPage({ ...options, viewport: { width: 390, height: 844 } });
+  await Promise.all([page, patient].map(ignoreDevReloads));
+  async function login(tab: Page, user: typeof owner) {
+    await tab.goto(url + "/login");
+    await tab.getByLabel("Email", { exact: true }).fill(user.email);
+    await tab.getByLabel("Kata sandi", { exact: true }).fill(password);
+    await tab.getByRole("button", { name: "Masuk", exact: true }).click();
+    await tab.waitForURL(user.role === "RECEPTIONIST" ? "**/admin/bookings" : "**/admin/dashboard");
+  }
+  const visit = "/admin/bookings?visit=" + original.id;
+  const task = page.locator(`a[href="${visit}"]`);
+  return { prisma, members, owner, provider, slot, startTime, original, read, available, url, browser, options, page, patient, login, visit, task,
+    reconcileNextMidtransPayment, notify, charged };
+}
+
 for (const mode of [
   "expired", "checked", "full", "paid-before-cancel", "paid-after-cancel",
   "staff-before-cancel", "staff-after-cancel", "owner-before-cancel", "owner-after-cancel",
   "mixed-after-settlement", "mixed-race",
 ] as const) {
   const full = mode === "full";
-  const charged = full ? 350000 : 175000;
   const checkedEarlier = mode === "checked";
   const mixed = mode.startsWith("mixed-");
   const racing = mode === "mixed-race";
@@ -96,101 +200,8 @@ for (const mode of [
     : "owner discovers a paid deposit before closing after three missed checks";
   test(`${scenario} — refund and webhook replay leave the replacement patient undisturbed`,
     { timeout: 240_000 }, async t => {
-    assert.ok(process.env.NEXCAL_TEST_DATABASE_URL, "Provide a disposable, migrated PostgreSQL database");
-    process.env.DATABASE_URL = process.env.NEXCAL_TEST_DATABASE_URL;
-    process.env.TZ = "Asia/Jakarta";
-    const { prisma } = await import("../src/lib/prisma");
-    const { getAvailableSlotsAction } = await import("../src/actions/slots");
-    const { reconcileNextMidtransPayment } = await import("../src/lib/payment/midtrans-reconciliation");
-    const signingKey = "expired-deposit-signature-fixture";
-    const clinic = await prisma.organization.create({ data: {
-      slug: randomUUID(), name: "Klinik Simulasi Melati", midtransServerKey: "SB-Mid-server-upgrade-fixture",
-      midtransSignatureSecretKey: signingKey,
-    } });
-    const members = { organizationId: clinic.id };
-    const scope = { booking: { user: members } };
-    t.after(async () => {
-      try {
-        await prisma.expiredDepositReview.deleteMany({ where: scope });
-        await prisma.paymentRefund.deleteMany({ where: { receipt: scope } });
-        await prisma.paymentReceipt.deleteMany({ where: scope });
-        await prisma.booking.deleteMany({ where: { user: members } });
-        await prisma.user.deleteMany({ where: members });
-        await prisma.organization.delete({ where: { id: clinic.id } });
-      } finally { await prisma.$disconnect(); }
-    });
-
-    const password = randomUUID();
-    const owner = await prisma.user.create({ data: {
-      ...members, role: "OWNER", name: "Sari Pemilik", email: randomUUID() + "@example.invalid", hashedPassword: await hash(password, 4),
-    } });
-    const startTime = new Date();
-    startTime.setDate(startTime.getDate() + 3);
-    startTime.setHours(9, 0, 0, 0);
-    const provider = await prisma.user.create({ data: {
-      ...members, role: "STAFF", name: "Dr. Intan", email: randomUUID() + "@example.invalid", hashedPassword: owner.hashedPassword,
-      schedules: { create: { dayOfWeek: startTime.getDay(), startTime: "09:00", endTime: "10:00" } },
-      serviceTypes: { create: { name: "Konsultasi simulasi", price: 350000, dpPercentage: full ? 100 : 50, duration: 30, bufferTime: 0 } },
-    }, include: { serviceTypes: true } });
-    const slot = { userId: provider.id, serviceTypeId: provider.serviceTypes[0].id, date: toDatabaseDate(startTime),
-      startTime, endTime: new Date(+startTime + 1800000), totalPrice: 350000 };
-    const original = await prisma.booking.create({ data: {
-      ...slot, patientName: "Ayu Simulasi", patientPhone: "0000000000", paymentGateway: "MIDTRANS", dpAmount: charged,
-      paymentDueAt: new Date(Date.now() + 1800000), paymentRefId: "late-dp",
-      paymentUrl: "https://app.sandbox.midtrans.com/snap/v4/redirection/late-dp",
-    } });
-    const read = () => prisma.booking.findUniqueOrThrow({ where: { id: original.id },
-      include: { receipts: { orderBy: { source: "asc" }, include: { refunds: true } }, expiredDepositReview: true,
-        depositReviewRequest: { include: { decisions: true } } } });
-    async function available() {
-      const result = await getAvailableSlotsAction(slot.date.toISOString().slice(0, 10), slot.serviceTypeId);
-      assert.equal(result.error, null);
-      return result.slots.filter(s => s.available).map(s => s.startTime);
-    }
-    const server = fork(join(__dirname, "fixtures", "booking-browser-server.mjs"), [], {
-      execArgv: ["--require", join(__dirname, "fixtures", "upgrade-midtrans.cjs")],
-      env: { ...process.env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1", AUTH_SECRET: randomUUID(),
-        NEXCAL_TEST_MIDTRANS_BOOKING: original.id, NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true",
-        NEXCAL_TEST_MIDTRANS_DANA_BOOKING: checkedEarlier ? original.id : "",
-        NEXCAL_TEST_MIDTRANS_FULL_BOOKING: full ? original.id : "", NEXCAL_MIDTRANS_RECONCILIATION_DISABLED: "true",
-        NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true", NEXCAL_REMINDER_DELIVERY_DISABLED: "true" },
-    });
-    t.after(async () => {
-      if (!server.connected) return;
-      const exited = once(server, "exit", { signal: AbortSignal.timeout(10_000) });
-      server.disconnect();
-      await exited;
-    });
-    const [{ url }] = await once(server, "message", { signal: AbortSignal.timeout(75_000) });
-    const order = "NEXCAL-" + original.id;
-    const gross = charged.toFixed(2);
-    const signature = createHash("sha512").update(order + "200" + gross + signingKey).digest("hex");
-    async function notify() {
-      const response = await fetch(url + "/api/payment/callback", {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ order_id: order, status_code: "200", gross_amount: gross, signature_key: signature,
-          ...(checkedEarlier && { payment_type: "dana", transaction_id: "DANA-STATUS-FIXTURE" }) }),
-      });
-      assert.equal(response.status, 200);
-      assert.deepEqual(await response.json(), { status: "ok" });
-    }
-    const browser = await chromium.launch(process.env.NEXCAL_BROWSER_EXECUTABLE
-      ? { executablePath: process.env.NEXCAL_BROWSER_EXECUTABLE } : { channel: "chrome" });
-    t.after(() => browser.close());
-    const options = { timezoneId: "Asia/Jakarta", locale: "id-ID", reducedMotion: "reduce" } as const;
-    const ownerContext = await browser.newContext({ ...options, viewport: { width: 1440, height: 960 } });
-    const page = await ownerContext.newPage();
-    const patient = await browser.newPage({ ...options, viewport: { width: 390, height: 844 } });
-    await Promise.all([page, patient].map(ignoreDevReloads));
-    async function login(tab: Page, user: typeof owner) {
-      await tab.goto(url + "/login");
-      await tab.getByLabel("Email", { exact: true }).fill(user.email);
-      await tab.getByLabel("Kata sandi", { exact: true }).fill(password);
-      await tab.getByRole("button", { name: "Masuk", exact: true }).click();
-      await tab.waitForURL(user.role === "RECEPTIONIST" ? "**/admin/bookings" : "**/admin/dashboard");
-    }
-    const visit = "/admin/bookings?visit=" + original.id;
-    const task = page.locator(`a[href="${visit}"]`);
+    const { prisma, members, owner, provider, slot, startTime, original, read, available, url, browser, options, page, patient, login, visit, task,
+      reconcileNextMidtransPayment, notify, charged } = await practiceClinic(t, { full, checkedEarlier });
     let cashierSettled = false;
     async function checkTask(open: boolean, remaining?: number) {
       await page.goto(url + "/admin/today");
@@ -586,5 +597,221 @@ for (const mode of [
     await amount(report, "Dikembalikan", grossReceived);
     await amount(report, "Sisa sebelum biaya", 0);
     await capture(page, screenshot + "-laporan.png", true);
+  });
+}
+
+for (const [method, label, cancelledBy] of [
+  ["CASH", "Tunai", "pasien"],
+  ["BANK_TRANSFER", "Transfer bank", "klinik"],
+] as const) {
+  test("cashier only: " + method + " and cancellation by " + cancelledBy + " — two refunds and one owner decision",
+    { timeout: 240_000 }, async t => {
+    const { prisma, members, owner, provider, slot, startTime, original, read, available, url, browser, options,
+      page, patient, login, visit, task } = await practiceClinic(t, { cashierOnly: true });
+    const prefix = method === "CASH" ? "kasir-tunai" : "kasir-transfer";
+    const bookings = url + "/admin/bookings";
+    const portal = url + "/booking/manage/" + original.managementToken;
+    const staff = await browser.newPage({ ...options, viewport: { width: 1280, height: 900 } });
+    await ignoreDevReloads(staff);
+    await login(page, owner);
+    await login(staff, provider);
+    const actions = (tab: Page) => tab.getByRole("button", { name: "Aksi reservasi " + original.patientName });
+    const dialog = (tab: Page) => tab.getByRole("dialog", { name: "Detail reservasi" });
+    const close = (tab: Page) => dialog(tab).getByRole("button", { name: "Tutup peninjauan" });
+    const notes = (tab: Page) => dialog(tab).getByLabel("Catatan peninjauan");
+    const details = dialog(page);
+    async function checkTask(remaining: number | null) {
+      await page.goto(url + "/admin/today");
+      await page.getByRole("heading", { name: "Tindak lanjut" }).waitFor();
+      assert.equal(await task.count(), remaining === null ? 0 : 1);
+      if (remaining === null) return;
+      const text = await task.innerText();
+      assert.match(text, /Perlu pemeriksaan pemilik/);
+      assert.ok(text.includes(original.patientName) && text.includes("Dibatalkan oleh " + cancelledBy), text);
+      assert.ok(text.includes("Kasir") && text.includes(label), text);
+      assert.doesNotMatch(text, /Midtrans|\bDP\b/i);
+      const compact = text.replace(/\s/g, "");
+      assert.ok(compact.includes("BrutoRp350.000") && compact.includes("SisapengembalianRp" + remaining.toLocaleString("id-ID")), text);
+    }
+    async function checkHealth(open: boolean) {
+      await page.goto(url + "/admin/health");
+      const row = (name: string) => page.getByRole("listitem").filter({ has: page.getByRole("heading", { name, exact: true }) });
+      const reviews = row("Peninjauan pembayaran");
+      await reviews.getByText(open ? "1 pembayaran perlu ditinjau. Cocokkan dengan kuitansi asal."
+        : "Tidak ada pembayaran yang perlu ditinjau.", { exact: true }).waitFor();
+      assert.equal(await reviews.locator('a[href="/admin/bookings?payment=REVIEW"]').count(), open ? 1 : 0);
+      assert.doesNotMatch(await row("Midtrans").innerText(), /Perlu ditinjau|Tinjau pembayaran/);
+    }
+    async function checkCashier(tab: Page, remaining: number) {
+      const info = dialog(tab).locator('dl[aria-label="Pengembalian kasir"]');
+      await info.waitFor();
+      await info.getByText(label, { exact: true }).waitFor();
+      await amount(info, "Bruto", 350000);
+      await amount(info, "Sisa pengembalian", remaining);
+      assert.doesNotMatch(await dialog(tab).innerText(), /Midtrans|Bayar dengan DANA|Tutup tanpa penerimaan/i);
+    }
+
+    // Public bookings keep the service's quoted deposit even without an online gateway.
+    assert.deepEqual([original.status, original.paymentStatus, original.paymentGateway, original.paymentRefId,
+      original.paymentDueAt, original.paymentUrl], ["PENDING", "UNPAID", null, null, null, null]);
+    await page.goto(bookings);
+    await actions(page).click();
+    await page.getByRole("button", { name: /Catat pelunasan kasir\s*Rp\s*350\.000/ }).click();
+    const cashier = page.getByRole("dialog", { name: "Pelunasan kasir" });
+    await cashier.getByRole("radio", { name: label, exact: true }).check();
+    await cashier.getByRole("button", { name: "Simpan pelunasan" }).click();
+    await cashier.waitFor({ state: "hidden" });
+    await page.goto(bookings);
+    await actions(page).click();
+    await page.getByRole("button", { name: "Konfirmasi", exact: true }).click();
+    await page.getByRole("row").filter({ hasText: original.patientName }).getByText("Dikonfirmasi", { exact: true }).waitFor();
+    const paid = await read();
+    assert.deepEqual([paid.status, paid.paymentStatus], ["CONFIRMED", "PAID"]);
+    assert.deepEqual(paid.receipts.map(r => [r.source, r.cashierMethod, r.amount]), [["MANUAL", method, 350000]]);
+    const receipt = paid.receipts[0];
+    assert.ok(receipt.receivedAt);
+    await checkTask(null);
+    if (cancelledBy === "pasien") {
+      await patient.goto(portal);
+      const region = patient.getByRole("region", { name: "Detail reservasi" });
+      await region.getByRole("button", { name: "Batalkan reservasi", exact: true }).click();
+      await region.getByRole("button", { name: "Ya, batalkan reservasi", exact: true }).click();
+      await patient.getByRole("status").filter({ hasText: "Reservasi berhasil dibatalkan." }).waitFor();
+    } else {
+      await staff.goto(bookings);
+      await actions(staff).click();
+      const cancel = staff.getByRole("button", { name: "Batalkan", exact: true });
+      await cancel.click();
+      await staff.getByLabel("Alasan pembatalan").fill("Jadwal praktik berubah.");
+      await cancel.click();
+      await staff.getByRole("row").filter({ hasText: original.patientName }).getByText("Dibatalkan", { exact: true }).waitFor();
+    }
+    const cancelled = await read();
+    assert.deepEqual([cancelled.status, cancelled.paymentStatus, cancelled.paymentGateway, cancelled.receipts],
+      ["CANCELLED", "REVIEW", null, paid.receipts]);
+    assert.equal(Boolean(cancelled.patientCancelledAt), cancelledBy === "pasien");
+    assert.equal(cancelled.clinicCancelledById, cancelledBy === "klinik" ? provider.id : null);
+    assert.deepEqual(await available(), ["09:00", "09:30"]);
+    const replacement = await prisma.booking.create({ data: {
+      ...slot, status: "CONFIRMED", patientName: "Bima Simulasi", patientPhone: "0000000001",
+    } });
+    async function checkSlot() {
+      assert.deepEqual(await available(), ["09:30"]);
+      assert.deepEqual(await prisma.booking.findMany({ where: { userId: provider.id, startTime, status: { not: "CANCELLED" } } }), [replacement]);
+      assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: replacement.id } }), 0);
+    }
+    await checkSlot();
+    await patient.goto(portal);
+    const summary = patient.getByRole("complementary", { name: "Informasi pembayaran" });
+    await summary.getByText("Perlu rekonsiliasi", { exact: true }).waitFor();
+    assert.equal(await summary.getByRole("link", { name: /Bayar/ }).count(), 0);
+    await checkHealth(true);
+    await checkTask(350000);
+    await capture(page, prefix + "-tugas.png");
+    const report = page.getByRole("region", { name: "Saldo reservasi" });
+    const reasons = ["Bukti pengembalian pertama diperiksa", "Bukti pengembalian kedua diperiksa"];
+    const parts = [125000, 225000];
+    let remaining = 350000;
+    for (const [index, part] of parts.entries()) {
+      await task.click();
+      await checkCashier(page, remaining);
+      assert.equal(await close(page).count(), 0);
+      assert.equal(await notes(page).count(), 0);
+      if (index === 1) {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await details.locator('dl[aria-label="Pengembalian kasir"]').scrollIntoViewIfNeeded();
+        await capture(page, prefix + "-sisa-hp.png");
+        await page.setViewportSize({ width: 1440, height: 960 });
+      }
+      await details.getByRole("link", { name: "Penerimaan dan pengembalian" }).click();
+      await amount(report, "Bruto", 350000);
+      await amount(report, "Sisa sebelum biaya", remaining);
+      await report.getByText("Catat pengembalian dana", { exact: true }).click();
+      assert.equal(await report.getByLabel("Penerimaan asal").inputValue(), receipt.id);
+      await report.getByLabel("Jumlah pengembalian").fill(String(part));
+      await report.getByLabel("Cara pengembalian").selectOption(method);
+      await report.getByLabel("Alasan pengembalian").fill(reasons[index]);
+      await report.getByRole("button", { name: "Simpan pengembalian" }).click();
+      await page.getByRole("region", { name: "Rincian pengembalian" }).getByText(reasons[index], { exact: true }).waitFor();
+      remaining -= part;
+      await amount(report, "Dikembalikan", 350000 - remaining);
+      await amount(report, "Sisa sebelum biaya", remaining);
+      const state = await read();
+      assert.deepEqual([state.paymentStatus, state.expiredDepositReview, state.receipts.length], ["REVIEW", null, 1]);
+      const refunds = state.receipts[0].refunds.toSorted((a, b) => a.amount - b.amount);
+      assert.deepEqual(refunds.map(r => [r.receiptId, r.amount, r.method, r.reason]),
+        parts.slice(0, index + 1).map((n, i) => [receipt.id, n, method, reasons[i]]));
+      await checkTask(remaining);
+      await checkSlot();
+    }
+
+    // Once fully returned, only the owner can submit the decision.
+    const desk = await browser.newPage({ ...options, viewport: { width: 390, height: 844 } });
+    const receptionist = await prisma.user.create({ data: {
+      ...members, role: "RECEPTIONIST", name: "Rani Melati", email: randomUUID() + "@example.invalid", hashedPassword: owner.hashedPassword,
+    } });
+    await ignoreDevReloads(desk);
+    await login(desk, receptionist);
+    for (const tab of [staff, desk]) {
+      await tab.goto(url + visit);
+      await dialog(tab).getByRole("heading", { name: original.patientName }).waitFor();
+      assert.equal(await close(tab).count(), 0);
+      assert.equal(await notes(tab).count(), 0);
+    }
+    const other = await browser.newPage({ ...options, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    await ignoreDevReloads(other);
+    await login(other, owner);
+    await task.click();
+    await other.goto(url + visit);
+    const tabs = [page, other];
+    const decisions = ["Bukti dan kedua pengembalian sudah dicocokkan.", "Saldo nol sesuai dua bukti pengembalian."];
+    for (const [i, tab] of tabs.entries()) {
+      await checkCashier(tab, 0);
+      assert.ok(await close(tab).isDisabled());
+      await notes(tab).fill(decisions[i]);
+    }
+    await submitTogether(tabs, tabs.map(close), decisions);
+    const conflicts = await Promise.all(tabs.map(async (tab, i) => {
+      const saved = dialog(tab).getByRole("status").getByText(decisions[i], { exact: true });
+      const conflict = dialog(tab).getByRole("alert").filter({ hasText: "Data pembayaran berubah" });
+      await saved.or(conflict).first().waitFor();
+      return conflict.isVisible();
+    }));
+    assert.equal(conflicts.filter(Boolean).length, 1);
+    const note = decisions[conflicts.indexOf(false)];
+    const closed = await read();
+    const review = closed.expiredDepositReview;
+    assert.ok(review?.reviewedAt);
+    assert.deepEqual([review.reviewedById, review.reviewedByName, review.note, review.amount], [owner.id, owner.name, note, 350000]);
+    assert.deepEqual([closed.status, closed.paymentStatus, closed.midtransReviewReason, closed.receipts.length],
+      ["CANCELLED", "REFUNDED", null, 1]);
+    assert.equal(closed.receipts[0].id, receipt.id);
+    assert.equal(closed.receipts[0].refunds.length, 2);
+    assert.equal(await prisma.expiredDepositReview.count({ where: { bookingId: original.id } }), 1);
+    assert.equal(await prisma.midtransRecoveryCheck.count({ where: { bookingId: original.id } }), 0);
+    await checkTask(null);
+    await checkHealth(false);
+    await page.goto(url + visit);
+    await checkCashier(page, 0);
+    await checkReturned(details, 350000);
+    await details.getByText(note, { exact: true }).scrollIntoViewIfNeeded();
+    assert.equal(await close(page).count(), 0);
+    await capture(page, prefix + "-ditutup.png");
+    await patient.reload();
+    await patient.getByText("Dibatalkan", { exact: true }).waitFor();
+    await checkReturned(summary, 350000);
+    assert.equal(await summary.getByRole("link", { name: /Bayar/ }).count(), 0);
+    const html = await patient.content();
+    for (const internal of [...decisions, ...reasons, owner.name, replacement.patientName]) assert.ok(!html.includes(internal));
+    await capture(patient, prefix + "-pasien-hp.png", true);
+    await page.goto(url + "/admin/reports?booking=" + original.id);
+    await amount(report, "Bruto", 350000);
+    await amount(report, "Dikembalikan", 350000);
+    await amount(report, "Sisa sebelum biaya", 0);
+    const refunds = page.getByRole("region", { name: "Rincian pengembalian" });
+    for (const reason of reasons) await refunds.getByText(reason, { exact: true }).waitFor();
+    await capture(page, prefix + "-laporan.png", true);
+    await checkSlot();
+    assert.deepEqual(await read(), closed);
   });
 }

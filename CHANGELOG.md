@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.40.0
+
+- Jika pasien, praktisi, atau pemilik membatalkan reservasi yang dibayar penuh di kasir secara tunai atau transfer, pemilik mendapat satu tugas pengembalian di **Hari ini**.
+- Tugas menampilkan metode pembayaran dan sisa yang perlu dikembalikan. Pemilik bisa menutupnya dengan catatan setelah seluruh pengembalian dicatat pada kuitansi asal. NexCal tidak memindahkan dana.
+- Migrasi menandai pembatalan lama dengan bukti yang lengkap. Perbarui juga skrip pemulihan agar riwayat penutupan kasus kasir ikut diperiksa. [Panduan upgrade dari v2.39.0](https://github.com/ribato22/nexcal/blob/v2.40.0/docs/upgrades.md#upgrade-from-2390-to-2400).
+
 ## 2.39.0
 
 - Pembatalan reservasi dengan DP Midtrans dan pelunasan kasir menghasilkan satu tugas pemilik di **Hari ini**. Jika pembatalan tercatat lebih dulu, kasir tidak bisa menagih sisa pembayaran.

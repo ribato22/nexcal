@@ -14,8 +14,8 @@ import { addDays, startOfWeek, endOfWeek } from "date-fns";
 import { getDashboardScope, getDataScope, getDeskBookingFilter } from "@/lib/rbac";
 import { auth } from "@/lib/auth";
 import { MidtransProvider } from "@/lib/payment/midtrans";
-import { openDepositRequest, ownerPaymentReviewFilter, pastDepositDeadline, paymentExpiredReason, pendingMidtransDeposit, withinDepositWindow } from "@/lib/payment/deposit-hold";
-import { checkoutOptions, missingMidtransCheckoutFilter, openBookingCheckout, ownerMidtransBookingFilter } from "@/lib/payment/booking-checkout";
+import { hasFullCashierReceipt, openDepositRequest, ownerPaymentReviewFilter, pastDepositDeadline, paymentExpiredReason, pendingMidtransDeposit, withinDepositWindow } from "@/lib/payment/deposit-hold";
+import { checkoutOptions, missingMidtransCheckoutFilter, openBookingCheckout, ownerBookingFilter, ownerMidtransBookingFilter } from "@/lib/payment/booking-checkout";
 import { CalendarFeedError } from "@/lib/calendar-feed";
 import { isBookingSlotConflict } from "@/lib/booking-conflict";
 import { canCloseOverpayment, clearReopenedDeskCheck, closeExpiredDeposit, closeMidtransRecovery, closeOverpayment, closeUnpaidDeposit, DepositReceivedError, expiredDepositState, recoveryDeadline, recoveryHistory, reviewReceipts } from "@/lib/payment/overpayment";
@@ -96,6 +96,7 @@ export interface BookingWithService {
   expiredDepositReview: { reviewedByName: string; reviewedAt: Date; note: string } | null;
   expiredDepositState: ReturnType<typeof expiredDepositState>;
   mixedRefund?: { midtrans: number; cashier: number };
+  cashierRefundMethod?: CashierMethod;
   legacyPaymentReview: boolean;
   serviceType: {
     name: string;
@@ -273,8 +274,11 @@ async function findBookingRows(
     const pending = pendingMidtransDeposit({ ...booking, paymentDueAt }, receipts.length, now);
     const request = access !== "STAFF" && depositReviewRequest?.organizationId === organizationId ? depositReviewRequest : null;
     const payment = { ...booking, paymentDueAt, paymentExpiredAt, patientCancelledAt, clinicCancelledAt, midtransReviewReason };
+    const reviewPayment = { ...payment, receipts, paymentRefId };
     const reviewState = owner && !expiredDepositReview && !overpaymentReview
-      ? expiredDepositState({ ...payment, receipts }) : null;
+      ? expiredDepositState(reviewPayment) : null;
+    const cashierRefundMethod = owner && (reviewState || expiredDepositReview) && hasFullCashierReceipt(reviewPayment)
+      ? receipts[0].cashierMethod : null;
     const mixed = reviewState && receipts.length === 2;
     const midtrans = mixed && receipts.find(r => r.source === "MIDTRANS");
     const cashier = mixed && receipts.find(r => r.source === "MANUAL");
@@ -328,6 +332,7 @@ async function findBookingRows(
       amountRefunded, overpaymentReview: overpaymentReview ?? null,
       expiredDepositReview: expiredDepositReview ?? null,
       expiredDepositState: reviewState,
+      ...(cashierRefundMethod && { cashierRefundMethod }),
       ...(midtrans && cashier && { mixedRefund: {
         midtrans: midtrans.amount - totalReceived(midtrans.refunds),
         cashier: cashier.amount - totalReceived(cashier.refunds),
@@ -546,8 +551,9 @@ export async function updateBookingStatus(
         select: {
           status: true, rescheduleCount: true,
           dpAmount: true, totalPrice: true, paymentStatus: true, paymentGateway: true,
+          paymentRefId: true, paymentDueAt: true, paymentExpiredAt: true,
           legacyPaymentReview: true, midtransReviewReason: true,
-          receipts: { select: { amount: true, source: true, receivedAt: true } },
+          receipts: { select: { amount: true, source: true, receivedAt: true, cashierMethod: true } },
           serviceType: { select: { isVirtual: true } },
         },
       });
@@ -652,7 +658,8 @@ async function closeReviewAction(bookingId: string, note: string, close: typeof 
     revalidatePath("/admin/bookings");
     revalidatePath("/admin/dashboard");
     revalidatePath("/admin/reports");
-    const [booking] = await findBookingRows(ownerMidtransBookingFilter(bookingId, ownerId), "asc", "OWNER", ownerId);
+    revalidatePath("/admin/health");
+    const [booking] = await findBookingRows(ownerBookingFilter(bookingId, ownerId), "asc", "OWNER", ownerId);
     if (!booking) return { success: false, error: "Akses reservasi berubah. Muat ulang daftar reservasi." };
     if (paymentNotice) return { success: false, error: paymentNotice, booking };
     return { success: true, booking };

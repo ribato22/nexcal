@@ -5,6 +5,7 @@ import { useState } from "react";
 import { OperationsDialog } from "@/components/admin/operations-dialog";
 import { useDeskSync } from "@/components/admin/use-desk-sync";
 import { formatRupiah } from "@/components/booking/payment-details";
+import { cashierMethodLabel } from "@/lib/payment/receipt-report";
 import type { TodaySnapshot } from "@/lib/desk-today";
 
 type Visit = TodaySnapshot["visits"][number];
@@ -22,7 +23,8 @@ const depositNotes = {
 function paymentTask(v: TodaySnapshot["depositTasks"][number]) {
   const cancelled = v.cancelledByClinic ? "Dibatalkan oleh klinik" : "Dibatalkan oleh pasien";
   if (v.refund) {
-    return `${cancelled} · Bruto ${formatRupiah(v.refund.gross)} · Sisa pengembalian ${formatRupiah(v.refund.remaining)}`;
+    const method = v.cashierMethod ? " · Kasir · " + cashierMethodLabel(v.cashierMethod) : "";
+    return `${cancelled}${method} · Bruto ${formatRupiah(v.refund.gross)} · Sisa pengembalian ${formatRupiah(v.refund.remaining)}`;
   }
   if (v.state === "cancelled") return `${v.showDepositOnly ? "DP" : "Pembayaran"} ${formatRupiah(v.dpAmount)} · ${cancelled}`;
   const note = v.state === "cancelledPending" ? "belum tercatat · " + cancelled : depositNotes[v.state];
@@ -49,7 +51,7 @@ function followUps({ depositTasks, messages, openings, owner, timeZone, now }: T
       detail: (v.today ? "" : day.format(v.start) + " · ") + v.patient + " · " + v.practitioner + " · " + paymentTask(v),
       action: "Buka detail", mine: false,
       note: v.requestedByName !== null ? (owner ? "Ditandai oleh " + v.requestedByName : "Menunggu pemilik")
-        : v.refund?.remaining === 0 ? "Cocokkan kedua kuitansi"
+        : v.refund?.remaining === 0 ? (v.cashierMethod ? "Cocokkan bukti pengembalian" : "Cocokkan kedua kuitansi")
         : owner ? "Cek pembayaran di detail reservasi" : "Minta pemilik memeriksa pembayaran",
     })),
     ...openings.map(o => ({

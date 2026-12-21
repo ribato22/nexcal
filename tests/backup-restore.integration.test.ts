@@ -982,6 +982,89 @@ test("restoring clinic cancellations verifies the actor and refunds independentl
   } finally { await db.$disconnect(); }
 });
 
+async function seedCashierCancellations(db: PrismaClient, payment: "mixed" | "cashier") {
+  const owner = await db.user.create({ data: {
+    name: "Pemilik Simulasi", role: "OWNER", email: "owner@example.invalid", hashedPassword: "unused",
+    serviceTypes: { create: { name: "Konsultasi", duration: 30, price: 350000 } },
+  }, include: { serviceTypes: true } });
+  const receivedAt = new Date("2026-01-01T01:00:00Z");
+  const cancelledAt = new Date("2026-01-01T02:00:00Z");
+  const refund = (amount: number) => ({
+    id: randomUUID(), amount, method: "BANK_TRANSFER" as const, reason: "Pembatalan",
+    refundedAt: new Date("2026-01-01T03:00:00Z"), recordedById: owner.id, recordedByName: owner.name,
+  });
+  for (const id of ["portal", "clinic"]) {
+    const startTime = new Date(id === "portal" ? "2026-01-02T01:00:00Z" : "2026-01-03T01:00:00Z");
+    // The portal can quote a DP even when the patient pays the full amount at the desk.
+    const dpAmount = id === "portal" ? 175000 : payment === "mixed" ? 100000 : 0;
+    const cashier = payment === "mixed" ? 350000 - dpAmount : 350000;
+    await db.booking.create({ data: {
+      id, userId: owner.id, serviceTypeId: owner.serviceTypes[0].id,
+      date: startTime, startTime, endTime: new Date(+startTime + 1800000),
+      status: "CANCELLED", patientName: "Pasien Simulasi", patientPhone: "000",
+      paymentGateway: payment === "mixed" ? "MIDTRANS" : null, paymentStatus: "REFUNDED", totalPrice: 350000, dpAmount,
+      ...(id === "portal"
+        ? { patientCancelledAt: cancelledAt, cancelReason: "Dibatalkan oleh pasien melalui portal" }
+        : { clinicCancelledAt: cancelledAt, clinicCancelledById: owner.id,
+            clinicCancelledByName: owner.name, clinicCancelledByRole: owner.role }),
+      receipts: { create: [
+        ...(payment === "mixed" ? [
+          { id: id + "-dp", source: "MIDTRANS", amount: dpAmount, receivedAt, refunds: { create: refund(dpAmount) } },
+        ] : []),
+        { id: id + "-cashier", source: "MANUAL", cashierMethod: id === "portal" ? "CASH" : "BANK_TRANSFER",
+          amount: cashier, receivedAt, refunds: { create: [refund(75000), refund(cashier - 75000)] } },
+      ] },
+      expiredDepositReview: { create: {
+        reviewedById: owner.id, reviewedByName: owner.name, note: "Bukti transfer sesuai", amount: 350000,
+      } },
+    } });
+  }
+  return { receivedAt, cancelledAt };
+}
+
+test("restoring cashier-only cancellations requires an explicit cancellation and a fully refunded dated receipt", { skip: !hasShell }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "nexcal-cashier-cancellations-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = freshDatabase(t, "original");
+  migrate(source.url, "deploy");
+  const snapshot = snapshots(root, source);
+  const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: source.url }) });
+  try {
+    const { receivedAt, cancelledAt } = await seedCashierCancellations(db, "cashier");
+    const good = snapshot("cashier-closed");
+    const invalid = [snapshot("missing-cashier-audit", "--exclude-table-data=public.expired_deposit_reviews")];
+    // The clinic still nets to zero, but one patient has only received Rp275,000.
+    const transfer = await db.paymentRefund.findFirstOrThrow({ where: { receiptId: "portal-cashier", amount: 75000 } });
+    await db.paymentRefund.update({ where: { id: transfer.id }, data: { receiptId: "clinic-cashier" } });
+    invalid.push(snapshot("partial-cashier-refund"));
+    await db.paymentRefund.update({ where: { id: transfer.id }, data: { receiptId: transfer.receiptId } });
+    const receipt = { id: "clinic-cashier" };
+    await db.paymentReceipt.update({ where: receipt, data: { cashierMethod: null } });
+    invalid.push(snapshot("missing-method"));
+    await db.paymentReceipt.update({ where: receipt, data: { cashierMethod: "BANK_TRANSFER", receivedAt: null } });
+    invalid.push(snapshot("undated-cashier"));
+    await db.paymentReceipt.update({ where: receipt, data: { receivedAt } });
+    const where = { id: "portal" };
+    await db.booking.update({ where, data: { paymentRefId: "checkout-reference" } });
+    invalid.push(snapshot("cashier-with-gateway-reference"));
+    await db.booking.update({ where, data: { paymentRefId: null, paymentDueAt: cancelledAt } });
+    invalid.push(snapshot("cashier-with-deadline"));
+    await db.booking.update({ where, data: { paymentDueAt: null, patientCancelledAt: null, paymentExpiredAt: cancelledAt } });
+    invalid.push(snapshot("cashier-with-expiry"));
+    for (const archive of invalid) {
+      const result = runDrill(archive);
+      assert.equal(result.status, 1, basename(archive) + result.stdout + result.stderr);
+      assert.match(result.stderr, /pembatalan klinik/i);
+    }
+    const result = runDrill(good, "2", "700000", "--receipts", "2", "--refunds", "4", "--refund-total", "700000",
+      "--net", "0", "--expired-payment-reviews", "0", "--closed-expired-payments", "0");
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Kasus pembatalan pasien tetap ditutup: 1\b/);
+    assert.match(result.stdout, /Kasus pembatalan klinik tetap ditutup: 1\b/);
+    assert.doesNotMatch(result.stdout, /Pemilik Simulasi|Pasien Simulasi|Bukti transfer|portal-cashier/);
+  } finally { await db.$disconnect(); }
+});
+
 test("restoring mixed payment cancellations balances each Midtrans and cashier receipt separately", { skip: !hasShell }, async t => {
   const root = mkdtempSync(join(tmpdir(), "nexcal-mixed-cancellations-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -990,37 +1073,7 @@ test("restoring mixed payment cancellations balances each Midtrans and cashier r
   const snapshot = snapshots(root, source);
   const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: source.url }) });
   try {
-    const owner = await db.user.create({ data: {
-      name: "Pemilik Simulasi", role: "OWNER", email: "owner@example.invalid", hashedPassword: "unused",
-      serviceTypes: { create: { name: "Konsultasi", duration: 30, price: 350000 } },
-    }, include: { serviceTypes: true } });
-    const receivedAt = new Date("2026-01-01T01:00:00Z");
-    const cancelledAt = new Date("2026-01-01T02:00:00Z");
-    const refund = (amount: number) => ({
-      id: randomUUID(), amount, method: "BANK_TRANSFER" as const, reason: "Pembatalan",
-      refundedAt: new Date("2026-01-01T03:00:00Z"), recordedById: owner.id, recordedByName: owner.name,
-    });
-    for (const [id, dpAmount] of [["portal", 175000], ["clinic", 100000]] as const) {
-      const startTime = new Date(id === "portal" ? "2026-01-02T01:00:00Z" : "2026-01-03T01:00:00Z");
-      await db.booking.create({ data: {
-        id, userId: owner.id, serviceTypeId: owner.serviceTypes[0].id,
-        date: startTime, startTime, endTime: new Date(+startTime + 1800000),
-        status: "CANCELLED", patientName: "Pasien Simulasi", patientPhone: "000",
-        paymentGateway: "MIDTRANS", paymentStatus: "REFUNDED", totalPrice: 350000, dpAmount,
-        ...(id === "portal"
-          ? { patientCancelledAt: cancelledAt, cancelReason: "Dibatalkan oleh pasien melalui portal" }
-          : { clinicCancelledAt: cancelledAt, clinicCancelledById: owner.id,
-              clinicCancelledByName: owner.name, clinicCancelledByRole: owner.role }),
-        receipts: { create: [
-          { id: id + "-dp", source: "MIDTRANS", amount: dpAmount, receivedAt, refunds: { create: refund(dpAmount) } },
-          { id: id + "-cashier", source: "MANUAL", cashierMethod: "CASH", amount: 350000 - dpAmount, receivedAt,
-            refunds: { create: [refund(75000), refund(275000 - dpAmount)] } },
-        ] },
-        expiredDepositReview: { create: {
-          reviewedById: owner.id, reviewedByName: owner.name, note: "Bukti transfer sesuai", amount: 350000,
-        } },
-      } });
-    }
+    const { receivedAt, cancelledAt } = await seedCashierCancellations(db, "mixed");
     const good = snapshot("closed-mixed");
     const transfer = await db.paymentRefund.findFirstOrThrow({ where: { receiptId: "portal-cashier", amount: 75000 } });
     // Both the booking and the whole clinic still net to zero after this wrong allocation.

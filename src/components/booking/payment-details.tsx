@@ -32,7 +32,7 @@ export const paymentLabels: Record<string, string> = {
   REFUNDED: "Dikembalikan",
 };
 
-function Amount({ label, value }: { label: string; value: number }) {
+export function Amount({ label, value }: { label: string; value: number }) {
   return (
     <div className="flex items-baseline justify-between gap-3">
       <dt className="text-[var(--nc-muted)]">{label}</dt>

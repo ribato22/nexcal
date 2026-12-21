@@ -61,7 +61,7 @@ function checks(data: NonNullable<Awaited<ReturnType<typeof readClinicHealth>>>)
     offline, disconnected,
   }[weekly.state];
   const merchant = { invalid: "Kunci tidak sesuai", off: "Belum diatur", sandbox: "Sandbox", production: "Produksi" }[midtrans.mode];
-  const review = midtrans.review > 0 || midtrans.overdue > 0;
+  const overdue = midtrans.overdue > 0;
   const paymentsPaused = midtrans.paused && midtrans.mode !== "off";
   const calendarPaused = calendar.paused && calendar.linked > 0;
   const remindersPaused = whatsapp.paused && whatsapp.mode === "configured";
@@ -92,18 +92,23 @@ function checks(data: NonNullable<Awaited<ReturnType<typeof readClinicHealth>>>)
       link: weekly.state !== "success" ? recoveryGuide : undefined,
     },
     {
-      title: "Midtrans", status: review ? "Perlu ditinjau" : merchant,
-      tone: review || paymentsPaused || midtrans.mode === "invalid" ? "attention" : midtrans.mode === "off" ? "neutral" : "ok",
+      title: "Peninjauan pembayaran", status: midtrans.review ? "Perlu ditinjau" : "Selesai",
+      tone: midtrans.review ? "attention" : "ok",
+      detail: midtrans.review ? midtrans.review + " pembayaran perlu ditinjau. Cocokkan dengan kuitansi asal."
+        : "Tidak ada pembayaran yang perlu ditinjau.",
+      link: midtrans.review ? { href: "/admin/bookings?payment=REVIEW", label: "Tinjau pembayaran" } : undefined,
+    },
+    {
+      title: "Midtrans", status: overdue ? "Perlu ditinjau" : merchant,
+      tone: overdue || paymentsPaused || midtrans.mode === "invalid" ? "attention" : midtrans.mode === "off" ? "neutral" : "ok",
       detail: [
-        review && merchant + ".",
+        overdue && merchant + ".",
         midtrans.mode === "invalid" && "Periksa kunci dan mode pembayaran.",
-        midtrans.review > 0 && midtrans.review + " pembayaran perlu ditinjau.",
-        midtrans.overdue > 0 && midtrans.overdue + " pemeriksaan terlambat lebih dari 10 menit.",
+        overdue && midtrans.overdue + " pemeriksaan terlambat lebih dari 10 menit.",
         paymentsPaused && "Pemeriksaan otomatis dijeda.",
-        !review && midtrans.mode !== "invalid" && "Tidak ada pembayaran yang perlu ditinjau.",
+        !overdue && !paymentsPaused && midtrans.mode !== "invalid" && "Tidak ada pemeriksaan yang terlambat.",
       ].filter(Boolean).join(" "),
-      link: midtrans.review ? { href: "/admin/bookings?payment=REVIEW", label: "Tinjau pembayaran" }
-        : midtrans.overdue ? reservations : settings,
+      link: overdue ? reservations : settings,
     },
     {
       title: "Basis data", status: "Terhubung", tone: "ok",

@@ -100,8 +100,8 @@ export function openDepositRequest(booking: RequestBooking,
 }
 
 export type DepositReviewBooking = Pick<Booking, "status" | "patientCancelledAt" | "clinicCancelledAt" | "paymentExpiredAt" | "paymentDueAt" | "cancelReason" |
-  "paymentGateway" | "legacyPaymentReview" | "paymentStatus" | "midtransReviewReason" | "dpAmount" | "totalPrice"> & {
-  receipts: { source: string; amount: number; receivedAt: Date | null }[];
+  "paymentGateway" | "paymentRefId" | "legacyPaymentReview" | "paymentStatus" | "midtransReviewReason" | "dpAmount" | "totalPrice"> & {
+  receipts: { source: string; amount: number; receivedAt: Date | null; cashierMethod: string | null }[];
 };
 
 // A full checkout stores the service price in dpAmount. Older bookings may store zero.
@@ -111,7 +111,21 @@ export function matchesHoldCharge(booking: Pick<Booking, "dpAmount" | "totalPric
 }
 
 export type CancellationPayment = Pick<DepositReviewBooking,
-  "paymentGateway" | "legacyPaymentReview" | "dpAmount" | "totalPrice" | "receipts" | "paymentStatus" | "midtransReviewReason">;
+  "paymentGateway" | "paymentRefId" | "paymentDueAt" | "paymentExpiredAt" | "legacyPaymentReview" |
+  "dpAmount" | "totalPrice" | "receipts" | "paymentStatus" | "midtransReviewReason">;
+
+// The portal can quote a deposit even with no checkout. Only the dated
+// receipt proves full payment, and an outstanding gateway order is separate.
+export function hasFullCashierReceipt(booking: Omit<CancellationPayment, "paymentStatus">) {
+  const [receipt] = booking.receipts;
+  return booking.paymentGateway === null && booking.paymentRefId === null &&
+    booking.paymentDueAt === null && booking.paymentExpiredAt === null &&
+    !booking.legacyPaymentReview && booking.midtransReviewReason === null &&
+    booking.totalPrice > 0 && booking.dpAmount >= 0 && booking.dpAmount <= booking.totalPrice &&
+    booking.receipts.length === 1 && receipt.source === "MANUAL" && !!receipt.receivedAt &&
+    (receipt.cashierMethod === "CASH" || receipt.cashierMethod === "BANK_TRANSFER") &&
+    receipt.amount === booking.totalPrice;
+}
 
 export function hasSingleMidtransCharge(booking: CancellationPayment) {
   const [receipt] = booking.receipts;
@@ -121,7 +135,7 @@ export function hasSingleMidtransCharge(booking: CancellationPayment) {
 
 // A cashier balance complements the deposit. A full cashier payment plus a
 // late deposit is an overpayment and needs its own reconciliation.
-export function hasCancellablePayment(booking: CancellationPayment) {
+export function hasCancellableMidtransPayment(booking: CancellationPayment) {
   if (booking.receipts.some(r => !r.receivedAt)) return false;
   if (booking.receipts.length === 1) return hasSingleMidtransCharge(booking);
   const { dpAmount, totalPrice, receipts } = booking;
@@ -134,7 +148,7 @@ export function hasCancellablePayment(booking: CancellationPayment) {
 export function cancelledChargeReason(booking: DepositReviewBooking) {
   if (booking.paymentStatus !== "REVIEW" || booking.status !== "CANCELLED") return null;
   const reason = cancellationReason(booking);
-  if (reason) return hasCancellablePayment(booking) ? reason : null;
+  if (reason) return hasCancellableMidtransPayment(booking) ? reason : null;
   return hasSingleMidtransCharge(booking) && wasPaymentExpired(booking) ? "EXPIRED_DEPOSIT" : null;
 }
 
