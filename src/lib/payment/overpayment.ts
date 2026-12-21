@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { authorizedBookingUsers, lockBookingForStaff } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
-import { cancellationReason, cancelledChargeReason, expiredRequestState, hasFullCashierReceipt, inconclusiveOutcomes, type DepositReviewBooking } from "./deposit-hold";
+import { cancellationReason, cancelledChargeReason, expiredRequestState, hasFullCashierReceipt, hasMidtransCashierPayment, inconclusiveOutcomes, type DepositReviewBooking } from "./deposit-hold";
 import { hasFullCashierPayment, PaymentActionError, postMidtransPayment, totalReceived } from "./receipts";
 import { ownerMidtransBookingFilter } from "./booking-checkout";
 import { MidtransProvider } from "./midtrans";
@@ -48,8 +48,8 @@ export function closeOverpayment(bookingId: string, actorId: string, note: strin
   return closeReview("OVERPAYMENT", bookingId, actorId, note);
 }
 
-export function closeExpiredDeposit(bookingId: string, actorId: string, note: string) {
-  return closeReview("EXPIRED_DEPOSIT", bookingId, actorId, note);
+export function closeExpiredDeposit(bookingId: string, actorId: string, note: string, displayedGross?: number) {
+  return closeReview("EXPIRED_DEPOSIT", bookingId, actorId, note, displayedGross);
 }
 
 export const recoveryHistory = {
@@ -64,19 +64,26 @@ const recoveryVisit = {
   status: true, paymentGateway: true, paymentStatus: true, paymentDueAt: true, paymentExpiredAt: true, patientCancelledAt: true, clinicCancelledAt: true,
   cancelReason: true, legacyPaymentReview: true, dpAmount: true, totalPrice: true, midtransReviewReason: true,
   midtransNextCheckAt: true, paymentRefId: true, user: { select: { organizationId: true } },
-  _count: { select: { receipts: true } }, depositReviewRequest: { select: { organizationId: true } },
+  receipts: reviewReceipts, cashierCancellationReview: { select: { reviewedAt: true } },
+  depositReviewRequest: { select: { organizationId: true } },
   midtransRecoveryChecks: recoveryHistory,
 } as const;
 
 // Only standalone recovery needs three attempts. A missing order is
 // never enough to dismiss a pending payment, disputed charge or active retry.
-export function recoveryDeadline(visit: Parameters<typeof expiredRequestState>[0] & {
-  paymentRefId: string | null; midtransNextCheckAt: Date | null;
+export function recoveryDeadline(visit: DepositReviewBooking & {
+  midtransNextCheckAt: Date | null; cashierCancellationReview?: { reviewedAt: Date } | null;
   midtransRecoveryChecks: { attempt: number; outcome: string; finishedAt: Date | null; needsReview: boolean }[];
-}, receiptCount: number, now: Date) {
+}, now: Date) {
   const [first, second, last] = visit.midtransRecoveryChecks;
+  // The cashier decision covers only the returned cash. An independent missed
+  // order still needs a fresh provider check and a separate owner decision.
+  const returnedCashier = visit.cashierCancellationReview && visit.paymentStatus === "REFUNDED" &&
+    !visit.midtransReviewReason && cancellationReason(visit) && visit.receipts.length === 1 &&
+    hasMidtransCashierPayment(visit);
   if (!visit.paymentRefId || visit.midtransNextCheckAt || !visit.paymentDueAt ||
-      +visit.paymentDueAt > +now - 24 * 3600000 || expiredRequestState(visit, receiptCount, now) !== "expired" ||
+      +visit.paymentDueAt > +now - 24 * 3600000 ||
+      (!returnedCashier && expiredRequestState(visit, visit.receipts.length, now) !== "expired") ||
       last?.attempt !== 3 || !last.finishedAt || !last.needsReview || last.outcome !== "NOT_FOUND") return;
   if ([first, second].some((c, i) => c.attempt !== i + 1 || !c.finishedAt || c.needsReview ||
       !inconclusiveOutcomes.includes(c.outcome))) return;
@@ -126,9 +133,9 @@ type Visit = Prisma.BookingGetPayload<{ select: typeof recoveryVisit }>;
 function reviewDeadline(kind: "desk" | "recovery", visit: Visit) {
   const now = new Date();
   const request = visit.depositReviewRequest;
-  if (kind === "recovery") return !request ? recoveryDeadline(visit, visit._count.receipts, now) : undefined;
+  if (kind === "recovery") return !request || visit.cashierCancellationReview ? recoveryDeadline(visit, now) : undefined;
   if (!request || request.organizationId !== visit.user.organizationId ||
-      expiredRequestState(visit, visit._count.receipts, now) !== "expired") return;
+      expiredRequestState(visit, visit.receipts.length, now) !== "expired") return;
   return visit.paymentDueAt ?? visit.paymentExpiredAt;
 }
 
@@ -169,7 +176,7 @@ async function closeWithoutReceipt(kind: "desk" | "recovery", bookingId: string,
       return;
     }
     const due = reviewDeadline(kind, current);
-    if (!due || due.toISOString() !== deadline) throw new PaymentActionError(changed);
+    if (!due || due.toISOString() !== deadline || current.receipts.length !== visit.receipts.length) throw new PaymentActionError(changed);
     const owner = await tx.user.findUniqueOrThrow({ where: { id: actorId }, select: { name: true } });
     if (kind === "recovery") {
       if (current.midtransRecoveryChecks[2].finishedAt?.getTime() !== visit.midtransRecoveryChecks[2].finishedAt?.getTime()) {
@@ -206,7 +213,7 @@ async function closeWithoutReceipt(kind: "desk" | "recovery", bookingId: string,
   if (result?.status === "PAID") throw new DepositReceivedError("DP tercatat. Tinjau penerimaan pada reservasi ini.");
 }
 
-async function closeReview(kind: "EXPIRED_DEPOSIT" | "OVERPAYMENT", bookingId: string, actorId: string, note: string) {
+async function closeReview(kind: "EXPIRED_DEPOSIT" | "OVERPAYMENT", bookingId: string, actorId: string, note: string, displayedGross?: number) {
   const input = reviewInput.safeParse({ bookingId, note });
   if (!input.success) throw new PaymentActionError("Isi catatan peninjauan sepanjang 1–500 karakter.");
 
@@ -225,17 +232,30 @@ async function closeReview(kind: "EXPIRED_DEPOSIT" | "OVERPAYMENT", bookingId: s
         status: true, paymentGateway: true, paymentRefId: true, paymentStatus: true, legacyPaymentReview: true,
         paymentExpiredAt: true, patientCancelledAt: true, clinicCancelledAt: true, paymentDueAt: true, cancelReason: true,
         midtransReviewReason: true, totalPrice: true, dpAmount: true, receipts: reviewReceipts,
+        cashierCancellationReview: { select: { reviewedById: true, note: true } },
         overpaymentReview: { select: { reviewedById: true, note: true } },
         expiredDepositReview: { select: { reviewedById: true, note: true } },
       },
     });
+    // A new DP may have arrived and been returned while a cashier-only tab was open.
+    if (displayedGross !== undefined && displayedGross !== totalReceived(booking.receipts)) {
+      throw new PaymentActionError("Penerimaan berubah. Periksa kembali seluruh kuitansi sebelum menutup peninjauan.");
+    }
     const expired = kind === "EXPIRED_DEPOSIT";
-    const previous = expired ? booking.expiredDepositReview : booking.overpaymentReview;
+    const withCashier = expired && hasMidtransCashierPayment(booking);
+    const cashierOnly = withCashier && booking.receipts.length === 1;
+    const previous = cashierOnly ? booking.cashierCancellationReview
+      : expired ? booking.expiredDepositReview : booking.overpaymentReview;
     if (previous && booking.paymentStatus === (expired ? "REFUNDED" : "PAID") &&
         previous.reviewedById === actorId && previous.note === input.data.note) return;
     const refunded = totalReceived(booking.receipts.flatMap(row => row.refunds));
     const ready = expired ? expiredDepositState(booking) === "READY" : canCloseOverpayment(booking, refunded);
-    if (booking.overpaymentReview || booking.expiredDepositReview || !ready) {
+    // A prior excess decision or cashier-only refund covers just one part
+    // of this cancellation. Preserve that note and close the combined ledger.
+    const priorDecision = booking.overpaymentReview || booking.cashierCancellationReview;
+    const combined = withCashier && booking.receipts.length === 2;
+    if (!ready || booking.expiredDepositReview || (priorDecision && !combined) ||
+        (booking.overpaymentReview && booking.cashierCancellationReview)) {
       throw new PaymentActionError("Data pembayaran berubah. Periksa kembali penerimaan dan pengembalian dana.");
     }
     const audit = { reviewedById: actorId, reviewedByName: owner.name, note: input.data.note };
@@ -244,7 +264,9 @@ async function closeReview(kind: "EXPIRED_DEPOSIT" | "OVERPAYMENT", bookingId: s
       where: { id: bookingId },
       data: expired ? {
         paymentStatus: "REFUNDED", midtransReviewReason: null,
-        expiredDepositReview: { create: { ...audit, amount: refunded } },
+        ...(cashierOnly
+          ? { cashierCancellationReview: { create: { ...audit, amount: refunded } } }
+          : { expiredDepositReview: { create: { ...audit, amount: refunded } } }),
       } : {
         paymentStatus: "PAID", midtransReviewReason: null,
         overpaymentReview: { create: { ...audit, gross: totalReceived(booking.receipts), refunded } },

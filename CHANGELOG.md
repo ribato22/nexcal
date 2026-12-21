@@ -1,5 +1,12 @@
 # NexCal changelog
 
+## 2.41.0
+
+- Pemilik melihat satu tugas ketika reservasi yang sudah dibayar penuh di kasir dibatalkan dan DP Midtrans masuk sebelum atau sesudah pembatalan. Tugas menunjukkan saldo yang perlu dikembalikan pada setiap kuitansi.
+- Riwayat pengembalian terdahulu tetap tersimpan. DP yang baru masuk setelah pengembalian kasir memerlukan pemeriksaan lanjutan. Pengiriman ulang notifikasi untuk DP yang sama tidak membuka kasus lagi.
+- NexCal menolak penutupan dari tab yang masih menampilkan nominal lama. Jika DP belum ditemukan setelah gangguan server, pemilik bisa mencatat hasil pemeriksaan DP secara terpisah dari pengembalian kasir.
+- Migrasi memasukkan pembatalan lama dengan bukti yang lengkap ke antrean pemilik. Perbarui juga skrip pemulihan di server cadangan. [Panduan upgrade dari v2.40.0](https://github.com/ribato22/nexcal/blob/v2.41.0/docs/upgrades.md#upgrade-from-2400-to-2410).
+
 ## 2.40.0
 
 - Jika pasien, praktisi, atau pemilik membatalkan reservasi yang dibayar penuh di kasir secara tunai atau transfer, pemilik mendapat satu tugas pengembalian di **Hari ini**.

@@ -47,6 +47,21 @@ Jika pasien, praktisi, atau pemilik membatalkan reservasi yang sudah dibayar pen
 2. Setelah uang dikembalikan kepada pasien, pilih **Penerimaan dan pengembalian** dan catat nominal pada kuitansi asal. NexCal hanya mencatat transaksi. Jika klinik baru mengembalikan Rp100.000 dari pembayaran Rp350.000, **Bruto** tetap Rp350.000 dan **Sisa pengembalian** menjadi Rp250.000.
 3. Setelah seluruh pengembalian tercatat dan sisa mencapai Rp0, pemilik mencocokkan bukti, mengisi **Catatan peninjauan**, lalu memilih **Tutup peninjauan**. Tugas hilang, riwayat tetap tersedia di detail reservasi, dan jam pasien pengganti tetap aman.
 
+### Jika pasien sudah membayar penuh di kasir dan DP Midtrans menyusul
+
+Bayaran penuh di kasir dan DP yang menyusul menghasilkan dua kuitansi. Saat pasien, praktisi, atau pemilik membatalkan reservasi, jadwal langsung bebas. Pemilik melihat satu tugas **Perlu pemeriksaan pemilik** di **Hari ini** dan **Serah terima**, termasuk untuk tanggal lain. Jika resepsionis sudah menandai DP, tugas resepsionis hanya menunjukkan status DP.
+
+| Kondisi | Tindakan pemilik |
+| --- | --- |
+| Baru ada kuitansi kasir Rp350.000 | Cocokkan metode dan bukti kasir. Jika perlu, pilih **Cek status Midtrans**. Catat hanya uang yang benar-benar dikembalikan pada kuitansi asal. |
+| DP Rp175.000 menyusul saat tugas masih terbuka | Bruto menjadi Rp525.000. Jika sudah mengembalikan Rp100.000 di kasir, sisa pengembalian Rp425.000 terdiri dari Rp250.000 di kasir dan Rp175.000 di Midtrans. Periksa keduanya di **Detail reservasi**. |
+| DP menyusul setelah pengembalian kasir ditutup | Tinjau kuitansi DP yang baru. Saldo kasir tetap Rp0 dan catatan peninjauan pertama tetap terlihat. |
+| DP sudah dikembalikan sebagai kelebihan bayar sebelum pembatalan | Baca keputusan sebelumnya. Sisa pengembalian untuk pembatalan hanya Rp350.000 pada kuitansi kasir. |
+
+Setelah saldo setiap kuitansi menjadi Rp0, cocokkan bukti, isi **Catatan peninjauan**, lalu pilih **Tutup peninjauan**. Jika nominal berubah selama detail terbuka, muat ulang dan periksa kedua kuitansi. Keputusan ini tidak mengubah reservasi pasien yang mengambil jam tersebut.
+
+Jika tiga pemeriksaan otomatis setelah gangguan server berakhir tanpa menemukan DP, periksa mutasi dan dasbor Midtrans. Sesudah pengembalian kasir ditutup, pilih **Tutup tanpa penerimaan DP** hanya jika DP memang belum masuk. NexCal mengecek Midtrans sekali lagi. Jika DP ditemukan, cocokkan pembayaran baru itu dengan kuitansi Midtrans. Catatan pengembalian kasir tetap tersimpan.
+
 ### Jika pasien melunasi sisa di kasir setelah DP Midtrans
 
 Jika pasien, praktisi, atau pemilik membatalkan setelah DP Midtrans Rp175.000 dan pelunasan kasir Rp175.000, pemilik melihat satu tugas di **Hari ini** dan **Serah terima**. Tugas ini tetap sama meskipun resepsionis sudah menandai DP. **Bruto** tetap Rp350.000 selama proses pengembalian.

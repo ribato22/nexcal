@@ -36,6 +36,8 @@ test("only the clinic owner can clear a fully returned payment on an expired hol
   t.after(async () => {
     const clinics = { in: [clinic.id, other.id] };
     try {
+      await prisma.cashierCancellationReview.deleteMany({ where: { booking: scope } });
+      await prisma.overpaymentReview.deleteMany({ where: { booking: scope } });
       await prisma.expiredDepositReview.deleteMany({ where: { booking: scope } });
       await prisma.paymentRefund.deleteMany({ where: { receipt: { booking: scope } } });
       await prisma.paymentReceipt.deleteMany({ where: { booking: scope } });
@@ -91,7 +93,7 @@ test("only the clinic owner can clear a fully returned payment on an expired hol
     await refund(75000);
     assert.equal((await row(id)).expiredDepositState, "READY");
     for (actorId of [null, staff.id, outsider.id, desk.id]) {
-      assert.equal((await closeExpiredDepositAction(id, note)).success, false);
+      assert.equal((await closeExpiredDepositAction(id, note, 175000)).success, false);
     }
     for (const invalid of ["   ", "x".repeat(501)]) await assert.rejects(closeExpiredDeposit(id, owner.id, invalid));
     await assert.rejects(closeOverpayment(id, owner.id, note));
@@ -513,6 +515,88 @@ test("only the clinic owner can clear a fully returned payment on an expired hol
     }
   }
 
+  async function returnReceipt(id: string, source: "MANUAL" | "MIDTRANS") {
+    const receipt = (await read(id)).receipts.find(r => r.source === source)!;
+    await recordRefund(owner.id, {
+      requestId: randomUUID(), receiptId: receipt.id, amount: receipt.amount, method: receipt.cashierMethod ?? "BANK_TRANSFER",
+      reason: "Dana dikembalikan", balanceToken: (await readRefundBalance(prisma, id)).balanceToken,
+      refundedAt: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
+    });
+  }
+
+  for (const by of [null, staff, owner]) {
+    for (const order of ["before", "after", "concurrent", "overpayment closed", "cashier returned"] as const) {
+      await t.test(`full cashier payment and late DP: ${order} cancellation by ${by?.role ?? "patient"}`, async () => {
+        const { id, pay, cancel } = await selfService();
+        const cancelVisit = by ? async () => assert.equal((await cancelInClinic(id, by.id)).success, true) : cancel;
+        const queue = async () => {
+          actorId = owner.id;
+          return getBookings({ visitId: id, reviewOnly: true });
+        };
+        await recordCashBalance(id, owner.id, 350000, by === staff ? "BANK_TRANSFER" : "CASH");
+        if (order === "concurrent") await Promise.all([pay(), cancelVisit(), pay()]);
+        else {
+          if (order === "before" || order === "overpayment closed") await pay();
+          if (order === "overpayment closed") {
+            await returnReceipt(id, "MIDTRANS");
+            await closeOverpayment(id, owner.id, "Kelebihan DP dikembalikan");
+          }
+          await cancelVisit();
+          if (order === "after" || order === "cashier returned") {
+            const pending = await queue();
+            assert.deepEqual([pending.total, pending.rows[0]?.expiredDepositState], [1, "REFUND"]);
+            if (order === "cashier returned") {
+              await returnReceipt(id, "MANUAL");
+              await closeExpiredDeposit(id, owner.id, "Kuitansi kasir sudah kembali");
+              assert.equal((await queue()).total, 0);
+            }
+            await pay();
+          }
+        }
+        const open = await read(id);
+        assert.deepEqual([open.status, open.paymentStatus, open.midtransReviewReason, open.receipts.length],
+          ["CANCELLED", "REVIEW", by ? "CLINIC_CANCELLED" : "PATIENT_CANCELLED", 2]);
+        const prior = await prisma.overpaymentReview.findUnique({ where: { bookingId: id } });
+        const cashierNote = await prisma.cashierCancellationReview.findUnique({ where: { bookingId: id } });
+        assert.equal(cashierNote?.amount, order === "cashier returned" ? 350000 : undefined);
+        assert.equal(!!prior, order === "overpayment closed");
+        const first = await queue();
+        assert.equal(first.total, 1);
+        assert.deepEqual(first.rows[0].mixedRefund, {
+          cashier: order === "cashier returned" ? 0 : 350000, midtrans: prior ? 0 : 175000,
+        });
+        assert.equal(first.rows[0].canCloseOverpayment, false);
+        assert.equal((await readRefundBalance(prisma, id)).excess, null);
+        await assert.rejects(closeOverpayment(id, owner.id, note));
+        if (!prior && order !== "cashier returned") await returnReceipt(id, by ? "MANUAL" : "MIDTRANS");
+        await applyMidtransStatus(id, "REFUND_NOTICE");
+        await pay();
+        assert.equal((await queue()).rows[0].expiredDepositState, "REFUND");
+        await assert.rejects(closeExpiredDeposit(id, owner.id, note));
+        await returnReceipt(id, prior || (!by && order !== "cashier returned") ? "MANUAL" : "MIDTRANS");
+        assert.equal((await queue()).rows[0].expiredDepositState, "READY");
+        await assert.rejects(closeExpiredDeposit(id, staff.id, note));
+        if (cashierNote) {
+          // A second tab still shows the original returned cashier receipt.
+          const stale = await closeExpiredDepositAction(id, cashierNote.note, 350000);
+          assert.ok(!stale.success && /berubah/.test(stale.error));
+          assert.equal((await queue()).total, 1);
+        }
+        await Promise.all([closeExpiredDeposit(id, owner.id, note), closeExpiredDeposit(id, owner.id, note)]);
+        const closed = await read(id);
+        assert.deepEqual([closed.status, closed.paymentStatus, closed.expiredDepositReview?.amount], ["CANCELLED", "REFUNDED", 525000]);
+        assert.deepEqual(closed.receipts.map(r => [r.source, r.amount, r.refunds.map(f => f.amount)]),
+          [["MANUAL", 350000, [350000]], ["MIDTRANS", 175000, [175000]]]);
+        await Promise.all([pay(), pay(), recordMidtransPayment(id, 175000, new Date(), verifiedOwner)]);
+        await applyMidtransStatus(id, "REFUND_NOTICE");
+        assert.deepEqual(await read(id), closed);
+        assert.deepEqual(await prisma.overpaymentReview.findUnique({ where: { bookingId: id } }), prior);
+        assert.deepEqual(await prisma.cashierCancellationReview.findUnique({ where: { bookingId: id } }), cashierNote);
+        assert.equal((await queue()).total, 0);
+      });
+    }
+  }
+
   await t.test("mixed receipts require a matching deposit, balance and full return on each receipt", async () => {
     const { id, pay, cancel } = await selfService(100000);
     await pay();
@@ -533,7 +617,11 @@ test("only the clinic owner can clear a fully returned payment on an expired hol
     assert.equal(state(99999, 250001), null);
     assert.equal(state(100000, 250000, { receivedAt: null }), null);
     assert.equal(state(100000, 250000, { source: "LEGACY" }), null);
-    assert.equal(state(100000, 250000, { amount: 350000 }), null);
+    assert.equal(state(100000, 250000, { amount: 350000 }), "REFUND");
+    assert.equal(state(100000, 350000, { amount: 350000 }), "READY");
+    assert.equal(state(100000, 350000, { amount: 350000, cashierMethod: null }), null);
+    assert.equal(state(100001, 349999, { amount: 350000 }), null);
+    assert.equal(state(100000, 250000, { amount: 340000 }), null);
   });
 
   await t.test("only a current, authorized cancellation can mark a clinic payment, regardless of the note", async () => {

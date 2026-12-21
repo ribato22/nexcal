@@ -243,6 +243,7 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
                  AND table_name = 'bookings' AND column_name = 'midtrans_review_reason') AS has_reason,
        to_regclass('public.expired_deposit_reviews') IS NOT NULL AS has_expired_reviews,
+       to_regclass('public.cashier_cancellation_reviews') IS NOT NULL AS has_cashier_reviews,
        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
                  AND table_name = 'bookings' AND column_name = 'payment_expired_at') AS has_expiry,
        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
@@ -279,16 +280,36 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
 \else
   \echo -
 \endif
-\if :has_overpayments
+-- Older archives have neither marker. A partial schema or a missing column
+-- after a completed migration cannot be treated as a legacy backup.
+SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS missing_cancellation
+  FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings'
+    AND column_name IN ('clinic_cancelled_at', 'clinic_cancelled_by_id',
+                        'clinic_cancelled_by_name', 'clinic_cancelled_by_role')
+\gset
+\if :has_migrations
+  SELECT :'missing_cancellation'::boolean OR EXISTS (
+    SELECT 1 FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL AND (
+      (migration_name = '20261221090000_patient_cancellation_review' AND NOT :'has_patient_cancellation'::boolean)
+      OR (migration_name = '20261221130000_clinic_cancellation_review' AND NOT :'has_clinic_cancellation'::boolean)
+      OR (migration_name = '20261223100000_cancelled_cashier_midtrans' AND NOT :'has_cashier_reviews'::boolean)
+    )
+  ) AS missing_cancellation
+  \gset
+\endif
+\if :missing_cancellation
+  \echo -|-|0
+\elif :has_overpayments
   -- Aggregate refunds first so split transfers never multiply the receipt amount.
   WITH per_receipt AS (
-    SELECT r.booking_id, r.source, r.amount, r.received_at, coalesce(sum(f.amount), 0) AS refunded
+    SELECT r.booking_id, r.source, r.amount, r.received_at, r.cashier_method, coalesce(sum(f.amount), 0) AS refunded
       FROM public.payment_receipts r LEFT JOIN public.payment_refunds f ON f.receipt_id = r.id
      GROUP BY r.id
   ), ledger AS (
     SELECT booking_id, count(*) AS receipts, sum(refunded) AS refunded,
            sum(amount) FILTER (WHERE received_at IS NOT NULL) AS dated_gross,
            bool_and(refunded BETWEEN 0 AND amount) AS within_balance,
+           bool_or(cashier_method IN ('CASH', 'BANK_TRANSFER')) FILTER (WHERE source = 'MANUAL') AS known_method,
            max(amount) FILTER (WHERE source = 'MANUAL') AS cashier,
            max(amount) FILTER (WHERE source = 'MIDTRANS') AS deposit
       FROM per_receipt GROUP BY booking_id
@@ -296,6 +317,20 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
     SELECT v.booking_id IS NOT NULL AS recorded,
            b.payment_status = 'PAID' AND b.midtrans_review_reason IS NULL AS closed,
            b.payment_status = 'REVIEW' AND b.midtrans_review_reason = 'GATEWAY' AS disputed,
+\if :has_cashier_reviews
+           -- An earlier overpayment decision survives cancellation. The final
+           -- refund review, when present, is checked below on both receipts.
+           b.status = 'CANCELLED' AND b.payment_expired_at IS NULL AND l.known_method
+             AND b.dp_amount > 0 AND b.dp_amount < b.total_price
+             AND v.reviewed_at <= coalesce(b.patient_cancelled_at, b.clinic_cancelled_at)
+             AND ((b.payment_status = 'REFUNDED' AND b.midtrans_review_reason IS NULL)
+               OR (b.payment_status = 'REVIEW' AND (
+                 (b.patient_cancelled_at IS NOT NULL AND b.midtrans_review_reason = 'PATIENT_CANCELLED') OR
+                 (b.clinic_cancelled_at IS NOT NULL AND b.midtrans_review_reason = 'CLINIC_CANCELLED')
+               ))) AS cancelled,
+\else
+           false AS cancelled,
+\endif
            b.payment_gateway = 'MIDTRANS' AND NOT b.legacy_payment_review
              AND b.total_price > 0 AND b.dp_amount BETWEEN 0 AND b.total_price
              AND l.cashier = b.total_price AND l.deposit = coalesce(nullif(b.dp_amount, 0), b.total_price) AS paid_twice,
@@ -310,7 +345,7 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
       LEFT JOIN public.overpayment_reviews v ON v.booking_id = b.id
   )
   SELECT count(*) FILTER (WHERE recorded), count(*) FILTER (WHERE recorded AND closed),
-         count(*) FILTER (WHERE (recorded AND (closed OR disputed) AND paid_twice AND matches_review) IS NOT TRUE)
+         count(*) FILTER (WHERE (recorded AND (closed OR disputed OR cancelled) AND paid_twice AND matches_review) IS NOT TRUE)
     FROM cases
    WHERE recorded OR (paid AND paid_twice);
 \elif :has_reason
@@ -318,22 +353,6 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
   \echo -|-|1
 \else
   \echo -|-|0
-\endif
--- Older archives have neither marker. A partial schema or a missing column
--- after a completed migration cannot be treated as a legacy backup.
-SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS missing_cancellation
-  FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings'
-    AND column_name IN ('clinic_cancelled_at', 'clinic_cancelled_by_id',
-                        'clinic_cancelled_by_name', 'clinic_cancelled_by_role')
-\gset
-\if :has_migrations
-  SELECT :'missing_cancellation'::boolean OR EXISTS (
-    SELECT 1 FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL AND (
-      (migration_name = '20261221090000_patient_cancellation_review' AND NOT :'has_patient_cancellation'::boolean)
-      OR (migration_name = '20261221130000_clinic_cancellation_review' AND NOT :'has_clinic_cancellation'::boolean)
-    )
-  ) AS missing_cancellation
-  \gset
 \endif
 \if :has_patient_cancellation
   \set cancelled_at 'b.patient_cancelled_at'
@@ -351,18 +370,23 @@ SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS miss
   -- Refunds must balance on each original receipt, even for split transfers.
   -- The clinic marker takes precedence over any free-text cancellation reason.
   WITH cases AS (
-    SELECT v.booking_id IS NOT NULL AS recorded,
+    SELECT v.booking_id IS NOT NULL OR q.booking_id IS NOT NULL AS recorded,
            :cancelled_at IS NOT NULL AS patient_cancelled,
            c.cancelled_at IS NOT NULL AS clinic_cancelled,
            b.payment_status = 'REFUNDED' AND b.midtrans_review_reason IS NULL AS closed,
            b.payment_gateway = 'MIDTRANS' AND b.payment_status = 'REVIEW' AND b.midtrans_review_reason = 'GATEWAY' AS disputed,
+           q.booking_id IS NOT NULL AND v.booking_id IS NULL AND l.receipts = 2
+             AND b.payment_status = 'REVIEW' AND (
+               (:cancelled_at IS NOT NULL AND b.midtrans_review_reason::text = 'PATIENT_CANCELLED') OR
+               (c.cancelled_at IS NOT NULL AND b.midtrans_review_reason::text = 'CLINIC_CANCELLED')
+             ) AS late_deposit,
            b.status = 'CANCELLED' AND NOT b.legacy_payment_review
              AND CASE WHEN c.cancelled_at IS NOT NULL THEN
-                   :cancelled_at IS NULL AND b.payment_expired_at IS NULL AND c.cancelled_at <= v.reviewed_at
+                   :cancelled_at IS NULL AND b.payment_expired_at IS NULL AND c.cancelled_at <= coalesce(q.reviewed_at, v.reviewed_at)
                    AND btrim(c.actor_id) <> '' AND btrim(c.actor_name) <> '' AND c.actor_role IN ('STAFF', 'OWNER')
                  WHEN c.actor_id IS NOT NULL OR c.actor_name IS NOT NULL OR c.actor_role IS NOT NULL THEN false
                  WHEN :cancelled_at IS NOT NULL THEN
-                   b.payment_expired_at IS NULL AND :cancelled_at <= v.reviewed_at
+                   b.payment_expired_at IS NULL AND :cancelled_at <= coalesce(q.reviewed_at, v.reviewed_at)
                    AND b.cancel_reason = 'Dibatalkan oleh pasien melalui portal'
                  ELSE
                    -- A legacy expiry verified by the owner can predate payment_expired_at.
@@ -370,32 +394,62 @@ SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS miss
                    (b.payment_due_at <= v.reviewed_at AND b.cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.')
                  END
              AND b.dp_amount BETWEEN 0 AND b.total_price
-             AND v.reviewed_at IS NOT NULL AND btrim(v.reviewed_by_name) <> '' AND btrim(v.note) <> ''
-             AND (SELECT sum(r.amount) = v.amount
-                    AND bool_and(r.received_at IS NOT NULL
-                      AND coalesce((SELECT sum(f.amount) FROM public.payment_refunds f WHERE f.receipt_id = r.id), 0) = r.amount)
-                    AND CASE WHEN b.payment_gateway IS NULL THEN
-                      -- A quoted DP is not evidence of an online payment.
-                      (:cancelled_at IS NOT NULL OR c.cancelled_at IS NOT NULL)
-                      AND b.payment_ref_id IS NULL AND b.payment_due_at IS NULL AND b.payment_expired_at IS NULL
-                      AND b.total_price > 0 AND count(*) = 1
-                      AND count(*) FILTER (WHERE r.source = 'MANUAL' AND r.amount = b.total_price
-                        AND r.cashier_method IN ('CASH', 'BANK_TRANSFER')) = 1
-                    ELSE
-                      b.payment_gateway = 'MIDTRANS' AND count(*) FILTER (WHERE r.source = 'MIDTRANS'
-                        AND r.amount = coalesce(nullif(b.dp_amount, 0), b.total_price)) = 1
-                      -- An expired hold cannot have a cashier settlement.
-                      AND (count(*) = 1 OR (
-                        count(*) = 2 AND (:cancelled_at IS NOT NULL OR c.cancelled_at IS NOT NULL)
-                        AND b.dp_amount > 0 AND b.dp_amount < b.total_price
-                        AND count(*) FILTER (WHERE r.source = 'MANUAL' AND r.amount = b.total_price - b.dp_amount) = 1
-                      ))
-                    END
-                    FROM public.payment_receipts r WHERE r.booking_id = b.id) AS matches_review
+             AND l.valid_receipts
+             -- The cashier-only decision predates the late DP. It remains
+             -- evidence for the cashier receipt, never for the DP refund.
+             AND (q.booking_id IS NULL OR (
+               b.payment_gateway = 'MIDTRANS' AND (:cancelled_at IS NOT NULL OR c.cancelled_at IS NOT NULL)
+               AND b.dp_amount > 0 AND b.dp_amount < b.total_price
+               AND q.amount = b.total_price AND q.reviewed_at IS NOT NULL
+               AND btrim(q.reviewed_by_name) <> '' AND btrim(q.note) <> ''
+               AND NOT EXISTS (SELECT 1 FROM public.overpayment_reviews o WHERE o.booking_id = b.id)
+               AND l.full_cashier AND l.cashier_returned AND l.last_cashier_refund <= q.reviewed_at
+               AND (l.receipts = 1 OR (l.receipts = 2 AND l.online))
+               AND (v.booking_id IS NULL OR q.reviewed_at <= v.reviewed_at)
+             ))
+             AND CASE WHEN v.booking_id IS NULL THEN
+                   q.booking_id IS NOT NULL AND (l.receipts = 1 OR b.payment_status = 'REVIEW')
+                 ELSE
+                   v.reviewed_at IS NOT NULL AND btrim(v.reviewed_by_name) <> '' AND btrim(v.note) <> ''
+                   AND v.amount = l.gross AND l.fully_returned AND l.last_refund <= v.reviewed_at
+                   AND CASE WHEN b.payment_gateway IS NULL THEN
+                     (:cancelled_at IS NOT NULL OR c.cancelled_at IS NOT NULL)
+                     AND b.payment_ref_id IS NULL AND b.payment_due_at IS NULL AND b.payment_expired_at IS NULL
+                     AND b.total_price > 0 AND l.receipts = 1 AND l.full_cashier
+                   ELSE
+                     b.payment_gateway = 'MIDTRANS' AND l.online AND (l.receipts = 1 OR (
+                       l.receipts = 2 AND (:cancelled_at IS NOT NULL OR c.cancelled_at IS NOT NULL)
+                       AND b.dp_amount > 0 AND b.dp_amount < b.total_price
+                       AND (l.cashier_balance OR (:'has_cashier_reviews'::boolean AND l.full_cashier))
+                     ))
+                   END
+                 END AS matches_review
       FROM public.bookings b
       CROSS JOIN LATERAL (VALUES (:clinic_evidence)) AS c(cancelled_at, actor_id, actor_name, actor_role)
       LEFT JOIN public.expired_deposit_reviews v ON v.booking_id = b.id
-     WHERE v.booking_id IS NOT NULL OR
+\if :has_cashier_reviews
+      LEFT JOIN public.cashier_cancellation_reviews q ON q.booking_id = b.id
+\else
+      LEFT JOIN public.expired_deposit_reviews q ON false
+\endif
+      CROSS JOIN LATERAL (
+        SELECT count(*) AS receipts, sum(r.amount) AS gross,
+               bool_and(r.received_at IS NOT NULL AND f.total BETWEEN 0 AND r.amount) AS valid_receipts,
+               bool_and(f.total = r.amount) AS fully_returned,
+               bool_and(f.total = r.amount) FILTER (WHERE r.source = 'MANUAL') AS cashier_returned,
+               max(f.last_refund) AS last_refund,
+               max(f.last_refund) FILTER (WHERE r.source = 'MANUAL') AS last_cashier_refund,
+               count(*) FILTER (WHERE r.source = 'MANUAL' AND r.cashier_method IN ('CASH', 'BANK_TRANSFER')
+                 AND r.amount = b.total_price) = 1 AS full_cashier,
+               count(*) FILTER (WHERE r.source = 'MANUAL' AND r.amount = b.total_price - b.dp_amount) = 1 AS cashier_balance,
+               count(*) FILTER (WHERE r.source = 'MIDTRANS'
+                 AND r.amount = coalesce(nullif(b.dp_amount, 0), b.total_price)) = 1 AS online
+          FROM public.payment_receipts r
+          CROSS JOIN LATERAL (SELECT coalesce(sum(amount), 0) AS total, max(refunded_at) AS last_refund
+                                FROM public.payment_refunds WHERE receipt_id = r.id) f
+         WHERE r.booking_id = b.id
+      ) l
+     WHERE v.booking_id IS NOT NULL OR q.booking_id IS NOT NULL OR
            (b.payment_status = 'REFUNDED' AND (
              c.cancelled_at IS NOT NULL OR :cancelled_at IS NOT NULL OR
              (b.payment_gateway = 'MIDTRANS' AND (b.payment_expired_at IS NOT NULL OR
@@ -408,7 +462,7 @@ SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS miss
          CASE WHEN :'has_patient_cancellation'::boolean THEN count(*) FILTER (WHERE recorded AND closed AND patient_cancelled)::text ELSE '-' END,
          CASE WHEN :'has_clinic_cancellation'::boolean THEN count(*) FILTER (WHERE recorded AND clinic_cancelled)::text ELSE '-' END,
          CASE WHEN :'has_clinic_cancellation'::boolean THEN count(*) FILTER (WHERE recorded AND closed AND clinic_cancelled)::text ELSE '-' END,
-         count(*) FILTER (WHERE (recorded AND (closed OR disputed) AND matches_review) IS NOT TRUE)
+         count(*) FILTER (WHERE (recorded AND (closed OR disputed OR late_deposit) AND matches_review) IS NOT TRUE)
     FROM cases;
 \elif :has_expiry
   -- The expiry marker and the review table ship together.

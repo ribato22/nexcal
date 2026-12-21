@@ -16,7 +16,8 @@ globalThis.fetch = async (input, options) => {
   const lateBooking = process.env.NEXCAL_TEST_MIDTRANS_OVERPAYMENT;
   const lateOrder = lateBooking && isLookup("NEXCAL-" + lateBooking);
   const seriesBooking = process.env.NEXCAL_TEST_MIDTRANS_SERIES;
-  const mixedOrder = isLookup("NEXCAL-upgrade-cancelled-paid");
+  const mixedOrder = ["NEXCAL-upgrade-cancelled-paid", "NEXCAL-upgrade-cash-before-dp",
+    "NEXCAL-upgrade-transfer-after-dp"].find(isLookup);
   const seriesOrder = seriesBooking && isLookup("NEXCAL-" + seriesBooking);
   const checkout = process.env.NEXCAL_TEST_MIDTRANS_CHECKOUT === "1" &&
     url.href === "https://app.sandbox.midtrans.com/snap/v1/transactions" &&
@@ -43,7 +44,7 @@ globalThis.fetch = async (input, options) => {
     return Response.json({ status_code: "404" }, { status: 404 });
   }
   const transferOrder = missingOrder ? "NEXCAL-" + missingBooking : lateOrder ? "NEXCAL-" + lateBooking
-    : mixedOrder ? "NEXCAL-upgrade-cancelled-paid" : seriesOrder ? "NEXCAL-" + seriesBooking : order;
+    : mixedOrder || (seriesOrder ? "NEXCAL-" + seriesBooking : order);
   const payment = isLookup(danaTransaction)
     ? { payment_type: "dana", order_id: danaOrder, transaction_id: danaTransaction }
     : { payment_type: "bank_transfer", order_id: transferOrder };

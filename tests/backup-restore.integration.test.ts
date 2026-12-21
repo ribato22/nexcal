@@ -1022,6 +1022,97 @@ async function seedCashierCancellations(db: PrismaClient, payment: "mixed" | "ca
   return { receivedAt, cancelledAt };
 }
 
+test("restoring cancelled cashier and Midtrans payments preserves earlier owner decisions", { skip: !hasShell }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "nexcal-cancelled-cashier-dp-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = freshDatabase(t, "original");
+  migrate(source.url, "deploy");
+  const snapshot = snapshots(root, source);
+  const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: source.url }) });
+  try {
+    await seedCashierCancellations(db, "cashier");
+    // The portal patient paid in full at the desk. No DP had arrived when the
+    // owner reconciled the cashier refund. The original order has no token.
+    await db.booking.update({ where: { id: "portal" }, data: { paymentGateway: "MIDTRANS" } });
+    await db.$executeRaw`INSERT INTO cashier_cancellation_reviews
+       (booking_id, reviewed_by_id, reviewed_by_name, reviewed_at, note, amount)
+       SELECT booking_id, reviewed_by_id, reviewed_by_name, '2026-01-01T03:15:00Z', note, amount
+       FROM expired_deposit_reviews WHERE booking_id = 'portal'`;
+    await db.expiredDepositReview.delete({ where: { bookingId: "portal" } });
+    const cashier = snapshot("cashier-before-dp");
+    const invalid = [snapshot("missing-cashier-decision", "--exclude-table-data=public.cashier_cancellation_reviews")];
+
+    // The second patient's DP had already been returned as an overpayment
+    // before the clinic cancelled. Both visits now require owner review.
+    await db.expiredDepositReview.delete({ where: { bookingId: "clinic" } });
+    const owner = await db.user.findFirstOrThrow({ where: { role: "OWNER" } });
+    const depositRefund = (receiptId: string, refundedAt: string) => db.paymentRefund.create({ data: {
+      id: randomUUID(), receiptId, amount: 175000, method: "BANK_TRANSFER", reason: "Pengembalian DP",
+      refundedAt: new Date(refundedAt), recordedById: owner.id, recordedByName: owner.name,
+    } });
+    for (const id of ["portal", "clinic"]) {
+      await db.booking.update({ where: { id }, data: {
+        paymentGateway: "MIDTRANS", dpAmount: 175000, paymentStatus: "REVIEW",
+        midtransReviewReason: id === "portal" ? "PATIENT_CANCELLED" : "CLINIC_CANCELLED",
+        receipts: { create: { id: id + "-dp", source: "MIDTRANS", amount: 175000,
+          receivedAt: new Date(id === "portal" ? "2026-01-01T04:00:00Z" : "2026-01-01T01:10:00Z") } },
+      } });
+    }
+    await depositRefund("clinic-dp", "2026-01-01T01:15:00Z");
+    const audit = { reviewedById: owner.id, reviewedByName: owner.name, note: "Bukti transfer sesuai" };
+    await db.overpaymentReview.create({ data: {
+      bookingId: "clinic", ...audit, reviewedAt: new Date("2026-01-01T01:20:00Z"), gross: 525000, refunded: 175000,
+    } });
+    const pending = snapshot("review-after-cancellation");
+    await depositRefund("portal-dp", "2026-01-01T04:15:00Z");
+    await db.booking.updateMany({ data: { paymentStatus: "REFUNDED", midtransReviewReason: null } });
+    await db.expiredDepositReview.createMany({ data: ["portal", "clinic"].map(bookingId =>
+      ({ bookingId, ...audit, amount: 525000, reviewedAt: new Date("2026-01-01T05:00:00Z") })) });
+    const closed = snapshot("closed-both-receipts");
+    invalid.push(snapshot("missing-final-review", "--exclude-table-data=public.expired_deposit_reviews"));
+    invalid.push(snapshot("missing-migrated-table", "--exclude-table=public.cashier_cancellation_reviews"));
+    await db.booking.update({ where: { id: "portal" }, data: { paymentStatus: "REVIEW", midtransReviewReason: "GATEWAY" } });
+    const disputed = snapshot("disputed-after-both");
+    await db.booking.update({ where: { id: "portal" }, data: { paymentStatus: "REFUNDED", midtransReviewReason: null } });
+    // Keep totals unchanged. A single split transfer after the first decision
+    // is invalid even when it precedes the final decision on the two receipts.
+    const split = { receiptId: "portal-cashier", amount: 75000 };
+    await db.paymentRefund.updateMany({ where: split, data: { refundedAt: new Date("2026-01-01T10:15:00.001+07:00") } });
+    invalid.push(snapshot("cashier-review-before-last-transfer"));
+    await db.paymentRefund.updateMany({ where: split, data: { refundedAt: new Date("2026-01-01T10:15:00+07:00") } });
+    await db.paymentRefund.updateMany({ where: { receiptId: "portal-dp" }, data: { refundedAt: new Date("2026-01-01T05:00:00.001Z") } });
+    invalid.push(snapshot("combined-review-before-dp-refund"));
+    await db.paymentRefund.updateMany({ where: { receiptId: "portal-dp" }, data: { refundedAt: new Date("2026-01-01T05:00:00Z") } });
+    const simultaneous = snapshot("refund-at-review-instant");
+    await db.$executeRaw`UPDATE cashier_cancellation_reviews SET amount = 525000`;
+    invalid.push(snapshot("overwritten-first-review"));
+    await db.$executeRaw`UPDATE cashier_cancellation_reviews SET amount = 350000`;
+    await db.paymentRefund.updateMany({ where: { receiptId: "portal-cashier", amount: 75000 }, data: { receiptId: "portal-dp" } });
+    invalid.push(snapshot("zero-net-wrong-receipt"));
+    await db.paymentRefund.updateMany({ where: { receiptId: "portal-dp", amount: 75000 }, data: { receiptId: "portal-cashier" } });
+    await db.$executeRaw`UPDATE cashier_cancellation_reviews SET booking_id = 'clinic'`;
+    invalid.push(snapshot("conflicting-prior-decisions"));
+
+    for (const [archive, net, patient, clinic] of [
+      [cashier, "0", 1, 1], [pending, "175000", 0, 0], [closed, "0", 1, 1], [disputed, "0", 0, 1],
+      [simultaneous, "0", 1, 1],
+    ] as const) {
+      const result = runDrill(archive, "2", archive === cashier ? "700000" : "1050000", "--net", net,
+        "--receipts", archive === cashier ? "2" : "4", "--overpayment-reviews", archive === cashier ? "0" : "1",
+        "--closed-overpayments", "0", "--expired-payment-reviews", "0");
+      assert.equal(result.status, 0, basename(archive) + result.stdout + result.stderr);
+      assert.ok(result.stdout.includes("Kasus pembatalan pasien tetap ditutup: " + patient));
+      assert.ok(result.stdout.includes("Kasus pembatalan klinik tetap ditutup: " + clinic));
+      assert.doesNotMatch(result.stdout, /Pemilik Simulasi|Pasien Simulasi|Bukti transfer|portal-cashier/);
+    }
+    for (const archive of invalid) {
+      const result = runDrill(archive);
+      assert.equal(result.status, 1, basename(archive) + result.stdout + result.stderr);
+      assert.match(result.stderr, /pembatalan|kelebihan bayar/i);
+    }
+  } finally { await db.$disconnect(); }
+});
+
 test("restoring cashier-only cancellations requires an explicit cancellation and a fully refunded dated receipt", { skip: !hasShell }, async t => {
   const root = mkdtempSync(join(tmpdir(), "nexcal-cashier-cancellations-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
