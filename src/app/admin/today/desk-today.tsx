@@ -16,10 +16,18 @@ const depositNotes = {
   pending: "belum tercatat",
   expired: "belum tercatat · Reservasi kedaluwarsa",
   late: "masuk terlambat",
-  cancelled: "· Dibatalkan oleh ",
-  cancelledPending: "belum tercatat · Dibatalkan oleh ",
   check: "perlu ditinjau",
 };
+
+function paymentTask(v: TodaySnapshot["depositTasks"][number]) {
+  const cancelled = v.cancelledByClinic ? "Dibatalkan oleh klinik" : "Dibatalkan oleh pasien";
+  if (v.refund) {
+    return `${cancelled} · Bruto ${formatRupiah(v.refund.gross)} · Sisa pengembalian ${formatRupiah(v.refund.remaining)}`;
+  }
+  if (v.state === "cancelled") return `${v.showDepositOnly ? "DP" : "Pembayaran"} ${formatRupiah(v.dpAmount)} · ${cancelled}`;
+  const note = v.state === "cancelledPending" ? "belum tercatat · " + cancelled : depositNotes[v.state];
+  return `DP ${formatRupiah(v.dpAmount)} ${note}`;
+}
 
 function followUps({ depositTasks, messages, openings, owner, timeZone, now }: TodaySnapshot, expanded = false) {
   const day = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone });
@@ -38,11 +46,10 @@ function followUps({ depositTasks, messages, openings, owner, timeZone, now }: T
       key: v.id, start: v.start, href: visitLink(v),
       title: v.state !== "pending" ? "Perlu pemeriksaan pemilik" :
         v.requestedByName !== null ? "Permintaan cek DP" : "Periksa status DP",
-      detail: (v.today ? "" : day.format(v.start) + " · ") + v.patient + " · " + v.practitioner +
-        (v.state === "cancelled" ? " · Pembayaran " : " · DP ") + formatRupiah(v.dpAmount) + " " + depositNotes[v.state] +
-        (v.state === "cancelled" || v.state === "cancelledPending" ? (v.cancelledByClinic ? "klinik" : "pasien") : ""),
+      detail: (v.today ? "" : day.format(v.start) + " · ") + v.patient + " · " + v.practitioner + " · " + paymentTask(v),
       action: "Buka detail", mine: false,
       note: v.requestedByName !== null ? (owner ? "Ditandai oleh " + v.requestedByName : "Menunggu pemilik")
+        : v.refund?.remaining === 0 ? "Cocokkan kedua kuitansi"
         : owner ? "Cek pembayaran di detail reservasi" : "Minta pemilik memeriksa pembayaran",
     })),
     ...openings.map(o => ({

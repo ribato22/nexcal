@@ -348,7 +348,7 @@ SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS miss
 \if :missing_cancellation
   \echo -|-|-|-|-|-|1
 \elif :has_expired_reviews
-  -- A cancelled Midtrans booking must balance on its own original receipt.
+  -- Refunds must balance on each original receipt, even for split transfers.
   -- The clinic marker takes precedence over any free-text cancellation reason.
   WITH cases AS (
     SELECT v.booking_id IS NOT NULL AS recorded,
@@ -370,11 +370,18 @@ SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS miss
                    (b.payment_due_at <= v.reviewed_at AND b.cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.')
                  END
              AND b.dp_amount BETWEEN 0 AND b.total_price
-             AND v.amount = coalesce(nullif(b.dp_amount, 0), b.total_price)
              AND v.reviewed_at IS NOT NULL AND btrim(v.reviewed_by_name) <> '' AND btrim(v.note) <> ''
-             AND (SELECT count(*) = 1 AND bool_and(
-                    r.source = 'MIDTRANS' AND r.received_at IS NOT NULL AND r.amount = v.amount
-                    AND (SELECT sum(f.amount) FROM public.payment_refunds f WHERE f.receipt_id = r.id) = r.amount)
+             AND (SELECT sum(r.amount) = v.amount
+                    AND bool_and(r.received_at IS NOT NULL
+                      AND coalesce((SELECT sum(f.amount) FROM public.payment_refunds f WHERE f.receipt_id = r.id), 0) = r.amount)
+                    AND count(*) FILTER (WHERE r.source = 'MIDTRANS'
+                      AND r.amount = coalesce(nullif(b.dp_amount, 0), b.total_price)) = 1
+                    -- An expired hold cannot have a cashier settlement.
+                    AND (count(*) = 1 OR (
+                      count(*) = 2 AND (:cancelled_at IS NOT NULL OR c.cancelled_at IS NOT NULL)
+                      AND b.dp_amount > 0 AND b.dp_amount < b.total_price
+                      AND count(*) FILTER (WHERE r.source = 'MANUAL' AND r.amount = b.total_price - b.dp_amount) = 1
+                    ))
                     FROM public.payment_receipts r WHERE r.booking_id = b.id) AS matches_review
       FROM public.bookings b
       CROSS JOIN LATERAL (VALUES (:clinic_evidence)) AS c(cancelled_at, actor_id, actor_name, actor_role)

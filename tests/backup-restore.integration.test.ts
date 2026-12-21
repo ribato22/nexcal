@@ -982,6 +982,77 @@ test("restoring clinic cancellations verifies the actor and refunds independentl
   } finally { await db.$disconnect(); }
 });
 
+test("restoring mixed payment cancellations balances each Midtrans and cashier receipt separately", { skip: !hasShell }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "nexcal-mixed-cancellations-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = freshDatabase(t, "original");
+  migrate(source.url, "deploy");
+  const snapshot = snapshots(root, source);
+  const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: source.url }) });
+  try {
+    const owner = await db.user.create({ data: {
+      name: "Pemilik Simulasi", role: "OWNER", email: "owner@example.invalid", hashedPassword: "unused",
+      serviceTypes: { create: { name: "Konsultasi", duration: 30, price: 350000 } },
+    }, include: { serviceTypes: true } });
+    const receivedAt = new Date("2026-01-01T01:00:00Z");
+    const cancelledAt = new Date("2026-01-01T02:00:00Z");
+    const refund = (amount: number) => ({
+      id: randomUUID(), amount, method: "BANK_TRANSFER" as const, reason: "Pembatalan",
+      refundedAt: new Date("2026-01-01T03:00:00Z"), recordedById: owner.id, recordedByName: owner.name,
+    });
+    for (const [id, dpAmount] of [["portal", 175000], ["clinic", 100000]] as const) {
+      const startTime = new Date(id === "portal" ? "2026-01-02T01:00:00Z" : "2026-01-03T01:00:00Z");
+      await db.booking.create({ data: {
+        id, userId: owner.id, serviceTypeId: owner.serviceTypes[0].id,
+        date: startTime, startTime, endTime: new Date(+startTime + 1800000),
+        status: "CANCELLED", patientName: "Pasien Simulasi", patientPhone: "000",
+        paymentGateway: "MIDTRANS", paymentStatus: "REFUNDED", totalPrice: 350000, dpAmount,
+        ...(id === "portal"
+          ? { patientCancelledAt: cancelledAt, cancelReason: "Dibatalkan oleh pasien melalui portal" }
+          : { clinicCancelledAt: cancelledAt, clinicCancelledById: owner.id,
+              clinicCancelledByName: owner.name, clinicCancelledByRole: owner.role }),
+        receipts: { create: [
+          { id: id + "-dp", source: "MIDTRANS", amount: dpAmount, receivedAt, refunds: { create: refund(dpAmount) } },
+          { id: id + "-cashier", source: "MANUAL", cashierMethod: "CASH", amount: 350000 - dpAmount, receivedAt,
+            refunds: { create: [refund(75000), refund(275000 - dpAmount)] } },
+        ] },
+        expiredDepositReview: { create: {
+          reviewedById: owner.id, reviewedByName: owner.name, note: "Bukti transfer sesuai", amount: 350000,
+        } },
+      } });
+    }
+    const good = snapshot("closed-mixed");
+    const transfer = await db.paymentRefund.findFirstOrThrow({ where: { receiptId: "portal-cashier", amount: 75000 } });
+    // Both the booking and the whole clinic still net to zero after this wrong allocation.
+    await db.paymentRefund.update({ where: { id: transfer.id }, data: { receiptId: "portal-dp" } });
+    const invalid = [snapshot("wrong-receipt")];
+    await db.paymentRefund.update({ where: { id: transfer.id }, data: { receiptId: transfer.receiptId } });
+    await db.paymentReceipt.update({ where: { id: "clinic-cashier" }, data: { receivedAt: null } });
+    invalid.push(snapshot("undated-cashier"));
+    await db.paymentReceipt.update({ where: { id: "clinic-cashier" }, data: { receivedAt } });
+    await db.expiredDepositReview.update({ where: { bookingId: "portal" }, data: { amount: 175000 } });
+    invalid.push(snapshot("review-only-covers-dp"));
+    await db.expiredDepositReview.update({ where: { bookingId: "portal" }, data: { amount: 350000 } });
+    await db.booking.update({ where: { id: "portal" }, data: { dpAmount: 100000 } });
+    invalid.push(snapshot("wrong-deposit"));
+    await db.booking.update({ where: { id: "portal" }, data: {
+      dpAmount: 175000, patientCancelledAt: null, paymentExpiredAt: cancelledAt,
+      cancelReason: "Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.",
+    } });
+    invalid.push(snapshot("expiry-with-cashier"));
+    for (const archive of invalid) {
+      const result = runDrill(archive);
+      assert.equal(result.status, 1, basename(archive) + result.stdout + result.stderr);
+      assert.match(result.stderr, /pembatalan klinik/i);
+    }
+    const result = runDrill(good, "2", "700000", "--receipts", "4", "--refunds", "6", "--refund-total", "700000",
+      "--net", "0", "--expired-payment-reviews", "0", "--closed-expired-payments", "0");
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Kasus pembatalan pasien tetap ditutup: 1\b/);
+    assert.match(result.stdout, /Kasus pembatalan klinik tetap ditutup: 1\b/);
+  } finally { await db.$disconnect(); }
+});
+
 test("restoring expired Midtrans payments verifies each cancelled booking even when the clinic net is zero", async t => {
   const root = mkdtempSync(join(tmpdir(), "nexcal-expired-drill-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

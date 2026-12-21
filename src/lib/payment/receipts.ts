@@ -2,7 +2,7 @@ import type { Prisma, CashierMethod } from "@prisma/client";
 import { lockBookingForStaff } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
 import {
-  cancellationReason, cancelledChargeReason, expiredBeforeCollection, hasSingleMidtransCharge,
+  cancellationReason, cancelledChargeReason, expiredBeforeCollection, hasCancellablePayment,
   matchesHoldCharge, releaseExpiredSlot, wasPaymentExpired, type CancellationPayment,
 } from "./deposit-hold";
 
@@ -37,7 +37,7 @@ export function paymentOnCancellation(
   reason: NonNullable<ReturnType<typeof cancellationReason>>,
 ) {
   if (!["PARTIAL", "PAID"].includes(booking.paymentStatus) || booking.midtransReviewReason ||
-      !hasSingleMidtransCharge(booking) || !booking.receipts[0].receivedAt) return {};
+      !hasCancellablePayment(booking)) return {};
   return { paymentStatus: "REVIEW", midtransReviewReason: reason } as const;
 }
 

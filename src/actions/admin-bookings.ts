@@ -95,6 +95,7 @@ export interface BookingWithService {
   overpaymentReview: { reviewedByName: string; reviewedAt: Date; note: string } | null;
   expiredDepositReview: { reviewedByName: string; reviewedAt: Date; note: string } | null;
   expiredDepositState: ReturnType<typeof expiredDepositState>;
+  mixedRefund?: { midtrans: number; cashier: number };
   legacyPaymentReview: boolean;
   serviceType: {
     name: string;
@@ -272,6 +273,11 @@ async function findBookingRows(
     const pending = pendingMidtransDeposit({ ...booking, paymentDueAt }, receipts.length, now);
     const request = access !== "STAFF" && depositReviewRequest?.organizationId === organizationId ? depositReviewRequest : null;
     const payment = { ...booking, paymentDueAt, paymentExpiredAt, patientCancelledAt, clinicCancelledAt, midtransReviewReason };
+    const reviewState = owner && !expiredDepositReview && !overpaymentReview
+      ? expiredDepositState({ ...payment, receipts }) : null;
+    const mixed = reviewState && receipts.length === 2;
+    const midtrans = mixed && receipts.find(r => r.source === "MIDTRANS");
+    const cashier = mixed && receipts.find(r => r.source === "MANUAL");
     const expired = request && openDepositRequest(payment, receipts.length, now, request.decisions);
     const decision = owner && request?.decisions[0];
     const last = owner ? midtransRecoveryChecks.at(-1) : undefined;
@@ -321,8 +327,11 @@ async function findBookingRows(
       }),
       amountRefunded, overpaymentReview: overpaymentReview ?? null,
       expiredDepositReview: expiredDepositReview ?? null,
-      expiredDepositState: owner && !expiredDepositReview && !overpaymentReview
-        ? expiredDepositState({ ...payment, receipts }, amountRefunded) : null,
+      expiredDepositState: reviewState,
+      ...(midtrans && cashier && { mixedRefund: {
+        midtrans: midtrans.amount - totalReceived(midtrans.refunds),
+        cashier: cashier.amount - totalReceived(cashier.refunds),
+      } }),
       canCloseOverpayment: owner && !overpaymentReview && canCloseOverpayment({ ...booking, midtransReviewReason, receipts }, amountRefunded),
       scheduleRevision: rescheduleCount, returnVisitServiceId: canBookReturn ? serviceId : null,
       ...(seriesSummaryIds.length > 0 && { seriesSummaryIds }),

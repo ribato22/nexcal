@@ -16,11 +16,12 @@ globalThis.fetch = async (input, options) => {
   const lateBooking = process.env.NEXCAL_TEST_MIDTRANS_OVERPAYMENT;
   const lateOrder = lateBooking && isLookup("NEXCAL-" + lateBooking);
   const seriesBooking = process.env.NEXCAL_TEST_MIDTRANS_SERIES;
+  const mixedOrder = isLookup("NEXCAL-upgrade-cancelled-paid");
   const seriesOrder = seriesBooking && isLookup("NEXCAL-" + seriesBooking);
   const checkout = process.env.NEXCAL_TEST_MIDTRANS_CHECKOUT === "1" &&
     url.href === "https://app.sandbox.midtrans.com/snap/v1/transactions" &&
     (options?.method ?? input.method) === "POST";
-  if (!checkout && !missingOrder && !lateOrder && !seriesOrder && !unreceived && !isLookup(order) && !(danaBooking && (isLookup(danaOrder) || isLookup(danaTransaction)))) {
+  if (!checkout && !missingOrder && !lateOrder && !mixedOrder && !seriesOrder && !unreceived && !isLookup(order) && !(danaBooking && (isLookup(danaOrder) || isLookup(danaTransaction)))) {
     throw Error("External fetch disabled in upgrade rehearsal");
   }
   const headers = new Headers(options?.headers ?? input.headers);
@@ -42,7 +43,7 @@ globalThis.fetch = async (input, options) => {
     return Response.json({ status_code: "404" }, { status: 404 });
   }
   const transferOrder = missingOrder ? "NEXCAL-" + missingBooking : lateOrder ? "NEXCAL-" + lateBooking
-    : seriesOrder ? "NEXCAL-" + seriesBooking : order;
+    : mixedOrder ? "NEXCAL-upgrade-cancelled-paid" : seriesOrder ? "NEXCAL-" + seriesBooking : order;
   const payment = isLookup(danaTransaction)
     ? { payment_type: "dana", order_id: danaOrder, transaction_id: danaTransaction }
     : { payment_type: "bank_transfer", order_id: transferOrder };

@@ -90,7 +90,7 @@ export function openDepositRequest(booking: RequestBooking,
   receiptCount: number, now: Date, decisions: { deadline: Date }[]): ReturnType<typeof expiredRequestState> | "cancelled" {
   const reason = cancellationReason(booking);
   if (reason && booking.paymentStatus === "REVIEW" &&
-      booking.midtransReviewReason === reason && receiptCount === 1) return "cancelled";
+      booking.midtransReviewReason === reason && (receiptCount === 1 || receiptCount === 2)) return "cancelled";
   const state = expiredRequestState(booking, receiptCount, now);
   const deadline = booking.paymentDueAt ?? booking.paymentExpiredAt;
   // A no-receipt decision only resolves its own payment window. It must never
@@ -119,9 +119,23 @@ export function hasSingleMidtransCharge(booking: CancellationPayment) {
     receipt.source === "MIDTRANS" && matchesHoldCharge(booking, receipt.amount);
 }
 
+// A cashier balance complements the deposit. A full cashier payment plus a
+// late deposit is an overpayment and needs its own reconciliation.
+export function hasCancellablePayment(booking: CancellationPayment) {
+  if (booking.receipts.some(r => !r.receivedAt)) return false;
+  if (booking.receipts.length === 1) return hasSingleMidtransCharge(booking);
+  const { dpAmount, totalPrice, receipts } = booking;
+  return booking.paymentGateway === "MIDTRANS" && receipts.length === 2 &&
+    dpAmount > 0 && dpAmount < totalPrice &&
+    receipts.some(r => r.source === "MIDTRANS" && matchesHoldCharge(booking, r.amount)) &&
+    receipts.some(r => r.source === "MANUAL" && r.amount === totalPrice - dpAmount);
+}
+
 export function cancelledChargeReason(booking: DepositReviewBooking) {
-  if (booking.paymentStatus !== "REVIEW" || booking.status !== "CANCELLED" || !hasSingleMidtransCharge(booking)) return null;
-  return cancellationReason(booking) ?? (wasPaymentExpired(booking) ? "EXPIRED_DEPOSIT" : null);
+  if (booking.paymentStatus !== "REVIEW" || booking.status !== "CANCELLED") return null;
+  const reason = cancellationReason(booking);
+  if (reason) return hasCancellablePayment(booking) ? reason : null;
+  return hasSingleMidtransCharge(booking) && wasPaymentExpired(booking) ? "EXPIRED_DEPOSIT" : null;
 }
 
 export function expiredBeforeCollection(booking: Pick<Booking, "status" | "paymentStatus" | "paymentDueAt"> & { receipts: unknown[] }) {

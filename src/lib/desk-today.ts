@@ -5,6 +5,7 @@ import { readDeskOpenings } from "./desk-openings";
 import { handlingState, notificationFields } from "./notification-handling";
 import { pageWindow } from "./pagination";
 import { cancellationReason, openDepositRequest, pastDepositDeadline, pendingMidtransDeposit, withinDepositWindow } from "./payment/deposit-hold";
+import { totalReceived } from "./payment/receipts";
 import { prisma } from "./prisma";
 import { getDeskBookingFilter } from "./rbac";
 
@@ -53,7 +54,7 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
           cancelReason: true, midtransReviewReason: true, legacyPaymentReview: true,
           depositReviewRequest: { select: { requestedByName: true, organizationId: true,
             decisions: { select: { deadline: true } } } },
-          _count: { select: { receipts: true } },
+          receipts: { select: { amount: true, refunds: { select: { amount: true } } } },
         },
       });
       const open = (startTime: { lt?: Date; gte?: Date }) =>
@@ -89,18 +90,24 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
   const depositTasks = [];
   for (const v of bookings) {
     const scheduledToday = v.startTime >= day.gte && v.startTime < day.lt;
-    const pendingDeposit = pendingMidtransDeposit(v, v._count.receipts, now);
+    const pendingDeposit = pendingMidtransDeposit(v, v.receipts.length, now);
     const summary = { id: v.id, start: +v.startTime, patient: v.patientName, practitioner: v.user.name };
     const request = v.depositReviewRequest?.organizationId === v.user.organizationId ? v.depositReviewRequest : null;
     const cancellation = cancellationReason(v);
     const followUp = request || cancellation
-      ? openDepositRequest(v, v._count.receipts, now, request?.decisions ?? []) : null;
-    const released = v.status === "CANCELLED" || (v.paymentGateway === "MIDTRANS" && pastDepositDeadline(v, v._count.receipts, now));
+      ? openDepositRequest(v, v.receipts.length, now, request?.decisions ?? []) : null;
+    const released = v.status === "CANCELLED" || (v.paymentGateway === "MIDTRANS" && pastDepositDeadline(v, v.receipts.length, now));
     if (scheduledToday && !released) visits.push({ ...summary, end: +v.endTime, practitionerId: v.user.id,
       service: v.serviceType.name, status: v.status, pendingDeposit });
     if (followUp || (pendingDeposit && (scheduledToday || request))) {
+      const mixed = followUp === "cancelled" && v.receipts.length === 2;
+      const gross = totalReceived(v.receipts);
       depositTasks.push({ ...summary, requestedByName: request?.requestedByName ?? null,
         dpAmount: v.dpAmount || v.totalPrice, today: scheduledToday,
+        ...(mixed && actor.role !== "OWNER" && { showDepositOnly: true }),
+        ...(mixed && actor.role === "OWNER" && {
+          refund: { gross, remaining: gross - totalReceived(v.receipts.flatMap(r => r.refunds)) },
+        }),
         ...(v.clinicCancelledAt && { cancelledByClinic: true }),
         state: cancellation && followUp === "expired" ? "cancelledPending" : followUp ?? "pending" } as const);
     }
