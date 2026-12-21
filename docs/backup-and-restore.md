@@ -314,7 +314,7 @@ Tanpa pembanding pun, uji gagal jika riwayat penutupan hilang dari pembayaran ke
 
 Mulai v2.37.0, uji pulih mingguan juga memeriksa pembayaran Midtrans yang ditutup setelah pasien membatalkan reservasi lewat portal. Perbarui `restore-drill.sh` di server pemulihan sebelum menguji cadangan versi ini. Jadwal mingguan yang sudah ada tetap berlaku.
 
-Untuk setiap penutupan, uji mencocokkan waktu dan alasan pembatalan dengan catatan pemilik. Satu kuitansi Midtrans bertanggal harus sesuai dengan DP atau harga penuh. Seluruh pengembalian pada kuitansi asal harus berjumlah tepat sebesar penerimaan. Jika bukti hilang atau tidak cocok, uji gagal meskipun neto klinik tetap Rp0.
+Untuk setiap penutupan, uji mencocokkan waktu dan alasan pembatalan dengan catatan pemilik. Jika pasien membayar lewat Midtrans, kuitansi Midtrans bertanggal harus sesuai dengan DP atau harga penuh. Seluruh pengembalian pada kuitansi asal harus berjumlah tepat sebesar penerimaan. Jika bukti hilang atau tidak cocok, uji gagal meskipun neto klinik tetap Rp0.
 
 **Riwayat penutupan pembatalan pasien** menghitung seluruh keputusan pemilik untuk kasus ini. **Kasus pembatalan pasien tetap ditutup** hanya menghitung kasus yang masih berstatus **Dikembalikan**. Jika Midtrans melaporkan sengketa baru, catatan penutupan tetap tersimpan. Kedua angka terpisah dari hitungan reservasi kedaluwarsa dan ditampilkan sebagai **tidak tersedia** pada cadangan sebelum v2.37.0.
 
@@ -322,15 +322,21 @@ Untuk setiap penutupan, uji mencocokkan waktu dan alasan pembatalan dengan catat
 
 Mulai v2.38.0, perbarui `restore-drill.sh` di server pemulihan sebelum menguji cadangan baru. Uji mingguan memeriksa waktu pembatalan, ID, nama dan peran praktisi atau pemilik yang membatalkan reservasi. Alasan boleh kosong. Menulis alasan yang sama dengan pesan kedaluwarsa tidak mengubah jenis pembatalan.
 
-Setiap penutupan harus memiliki catatan pemilik dan satu kuitansi Midtrans bertanggal. Uji memeriksa bahwa seluruh pengembalian pada kuitansi itu berjumlah tepat sebesar DP atau pembayaran penuh. Jika bukti tidak lengkap, uji gagal meskipun neto klinik Rp0.
+Setiap penutupan harus memiliki catatan pemilik. Untuk pembayaran Midtrans, uji memeriksa bahwa seluruh pengembalian pada kuitansi Midtrans bertanggal berjumlah tepat sebesar DP atau pembayaran penuh. Jika bukti tidak lengkap, uji gagal meskipun neto klinik Rp0.
 
 **Riwayat penutupan pembatalan klinik** menghitung seluruh keputusan ini. **Kasus pembatalan klinik tetap ditutup** menghitung yang masih berstatus **Dikembalikan**. Sengketa baru mempertahankan riwayat tetapi mengurangi jumlah kasus tertutup. Pembatalan oleh klinik dihitung terpisah dari pembatalan pasien dan reservasi kedaluwarsa. Kedua angka tampil sebagai **tidak tersedia** pada cadangan sebelum v2.38.0.
 
-### Periksa pembatalan setelah pelunasan di kasir
+### Periksa pembatalan setelah DP Midtrans dan pelunasan di kasir
 
 Mulai v2.39.0, gunakan `restore-drill.sh` versi yang sama atau lebih baru di server pemulihan. Jika pasien atau klinik membatalkan reservasi setelah DP Midtrans dan pelunasan di kasir, uji mingguan memeriksa dua kuitansi bertanggal. Nominal Midtrans harus sesuai dengan DP dan nominal kasir harus tepat sebesar sisa tagihan. Catatan penutupan pemilik harus mencakup harga penuh.
 
 Setiap kuitansi harus dikembalikan seluruhnya, termasuk bila pengembalian dilakukan melalui beberapa transfer. Untuk reservasi Rp350.000 dengan DP Rp175.000, masing-masing kuitansi harus mencatat pengembalian Rp175.000. Uji gagal jika satu kuitansi mencatat Rp250.000 dan yang lain Rp100.000 meski neto Rp0. Reservasi kedaluwarsa tetap hanya boleh memiliki satu kuitansi Midtrans.
+
+### Periksa pembatalan setelah pembayaran penuh di kasir
+
+Mulai v2.40.0, perbarui `restore-drill.sh` di server pemulihan untuk memeriksa kasus yang dibayar penuh di kasir. Skrip memeriksa bukti pembatalan oleh pasien atau klinik, catatan penutupan pemilik, dan satu kuitansi bertanggal senilai harga layanan. Metode penerimaan harus tunai atau transfer bank. Reservasi boleh mencantumkan besaran DP, tetapi penyedia pembayaran, referensi transaksi daring, tenggat pembayaran, dan waktu kedaluwarsa harus kosong.
+
+Seluruh pengembalian harus tercatat pada kuitansi asal dan jumlahnya harus sama dengan nominal penutupan serta harga layanan. Jika Rp75.000 dari pengembalian Rp350.000 tercatat pada reservasi lain, uji gagal meski neto klinik Rp0. Hasilnya masuk ke hitungan pembatalan pasien atau klinik sesuai pihak yang membatalkan.
 
 ### Periksa riwayat Midtrans
 

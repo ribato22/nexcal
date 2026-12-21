@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { authorizedBookingUsers, lockBookingForStaff } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
-import { cancelledChargeReason, expiredRequestState, inconclusiveOutcomes, type DepositReviewBooking } from "./deposit-hold";
+import { cancellationReason, cancelledChargeReason, expiredRequestState, hasFullCashierReceipt, inconclusiveOutcomes, type DepositReviewBooking } from "./deposit-hold";
 import { hasFullCashierPayment, PaymentActionError, postMidtransPayment, totalReceived } from "./receipts";
 import { ownerMidtransBookingFilter } from "./booking-checkout";
 import { MidtransProvider } from "./midtrans";
@@ -13,7 +13,7 @@ const reviewInput = z.object({
 });
 
 export const reviewReceipts = {
-  select: { source: true, amount: true, receivedAt: true, refunds: { select: { amount: true } } },
+  select: { source: true, amount: true, receivedAt: true, cashierMethod: true, refunds: { select: { amount: true } } },
 };
 
 type ReviewBooking = Parameters<typeof hasFullCashierPayment>[0] & {
@@ -33,9 +33,10 @@ type ReturnedPayment = Omit<DepositReviewBooking, "receipts"> & {
 };
 
 export function expiredDepositState(booking: ReturnedPayment) {
+  const cashier = booking.paymentStatus === "REVIEW" && cancellationReason(booking) && hasFullCashierReceipt(booking);
   const reason = cancelledChargeReason(booking);
+  if (!cashier && !reason) return null;
   // A zero net total cannot compensate for a refund charged to the wrong receipt.
-  if (!reason) return null;
   const balances = booking.receipts.map(r => r.amount - totalReceived(r.refunds));
   if (balances.some(balance => balance < 0)) return null;
   if (reason === "EXPIRED_DEPOSIT" && booking.midtransReviewReason === null) return "CHECK";
@@ -221,7 +222,7 @@ async function closeReview(kind: "EXPIRED_DEPOSIT" | "OVERPAYMENT", bookingId: s
     const booking = await tx.booking.findUniqueOrThrow({
       where: { id: bookingId },
       select: {
-        status: true, paymentGateway: true, paymentStatus: true, legacyPaymentReview: true,
+        status: true, paymentGateway: true, paymentRefId: true, paymentStatus: true, legacyPaymentReview: true,
         paymentExpiredAt: true, patientCancelledAt: true, clinicCancelledAt: true, paymentDueAt: true, cancelReason: true,
         midtransReviewReason: true, totalPrice: true, dpAmount: true, receipts: reviewReceipts,
         overpaymentReview: { select: { reviewedById: true, note: true } },

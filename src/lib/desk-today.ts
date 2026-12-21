@@ -4,7 +4,7 @@ import { bookingDayRange } from "./booking-date";
 import { readDeskOpenings } from "./desk-openings";
 import { handlingState, notificationFields } from "./notification-handling";
 import { pageWindow } from "./pagination";
-import { cancellationReason, openDepositRequest, pastDepositDeadline, pendingMidtransDeposit, withinDepositWindow } from "./payment/deposit-hold";
+import { cancellationReason, hasFullCashierReceipt, openDepositRequest, pastDepositDeadline, pendingMidtransDeposit, withinDepositWindow } from "./payment/deposit-hold";
 import { totalReceived } from "./payment/receipts";
 import { prisma } from "./prisma";
 import { getDeskBookingFilter } from "./rbac";
@@ -41,6 +41,8 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
               midtransReviewReason: "PATIENT_CANCELLED", patientCancelledAt: { not: null } },
             { status: "CANCELLED", paymentStatus: "REVIEW", paymentGateway: "MIDTRANS",
               midtransReviewReason: "CLINIC_CANCELLED", clinicCancelledAt: { not: null } },
+            { status: "CANCELLED", paymentStatus: "REVIEW", paymentGateway: null, paymentRefId: null,
+              paymentDueAt: null, paymentExpiredAt: null, midtransReviewReason: null, legacyPaymentReview: false },
           ] as const : []),
           { status: { in: ["PENDING", "CANCELLED"] }, paymentStatus: { in: ["UNPAID", "FAILED", "REVIEW"] },
             paymentGateway: "MIDTRANS", depositReviewRequest: { isNot: null } },
@@ -49,12 +51,13 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
         select: {
           id: true, startTime: true, endTime: true, patientName: true, status: true,
           user: { select: { id: true, name: true, organizationId: true } }, serviceType: { select: { name: true } },
-          paymentGateway: true, paymentStatus: true, dpAmount: true, totalPrice: true,
+          paymentGateway: true, paymentRefId: true, paymentStatus: true, dpAmount: true, totalPrice: true,
           paymentDueAt: true, paymentExpiredAt: true, patientCancelledAt: true, clinicCancelledAt: true,
           cancelReason: true, midtransReviewReason: true, legacyPaymentReview: true,
           depositReviewRequest: { select: { requestedByName: true, organizationId: true,
             decisions: { select: { deadline: true } } } },
-          receipts: { select: { amount: true, refunds: { select: { amount: true } } } },
+          receipts: { select: { amount: true, source: true, receivedAt: true, cashierMethod: true,
+            refunds: { select: { amount: true } } } },
         },
       });
       const open = (startTime: { lt?: Date; gte?: Date }) =>
@@ -94,7 +97,9 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
     const summary = { id: v.id, start: +v.startTime, patient: v.patientName, practitioner: v.user.name };
     const request = v.depositReviewRequest?.organizationId === v.user.organizationId ? v.depositReviewRequest : null;
     const cancellation = cancellationReason(v);
-    const followUp = request || cancellation
+    const cashierMethod = actor.role === "OWNER" && cancellation && v.paymentStatus === "REVIEW"
+      && hasFullCashierReceipt(v) ? v.receipts[0].cashierMethod : null;
+    const followUp = cashierMethod ? "cancelled" : request || cancellation
       ? openDepositRequest(v, v.receipts.length, now, request?.decisions ?? []) : null;
     const released = v.status === "CANCELLED" || (v.paymentGateway === "MIDTRANS" && pastDepositDeadline(v, v.receipts.length, now));
     if (scheduledToday && !released) visits.push({ ...summary, end: +v.endTime, practitionerId: v.user.id,
@@ -105,7 +110,8 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
       depositTasks.push({ ...summary, requestedByName: request?.requestedByName ?? null,
         dpAmount: v.dpAmount || v.totalPrice, today: scheduledToday,
         ...(mixed && actor.role !== "OWNER" && { showDepositOnly: true }),
-        ...(mixed && actor.role === "OWNER" && {
+        ...(cashierMethod && { cashierMethod }),
+        ...((mixed || cashierMethod) && actor.role === "OWNER" && {
           refund: { gross, remaining: gross - totalReceived(v.receipts.flatMap(r => r.refunds)) },
         }),
         ...(v.clinicCancelledAt && { cancelledByClinic: true }),

@@ -137,20 +137,26 @@ test("Hari ini shows only the current clinic's local day and never changes a res
   assert.equal(overview.messages[1].mine, false);
 
   const { closeExpiredDeposit } = await import("../src/lib/payment/overpayment");
-  for (const [index, by] of [null, doctor, owner].entries()) {
-    await t.test(`one mixed cancellation task tracks both receipts after cancellation by ${by?.role ?? "patient"}`, async () => {
+  const cancellations = [null, doctor, owner].flatMap(by =>
+    ([null, "CASH", "BANK_TRANSFER"] as const).map(method => ({ by, method })));
+  for (const [index, { by, method }] of cancellations.entries()) {
+    await t.test(`one ${method ?? "mixed"} refund task after cancellation by ${by?.role ?? "patient"}`, async () => {
       const original = visit("Kunjungan dibatalkan", 1440 + 60 * index);
-      const marked = by !== owner;
+      const marked = !method && by !== owner;
       const booking = await prisma.booking.create({ data: {
-        ...original, ...deposit, status: "CANCELLED", paymentStatus: "REVIEW",
-        ...(by ? { midtransReviewReason: "CLINIC_CANCELLED" as const, clinicCancelledAt: now,
+        ...original, status: "CANCELLED", paymentStatus: "REVIEW",
+        ...(method ? { dpAmount: by === owner ? 350000 : by === doctor ? 175000 : 0 } : {
+          ...deposit, midtransReviewReason: by ? "CLINIC_CANCELLED" as const : "PATIENT_CANCELLED" as const,
+        }),
+        ...(by ? { clinicCancelledAt: now,
           clinicCancelledById: by.id, clinicCancelledByName: by.name, clinicCancelledByRole: by.role }
-          : { midtransReviewReason: "PATIENT_CANCELLED" as const, patientCancelledAt: now,
-            cancelReason: "Dibatalkan oleh pasien melalui portal" }),
+          : { patientCancelledAt: now, cancelReason: "Dibatalkan oleh pasien melalui portal" }),
         ...(marked && { depositReviewRequest: { create: {
           requestedById: desk.id, requestedByName: desk.name, organizationId: clinic.id,
         } } }),
-        receipts: { create: [
+        receipts: { create: method ? [
+          { source: "MANUAL", amount: 350000, receivedAt: now, cashierMethod: method },
+        ] : [
           { source: "MANUAL", amount: 175000, receivedAt: now, cashierMethod: "CASH" },
           { source: "MIDTRANS", amount: 175000, receivedAt: now },
         ] },
@@ -165,14 +171,14 @@ test("Hari ini shows only the current clinic's local day and never changes a res
       actor = owner;
       async function check(remaining: number) {
         const current = await tasks();
-        assert.deepEqual(current.map(task => [task.state, !!task.cancelledByClinic, task.today, task.refund]),
-          [["cancelled", !!by, false, { gross: 350000, remaining }]]);
+        assert.deepEqual(current.map(task => [task.state, !!task.cancelledByClinic, task.today, task.cashierMethod, task.refund]),
+          [["cancelled", !!by, false, method ?? undefined, { gross: 350000, remaining }]]);
         assert.deepEqual(await tasks(true), current);
         assert.doesNotMatch(JSON.stringify(current), /Catatan privat|Catatan kasir|managementToken|receiptId/);
       }
       await check(350000);
       for (const [source, amount, remaining] of [
-        ["MANUAL", 100000, 250000], ["MIDTRANS", 175000, 75000], ["MANUAL", 75000, 0],
+        ["MANUAL", 100000, 250000], [method ? "MANUAL" : "MIDTRANS", 175000, 75000], ["MANUAL", 75000, 0],
       ] as const) {
         await prisma.paymentRefund.create({ data: {
           id: randomUUID(), receiptId: booking.receipts.find(r => r.source === source)!.id, amount,
@@ -180,7 +186,7 @@ test("Hari ini shows only the current clinic's local day and never changes a res
         } });
         await check(remaining);
       }
-      await closeExpiredDeposit(booking.id, owner.id, "Kedua kuitansi sudah diperiksa.");
+      await closeExpiredDeposit(booking.id, owner.id, "Seluruh pengembalian sudah diperiksa.");
       assert.deepEqual(await tasks(), []);
       assert.deepEqual(await tasks(true), []);
     });

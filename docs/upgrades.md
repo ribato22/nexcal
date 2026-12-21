@@ -9,6 +9,14 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.39.0 to 2.40.0
+
+Stop the previous app and its workers before you [start the target release](#start-the-target-release). Keep the PostgreSQL volume and replace `scripts/restore-drill.sh` on the recovery server. The new drill checks closed cashier cancellations alongside online payments.
+
+A data migration flags paid cancellations for the owner when NexCal recorded who cancelled, there was no online payment order, and one dated cash or bank transfer receipt covers the full price. A quoted deposit alone does not prevent review. The migration preserves original receipts, recorded refunds and previous decisions. Check the clinic’s records for any money already returned before paying out.
+
+In **Hari ini**, open the cancelled visit and verify the amount still owed. Record each refund against the original receipt. When the balance reaches zero, close the review with a note. For rollback, restore the pre-upgrade database with the previous image in isolation and reconcile subsequent payments and refunds before reopening the clinic.
+
 ## Upgrade from 2.38.2 to 2.39.0
 
 Stop the previous app and its workers before you [start the target release](#start-the-target-release). Keep the existing PostgreSQL volume. Install the matching `scripts/restore-drill.sh` on the recovery server before the next weekly drill. Older scripts expect a cancelled reservation to have just one receipt.
@@ -570,13 +578,13 @@ If you use `-p` or `--env-file`, pass those options as well. The check returns z
 
 ## Start the target release
 
-These Bash commands install v2.39.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.40.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.39.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.39.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.40.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.40.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.39.0
-git switch --detach v2.39.0
+git fetch origin tag v2.40.0
+git switch --detach v2.40.0
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait

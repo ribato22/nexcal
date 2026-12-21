@@ -4,7 +4,8 @@ import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { checkMidtransStatusAction, closeExpiredDepositAction, closeMidtransRecoveryAction, closeOverpaymentAction, closeUnpaidDepositAction, updateBookingStatus, markAsPaidAction, reconcileLegacyPaymentAction, requestDepositReviewAction, retryDeliveryAction, type BookingWithService } from "@/actions/admin-bookings";
-import { PaymentDetails, formatRupiah } from "@/components/booking/payment-details";
+import { Amount, PaymentDetails, formatRupiah } from "@/components/booking/payment-details";
+import { cashierMethodLabel } from "@/lib/payment/receipt-report";
 import { format } from "date-fns";
 import { formatBookingTime, fromDatabaseDate } from "@/lib/booking-date";
 import { id as idLocale } from "date-fns/locale";
@@ -259,6 +260,7 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   const deadline = recoveryDeadline ?? booking.depositReviewRequest?.deadline;
   const actor = booking.clinicCancellation;
   const mixed = booking.mixedRefund;
+  const cashierMethod = booking.cashierRefundMethod;
   const expiredTitle = booking.cancelledByClinic ? "Pembayaran pada reservasi yang dibatalkan klinik"
     : booking.cancelledByPatient ? "Pembayaran pada reservasi yang dibatalkan pasien"
     : booking.amountReceived === booking.totalPrice
@@ -291,12 +293,23 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
     {actor && <p className="[overflow-wrap:anywhere]">
       Dibatalkan oleh {actor.name} ({actor.role === "OWNER" ? "Pemilik" : "Praktisi"}) · {reminderTimestamp(actor.at, timeZone)}
     </p>}
+    {cashierMethod && <dl aria-label="Pengembalian kasir" className="space-y-1.5">
+      <div className="flex items-baseline justify-between gap-3">
+        <dt className="text-[var(--nc-muted)]">Metode pembayaran</dt>
+        <dd className="font-medium">{cashierMethodLabel(cashierMethod)}</dd>
+      </div>
+      <Amount label="Bruto" value={booking.amountReceived} />
+      <Amount label="Sisa pengembalian" value={netReceived} />
+    </dl>}
     {review ? <div className="space-y-1 [overflow-wrap:anywhere]" role="status">
       <strong>{booking.paymentStatus === "REVIEW" ? "Peninjauan sebelumnya ditutup" : "Peninjauan ditutup"}</strong>
       <p>{review.reviewedByName} · {reminderTimestamp(review.reviewedAt, timeZone)}</p>
       <p className="whitespace-pre-wrap">{review.note}</p>
     </div> : <>
-      {mixed ? <>
+      {cashierMethod ? <p>{canClose
+        ? "Cocokkan kuitansi kasir dengan bukti pengembalian sebelum menutup peninjauan."
+        : "Catat dana yang sudah dikembalikan pada kuitansi kasir. Peninjauan bisa ditutup setelah sisa pengembalian mencapai Rp0."}</p>
+      : mixed ? <>
         <p className="font-medium">Sisa pengembalian</p>
         <dl aria-label="Sisa pengembalian" className="space-y-1.5">
           <div className="flex items-baseline justify-between gap-3">

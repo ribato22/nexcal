@@ -2,7 +2,7 @@ import type { Prisma, CashierMethod } from "@prisma/client";
 import { lockBookingForStaff } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
 import {
-  cancellationReason, cancelledChargeReason, expiredBeforeCollection, hasCancellablePayment,
+  cancellationReason, cancelledChargeReason, expiredBeforeCollection, hasCancellableMidtransPayment, hasFullCashierReceipt,
   matchesHoldCharge, releaseExpiredSlot, wasPaymentExpired, type CancellationPayment,
 } from "./deposit-hold";
 
@@ -36,8 +36,9 @@ export function paymentOnCancellation(
   booking: CancellationPayment,
   reason: NonNullable<ReturnType<typeof cancellationReason>>,
 ) {
+  if (booking.paymentStatus === "PAID" && hasFullCashierReceipt(booking)) return { paymentStatus: "REVIEW" } as const;
   if (!["PARTIAL", "PAID"].includes(booking.paymentStatus) || booking.midtransReviewReason ||
-      !hasCancellablePayment(booking)) return {};
+      !hasCancellableMidtransPayment(booking)) return {};
   return { paymentStatus: "REVIEW", midtransReviewReason: reason } as const;
 }
 

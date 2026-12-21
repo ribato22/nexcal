@@ -39,7 +39,15 @@ Jika DP Midtrans sudah tercatat atau baru masuk kemudian, pemilik melihat satu t
 2. Setelah dana dikembalikan, catat jumlah yang benar-benar ditransfer melalui **Penerimaan dan pengembalian**. Jika baru sebagian, tugas tetap terbuka.
 3. Saat pengembalian mencapai Rp175.000 dan neto Rp0, isi **Catatan peninjauan** dan pilih **Tutup peninjauan**. Hanya pemilik yang dapat menutup kasus. Webhook pembayaran yang sama tidak mengubah keputusan ini. Jika ada sengketa baru, periksa kembali transaksi.
 
-### Jika pasien sudah melunasi di kasir
+### Jika pasien membayar seluruh biaya di kasir
+
+Jika pasien, praktisi, atau pemilik membatalkan reservasi yang sudah dibayar penuh di kasir tanpa tautan pembayaran, pemilik melihat satu tugas **Perlu pemeriksaan pemilik** di **Hari ini** dan **Serah terima**. Tugas tetap terlihat meski tanggal kunjungan sudah lewat. Resepsionis tidak perlu menandai DP.
+
+1. Buka tugas dan cocokkan **Metode pembayaran** (**Tunai** atau **Transfer bank**) serta **Bruto** dengan kuitansi kasir.
+2. Setelah uang dikembalikan kepada pasien, pilih **Penerimaan dan pengembalian** dan catat nominal pada kuitansi asal. NexCal hanya mencatat transaksi. Jika klinik baru mengembalikan Rp100.000 dari pembayaran Rp350.000, **Bruto** tetap Rp350.000 dan **Sisa pengembalian** menjadi Rp250.000.
+3. Setelah seluruh pengembalian tercatat dan sisa mencapai Rp0, pemilik mencocokkan bukti, mengisi **Catatan peninjauan**, lalu memilih **Tutup peninjauan**. Tugas hilang, riwayat tetap tersedia di detail reservasi, dan jam pasien pengganti tetap aman.
+
+### Jika pasien melunasi sisa di kasir setelah DP Midtrans
 
 Jika pasien, praktisi, atau pemilik membatalkan setelah DP Midtrans Rp175.000 dan pelunasan kasir Rp175.000, pemilik melihat satu tugas di **Hari ini** dan **Serah terima**. Tugas ini tetap sama meskipun resepsionis sudah menandai DP. **Bruto** tetap Rp350.000 selama proses pengembalian.
 
