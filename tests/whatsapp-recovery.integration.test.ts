@@ -51,7 +51,12 @@ test("restoring a pre-send snapshot holds both WhatsApp queues even after a rest
   const { dispatchNextBookingReminder: send } = await import("../src/lib/booking-reminders");
   const { dispatchNextBookingLifecycle: notify } = await import("../src/lib/booking-lifecycle-queue");
   const { expireDepositHolds } = await import("../src/lib/payment/deposit-hold");
-  const gateway = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 200 }));
+  // Exercise the actual MultiWA payload builder while keeping all traffic in process.
+  const deliveries: { to: string; text: string }[] = [];
+  const gateway = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    deliveries.push(JSON.parse(String(init.body)));
+    return new Response(null, { status: 200 });
+  });
   const messages = t.mock.fn(async () => {});
   const transport = { whatsapp: messages, calendar: async (): Promise<never> => { throw Error("Unexpected calendar job"); } };
   const user = await prisma.user.create({ data: {
@@ -61,10 +66,10 @@ test("restoring a pre-send snapshot holds both WhatsApp queues even after a rest
     serviceTypes: { create: { name: "Konsultasi", duration: 30 } },
   }, include: { serviceTypes: true } });
   const due = new Date(Date.now() - 60000);
-  async function schedule(id: string, days: number) {
+  async function schedule(id: string, days: number, patientPhone = "080000000000") {
     const startTime = new Date(+due + days * 86400000);
     await prisma.booking.create({ data: { id, userId: user.id, serviceTypeId: user.serviceTypes[0].id,
-      patientName: "Simulasi", patientPhone: "080000000000", date: startTime, startTime,
+      patientName: "Simulasi", patientPhone, date: startTime, startTime,
       endTime: new Date(+startTime + 1800000), status: "CONFIRMED", whatsappReminderOptIn: true } });
     await prisma.bookingReminder.update({ where: { bookingId: id }, data: { scheduledFor: due, nextAttemptAt: due } });
   }
@@ -91,7 +96,7 @@ test("restoring a pre-send snapshot holds both WhatsApp queues even after a rest
     const later = new Date(+pending + 86400000);
     await prisma.booking.create({ data: { id: "waiting", userId: user.id, serviceTypeId: user.serviceTypes[0].id,
       date: later, startTime: later, endTime: new Date(+later + 1800000), status: "PENDING",
-      patientName: "Simulasi", patientPhone: "080000000000", whatsappReminderOptIn: true } });
+      patientName: "Simulasi", patientPhone: "81 90-1234-5678", whatsappReminderOptIn: true } });
     await prisma.bookingReminder.update({ where: { bookingId: "inflight" },
       data: { status: "SENDING", claimedAt: new Date(), claimId: "1206f319-f0b9-472b-a39b-e0986939d8e7" } });
     await prisma.bookingLifecycleJob.create({ data: { bookingId: "paid", channel: "whatsapp", kind: "confirmed" } });
@@ -129,10 +134,47 @@ test("restoring a pre-send snapshot holds both WhatsApp queues even after a rest
     assert.equal((await prisma.whatsAppFollowUp.findUniqueOrThrow({ where: { id: resolved.id } })).outcome, "manual");
     assert.deepEqual(await prisma.whatsAppHandlingEvent.findMany(), [assignment], "Recovery preserves handling history once");
     assert.equal(await prisma.whatsAppFollowUp.count({ where: { reason: "restore_review", reviewedAt: null } }), 6);
+    const waiting = { bookingId: "waiting", channel: "whatsapp" };
+    const held = await prisma.whatsAppFollowUp.findFirstOrThrow({ where: {
+      bookingId: waiting.bookingId, kind: "confirmed", reason: "restore_review", reviewedAt: null,
+    } });
+    await notify(undefined, "waiting");
+    assert.equal(gateway.mock.callCount(), 1);
+    assert.equal((await prisma.whatsAppFollowUp.findUniqueOrThrow({ where: { id: held.id } })).reviewedAt, null);
+
+    // A later schedule change creates a fresh notification outside the restore guard.
+    const moved = new Date(+later + 3600000);
+    await prisma.booking.update({ where: { id: waiting.bookingId },
+      data: { startTime: moved, endTime: new Date(+moved + 1800000) } });
+    await Promise.all([notify(undefined, "waiting"), notify(undefined, "waiting")]);
+    const job = await prisma.bookingLifecycleJob.findUniqueOrThrow({ where: { bookingId_channel: waiting } });
+    assert.deepEqual([job.kind, job.state, job.reason, job.sendingRevision], ["rescheduled", "attention", "invalid_phone", null]);
+    assert.equal(gateway.mock.callCount(), 1);
+    const issues = () => prisma.whatsAppFollowUp.findMany({
+      where: { bookingId: waiting.bookingId, reviewedAt: null }, select: { id: true, reason: true },
+    });
+    const open = await issues();
+    assert.deepEqual(open.map(row => row.reason), ["invalid_phone"]);
+
     await schedule("new", 5);
     assert.equal(await prepareWhatsAppDelivery(), false, "Normal restart must preserve new consent");
-    await Promise.all([send("new"), send("new")]);
+    await Promise.all([send("new"), send("new"), notify(undefined, "waiting")]);
     assert.equal(gateway.mock.callCount(), 2);
+    assert.deepEqual(await issues(), open);
+    for (const [id, days, phone, expected] of [
+      ["japan", 9, "+81 90-1234-5678", "819012345678"],
+      ["local", 10, "0812-3456-7890", "6281234567890"],
+    ] as const) {
+      await schedule(id, days, phone);
+      const visit = await prisma.booking.findUniqueOrThrow({ where: { id } });
+      await prisma.bookingLifecycleJob.create({ data: { bookingId: id, channel: "whatsapp", kind: "confirmed" } });
+      const before = deliveries.length;
+      await notify(undefined, id);
+      await send(id);
+      assert.deepEqual(deliveries.slice(before).map(d => d.to), [expected, expected]);
+      assert.ok(deliveries[before].text.includes("/booking/manage/" + visit.managementToken));
+      assert.ok(!deliveries[before + 1].text.includes("/booking/manage/"));
+    }
   } finally {
     await prisma.$disconnect();
   }

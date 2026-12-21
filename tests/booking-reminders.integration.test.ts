@@ -71,15 +71,17 @@ test("clinic reminder queue follows consent, appointment changes and the outcome
   });
   await t.test("invalid reminders open one review without sending and international numbers keep their country code", async () => {
     const requests = gateway.mock.callCount();
-    const first = await booking();
-    await prisma.booking.update({ where: { id: first.id }, data: { patientPhone: "447700900123" } });
-    await nowDue(first.id);
-    await Promise.all([dispatch(first.id), dispatch(first.id)]);
-    assert.equal(await dispatch(first.id), false);
-    const invalid = await row(first.id);
-    assert.deepEqual([invalid.status, invalid.failureReason, invalid.attempts], ["FAILED", "invalid_phone", 1]);
-    assert.equal(await prisma.whatsAppFollowUp.count({ where: { bookingId: first.id, reviewedAt: null, reason: "invalid_phone" } }), 1);
-    assert.equal(gateway.mock.callCount(), requests);
+    for (const patientPhone of ["447700900123", "81 90-1234-5678"]) {
+      const first = await booking();
+      await prisma.booking.update({ where: { id: first.id }, data: { patientPhone } });
+      await nowDue(first.id);
+      await Promise.all([dispatch(first.id), dispatch(first.id)]);
+      assert.equal(await dispatch(first.id), false);
+      const invalid = await row(first.id);
+      assert.deepEqual([invalid.status, invalid.failureReason, invalid.attempts], ["FAILED", "invalid_phone", 1]);
+      assert.equal(await prisma.whatsAppFollowUp.count({ where: { bookingId: first.id, reviewedAt: null, reason: "invalid_phone" } }), 1);
+      assert.equal(gateway.mock.callCount(), requests);
+    }
     const second = await booking();
     await prisma.booking.update({ where: { id: second.id }, data: { patientPhone: "+81 90-1234-5678" } });
     await nowDue(second.id);

@@ -43,7 +43,7 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
     date: day, startTime: "09:00", serviceTypeId: provider.serviceTypes[0].id,
     patientName: "Test Patient",
   }).forEach(([key, value]) => form.set(key, value));
-  for (const phone of ["447700900123", "081++2345678", "+08-123456789", "0000000000"]) {
+  for (const phone of ["81 90-1234-5678", "819012345678", "447700900123", "081++2345678", "+08-123456789", "0000000000"]) {
     form.set("patientPhone", phone);
     const refused = await createBookingAction({ success: false, error: null, bookingId: null, summary: null }, form);
     assert.match(refused.error ?? "", /nomor.*internasional.*\+/i);

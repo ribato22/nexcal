@@ -409,6 +409,40 @@ test("two receptionists hand over WhatsApp across midnight, takeover and disconn
     assert.equal(send.mock.callCount(), 0);
   });
 
+  await t.test("recovery keeps its context and only offers MultiWA verification for a clear destination", async () => {
+    for (const [page, minutes, patientPhone, canVerify] of [
+      [mobile, 150, "819012345678", false],
+      [desktop, 180, "+81 90-1234-5678", true],
+    ] as const) {
+      const at = addMinutes(startTime, minutes);
+      const booking = await prisma.booking.create({ data: {
+        userId: doctor.id, serviceTypeId: doctor.serviceTypes[0].id, status: "CONFIRMED",
+        date: toDatabaseDate(at), startTime: at, endTime: addMinutes(at, 30),
+        patientName: "Pasien Pemulihan", patientPhone,
+        lifecycleJobs: { create: { channel: "whatsapp", kind: "confirmed", state: "attention", reason: "restore_review" } },
+      } });
+      const issue = await prisma.whatsAppFollowUp.findFirstOrThrow({ where: { bookingId: booking.id } });
+      await page.goto(url + "/admin/notifications?filter=message");
+      const card = page.locator("#case-" + issue.id);
+      await card.getByText("Ditahan setelah pemulihan", { exact: true }).waitFor();
+      const payload = await (await page.request.get(syncUrl + "?filter=message")).text();
+      assert.ok(payload.includes(issue.id));
+      assert.ok(!payload.includes(patientPhone) && !(await page.content()).includes(patientPhone));
+      await card.getByRole("button", { name: "Saya tangani" }).click();
+      await card.getByRole("button", { name: "Tinjau" }).click();
+      await card.getByText(canVerify ? /Cocokkan riwayat MultiWA/ : /Konfirmasikan nomor dan kode negara/).waitFor();
+      assert.equal(await card.getByRole("radio", { name: "Sudah diterima MultiWA" }).count(), canVerify ? 1 : 0);
+      const result = canVerify ? "Sudah diterima MultiWA" : "Ditangani di luar NexCal";
+      await card.getByRole("radio", { name: result }).check();
+      await capture(page, "restored-destination");
+      await card.getByRole("button", { name: "Simpan hasil" }).click();
+      await card.waitFor({ state: "hidden" });
+      await page.getByRole("link", { name: "Riwayat", exact: true }).click();
+      await card.getByText(result, { exact: true }).waitFor();
+      await card.getByText("Ditahan setelah pemulihan", { exact: true }).waitFor();
+    }
+  });
+
   await prisma.user.update({ where: { id: staff[1 - winner].id }, data: { deactivatedAt: new Date() } });
   const forbidden = await other.request.get(syncUrl);
   assert.equal(forbidden.status(), 403);

@@ -9,8 +9,20 @@ import { handlingMinutes, handlingState, notificationFields } from "@/lib/notifi
 import { pageWindow } from "@/lib/pagination";
 import { prisma } from "@/lib/prisma";
 import { getDeskBookingFilter } from "@/lib/rbac";
+import { normalizeReminderPhone } from "@/lib/reminder-phone";
 
 const incidentId = z.string().uuid();
+const reviewFields = {
+  ...notificationFields,
+  booking: { select: { ...notificationFields.booking.select, patientPhone: true } },
+} satisfies Prisma.WhatsAppFollowUpSelect;
+
+// Recovery holds messages before the worker can check the destination. Keep
+// the original reason and expose only the decision to the notification center.
+function canVerify(row: { reason: string | null; booking: { patientPhone: string } }) {
+  return row.reason !== "invalid_phone" &&
+    (row.reason !== "restore_review" || !!normalizeReminderPhone(row.booking.patientPhone));
+}
 
 export async function readNotifications(options: { filter?: string; history?: boolean; page?: number; caseId?: string } = {}) {
   const [booking, session] = await Promise.all([getDeskBookingFilter(), auth()]);
@@ -45,7 +57,7 @@ export async function readNotifications(options: { filter?: string; history?: bo
     const results = await tx.whatsAppFollowUp.findMany({
       where, take, skip,
       select: {
-        ...notificationFields, actorName: true, outcome: true, reviewedVisitAt: true, reviewedPractitioner: true,
+        ...reviewFields, actorName: true, outcome: true, reviewedVisitAt: true, reviewedPractitioner: true,
         handlingEvents: { select: notificationFields.handlingEvents.select, orderBy: { id: "desc" } },
       },
       orderBy: history ? [{ reviewedAt: "desc" }, { id: "desc" }] :
@@ -54,7 +66,7 @@ export async function readNotifications(options: { filter?: string; history?: bo
     const serverNow = new Date();
     const viewer = createHash("sha256").update(actorId).digest("hex");
     const rows = results.map(row => ({
-      id: row.id, kind: row.kind, reason: row.reason, ...handlingState(row, actorId, serverNow),
+      id: row.id, kind: row.kind, reason: row.reason, canVerify: canVerify(row), ...handlingState(row, actorId, serverNow),
       events: row.handlingEvents.map(e => ({ id: String(e.id), action: e.action, actor: e.actorName, at: e.at })).reverse(),
       patient: row.booking.patientName, practitioner: row.reviewedPractitioner ?? row.booking.user.name,
       startTime: row.reviewedVisitAt ?? row.booking.startTime,
@@ -98,7 +110,7 @@ async function updateNotification(input: z.infer<typeof handling> | z.infer<type
     await tx.$queryRaw`SELECT id FROM whatsapp_follow_ups WHERE id = ${id}::uuid FOR UPDATE`;
     // Read the latest event after the lock. Two operators can open the same case,
     // but only the first can append a claim for that revision.
-    const row = await tx.whatsAppFollowUp.findUnique({ where: { id }, select: notificationFields });
+    const row = await tx.whatsAppFollowUp.findUnique({ where: { id }, select: reviewFields });
     if (!row || row.reviewedAt) return false;
     const now = new Date();
     const { handler, revision } = handlingState(row, actorId, now);
@@ -113,8 +125,7 @@ async function updateNotification(input: z.infer<typeof handling> | z.infer<type
       } });
       return true;
     }
-    // An invalid destination stops delivery before MultiWA receives a request.
-    if (!mine || (row.reason === "invalid_phone" && input.outcome === "verified")) return false;
+    if (!mine || (input.outcome === "verified" && !canVerify(row))) return false;
     await tx.whatsAppFollowUp.update({
       where: { id },
       data: { reviewedAt: now, actorId, actorName: actor.name, outcome: input.outcome,

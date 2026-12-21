@@ -57,7 +57,8 @@ export function WaitlistRequest({ serviceId, date, label, zone, times, hasSelect
         <label htmlFor="wait-name">Nama lengkap</label>
         <input id="wait-name" name="name" autoComplete="name" minLength={2} maxLength={100} required disabled={pending} />
         <label htmlFor="wait-phone">Nomor telepon</label>
-        <input id="wait-phone" name="phone" type="tel" autoComplete="tel" maxLength={32} required disabled={pending} />
+        <input id="wait-phone" name="phone" type="tel" autoComplete="tel" maxLength={32} required disabled={pending} aria-describedby="wait-phone-hint" />
+        <small className="pt-help" id="wait-phone-hint">Awali dengan 08 untuk Indonesia atau + dan kode negara untuk nomor luar negeri.</small>
         <div className="pt-reminder-choice">
           <input key={time} id="wait-consent" name="consent" type="checkbox" required disabled={pending} />
           <label htmlFor="wait-consent">Saya bersedia dihubungi klinik untuk jam ini.</label>

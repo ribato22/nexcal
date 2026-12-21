@@ -98,7 +98,16 @@ test("a clinic can manage patient-approved reminders and see the receipt-based b
   async function book(name: string, optIn: boolean, phone = "080000000000") {
     await openBookingForm();
     await patient.getByLabel("Nama lengkap").fill(name);
-    await patient.getByLabel("Nomor WhatsApp").fill(phone);
+    const contact = patient.getByLabel("Nomor WhatsApp");
+    if (optIn) {
+      await contact.fill("81 90-1234-5678");
+      await consent.check();
+      await patient.getByRole("button", { name: /Internasional.*\+81/ }).click();
+      assert.equal(await consent.isChecked(), false, "Correcting the destination requires fresh consent");
+      await contact.fill("81 90-1234-5678");
+      assert.equal(await consent.isChecked(), false, "Editing back must not restore consent");
+    }
+    await contact.fill(phone);
     assert.equal(await consent.isChecked(), false);
     if (optIn) await consent.check();
     await patient.getByRole("button", { name: "Konfirmasi reservasi" }).click();

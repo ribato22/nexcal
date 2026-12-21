@@ -34,7 +34,7 @@ test("patients can request a full slot once, without revealing the queue or crea
     patientName: "Pasien", patientPhone: "0812-0000-0000", consent: true };
   const slots = await getAvailableSlotsAction(request.date, serviceTypeId);
   assert.deepEqual(slots.slots.filter(s => s.waitlistEligible).map(s => s.startTime), ["09:00"]);
-  for (const invalid of [{ consent: false }, { startTime: "09:30" }, { patientPhone: "123" }, { date: "2020-02-31" }]) {
+  for (const invalid of [{ consent: false }, { startTime: "09:30" }, { patientPhone: "123" }, { patientPhone: "81 90-1234-5678" }, { date: "2020-02-31" }]) {
     assert.equal((await joinPublicWaitlist({ ...request, ...invalid })).success, false);
   }
   const res = await Promise.all([joinPublicWaitlist(request),

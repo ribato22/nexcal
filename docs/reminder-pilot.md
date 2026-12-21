@@ -23,9 +23,15 @@ Pemilik dan resepsionis dapat membuka **Notifikasi → Perlu ditinjau**. Pilih *
 
 ### Nomor tidak valid
 
-Gunakan nomor seluler Indonesia berawalan 08, 8, 628, atau +628. Untuk nomor internasional, sertakan + dan kode negara, misalnya +44 7700 900123. Spasi dan tanda hubung boleh dipakai. Pemeriksaan format berlaku juga untuk reservasi tanpa pengingat. Format yang valid tidak membuktikan kepemilikan nomor.
+Gunakan nomor seluler Indonesia berawalan 08, 628, atau +628. Untuk nomor internasional, sertakan + dan kode negara, misalnya +81 90-1234-5678. Spasi dan tanda hubung boleh dipakai. Format yang valid tidak membuktikan kepemilikan nomor.
+
+Jika nomor diawali 8 tanpa 0 atau tanda +, formulir reservasi menampilkan dua pilihan. Cocokkan nomor lengkapnya dengan pasien. Memilih nomor memperbarui isian dan menghapus pilihan pengingat sebelumnya. Periksa kembali sebelum mengonfirmasi reservasi. Untuk daftar tunggu, masukkan nomor lengkap sejak awal.
+
+Entri daftar tunggu versi lama bisa sudah tersimpan sebagai +628 meskipun awalan aslinya tidak jelas. NexCal tidak bisa membedakannya dari nomor Indonesia yang sah. Bila ragu, pastikan nomor melalui saluran yang disepakati sebelum menghubungi pasien atau membuat reservasi.
 
 Jika pesan reservasi lama atau pengingat muncul dengan alasan **Nomor tidak valid**, NexCal menahannya tanpa menghubungi MultiWA. Pilih **Saya tangani** dan **Tinjau**. Konfirmasikan nomor melalui saluran yang sudah disepakati dengan pasien. Hindari meneruskan tautan pribadi ke nomor yang belum dikonfirmasi.
+
+Jika kasus bertanda **Ditahan setelah pemulihan**, periksa juga riwayat pengiriman dan persetujuan terbaru. Untuk nomor ambigu, pilihan **Sudah diterima MultiWA** tetap tidak tersedia. Perubahan jadwal berikutnya juga menjalani pemeriksaan nomor.
 
 Pilih **Ditangani di luar NexCal** setelah menindaklanjuti atau **Tidak perlu dikirim** jika pesannya sudah tidak relevan. Menutup kasus tidak mengubah nomor, memicu pengiriman, atau menandai pesan sebagai diterima MultiWA.
 

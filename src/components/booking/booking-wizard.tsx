@@ -9,7 +9,7 @@ import { createBookingAction, type BookingResult } from "@/actions/booking";
 import { getActiveServices, getAvailableSlotsAction, getNearestSlotsAction } from "@/actions/slots";
 import { formatRupiah, missingCheckoutMessage } from "./payment-details";
 import { DetailLine, PatientHeader } from "./patient-header";
-import { normalizeReminderPhone } from "@/lib/reminder-phone";
+import { ambiguousPhoneChoices, normalizeReminderPhone } from "@/lib/reminder-phone";
 import { WaitlistRequest } from "./waitlist-request";
 
 interface Provider { id: string; name: string; clinicName: string | null }
@@ -178,6 +178,11 @@ export function BookingWizard({ providers, schedulingZone, todayLabel, returnVis
   const provider = providers.find(item => item.id === providerId);
   const phoneInput = useRef<HTMLInputElement>(null);
   const phoneError = result.invalidPhone && !normalizeReminderPhone(details.phone);
+  const phoneChoices = ambiguousPhoneChoices(details.phone);
+  function changePhone(phone: string) {
+    setDetails(current => ({ ...current, phone }));
+    setReminderSelection("");
+  }
   useEffect(() => {
     if (result.invalidPhone) phoneInput.current?.focus();
   }, [result]);
@@ -346,10 +351,21 @@ export function BookingWizard({ providers, schedulingZone, todayLabel, returnVis
                 <label htmlFor="patientPhone">Nomor WhatsApp</label>
                 <input ref={phoneInput} id="patientPhone" name="patientPhone" type="tel" autoComplete="tel" maxLength={32}
                   aria-describedby="patient-phone-help" aria-invalid={phoneError || undefined} placeholder="08xxxxxxxxxx"
-                  value={details.phone} onChange={e => setDetails({ ...details, phone: e.target.value })} required />
-                {phoneError
+                  value={details.phone} onChange={e => changePhone(e.target.value)} required />
+                {phoneChoices ? <fieldset className="pt-phone-choices" disabled={pending}>
+                  <legend>Pilih nomor tujuan WhatsApp</legend>
+                  <p id="patient-phone-help" role={phoneError ? "alert" : undefined}>
+                    {phoneError ? "Reservasi belum dibuat. " : "Kode negara belum jelas. "}
+                    Pilih nomor lengkap Anda atau perbaiki isian di atas.
+                  </p>
+                  {([["Indonesia", phoneChoices.indonesia], ["Internasional", phoneChoices.international]] as const).map(([label, number]) =>
+                    <button type="button" key={label} onClick={() => {
+                      changePhone(number);
+                      phoneInput.current?.focus();
+                    }}>{label} <bdi>{number}</bdi></button>)}
+                </fieldset> : phoneError
                   ? <p id="patient-phone-help" className="pt-notice-error" role="alert">{result.error}</p>
-                  : <small id="patient-phone-help" className="pt-help">Untuk nomor luar negeri, gunakan + dan kode negara.</small>}
+                  : <small id="patient-phone-help" className="pt-help">Gunakan 08 untuk Indonesia atau + dan kode negara untuk nomor luar negeri.</small>}
                 {showReminder && <div className="pt-reminder-choice">
                   <input type="hidden" name="expectedReminderOrganizationId" value={service.reminderOrganizationId ?? ""} />
                   <input type="checkbox" id="patientReminder" name="whatsappReminderOptIn"
