@@ -14,7 +14,7 @@ import { isBookingSlotConflict } from "@/lib/booking-conflict";
 import { toDatabaseDate } from "@/lib/booking-date";
 import { earliestPatientChange, patientBookingPermissions } from "@/lib/patient-booking-policy";
 import { lockProviderSchedule, readProviderSlots } from "@/lib/provider-slots";
-import { totalReceived } from "@/lib/payment/receipts";
+import { paymentOnPatientCancellation, totalReceived } from "@/lib/payment/receipts";
 import { activeSnapUrl } from "@/lib/payment/checkout-link";
 import { expireDepositHolds, withinDepositWindow } from "@/lib/payment/deposit-hold";
 import { CalendarFeedError, getCalendarBusyPeriods } from "@/lib/calendar-feed";
@@ -167,18 +167,24 @@ export async function cancelBookingByPatient(token: string, scheduleRevision: nu
   const { canCancel, reason } = patientBookingPermissions(booking);
   if (!canCancel) return { success: false, error: reason };
 
-  const result = await prisma.booking.updateMany({
-    where: {
-      ...displayed, ...withinDepositWindow(), id: booking.id, status: { in: ["PENDING", "CONFIRMED"] },
-      startTime: { equals: booking.startTime, gte: earliestPatientChange() },
-    },
-    data: {
-      status: "CANCELLED", cancelReason: "Dibatalkan oleh pasien melalui portal", confirmationRequested: false, meetingUrl: null,
-    },
-  });
+  const result = await prisma.$transaction(async tx => {
+    const payment = await paymentOnPatientCancellation(tx, booking.id);
+    return tx.booking.updateMany({
+      where: {
+        ...displayed, ...withinDepositWindow(), id: booking.id, status: { in: ["PENDING", "CONFIRMED"] },
+        startTime: { equals: booking.startTime, gte: earliestPatientChange() },
+      },
+      data: {
+        status: "CANCELLED", cancelReason: "Dibatalkan oleh pasien melalui portal", patientCancelledAt: new Date(),
+        confirmationRequested: false, meetingUrl: null, paymentUrl: null, ...payment,
+      },
+    });
+  }, { isolationLevel: "ReadCommitted" });
   if (!result.count) return await scheduleChangedSince(prisma, { id: booking.id }, scheduleRevision) ? { success: false, ...scheduleChanged } : changeRejected;
   revalidatePath(`/booking/manage/${token}`);
   revalidatePath("/admin/bookings");
+  revalidatePath("/admin/today");
+  revalidatePath("/admin/dashboard");
   return { success: true };
 }
 

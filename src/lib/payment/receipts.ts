@@ -1,7 +1,7 @@
 import type { Prisma, CashierMethod } from "@prisma/client";
 import { lockBookingForStaff } from "@/lib/booking-authorization";
 import { prisma } from "@/lib/prisma";
-import { expiredBeforeCollection, hasExpiredDeposit, matchesHoldCharge, releaseExpiredSlot, wasPaymentExpired } from "./deposit-hold";
+import { cancelledChargeReason, expiredBeforeCollection, hasSingleMidtransCharge, matchesHoldCharge, releaseExpiredSlot, wasPaymentExpired } from "./deposit-hold";
 
 export class PaymentActionError extends Error {}
 
@@ -20,11 +20,20 @@ async function lockBooking(tx: Prisma.TransactionClient, id: string, actorId: st
     select: {
       id: true, status: true, paymentStatus: true, totalPrice: true, dpAmount: true,
       paymentGateway: true, legacyPaymentReview: true, midtransReviewReason: true, paymentDueAt: true,
-      paymentExpiredAt: true, cancelReason: true, paymentRefId: true, user: { select: { organizationId: true } },
+      paymentExpiredAt: true, patientCancelledAt: true, cancelReason: true, paymentRefId: true, user: { select: { organizationId: true } },
       serviceType: { select: { isVirtual: true } },
       receipts: { select: { source: true, amount: true, receivedAt: true, cashierMethod: true } },
     },
   });
+}
+
+// Share the payment writer's row lock. If the callback commits first, cancellation
+// sees its receipt. Otherwise the callback sees the durable portal marker.
+export async function paymentOnPatientCancellation(tx: Prisma.TransactionClient, id: string) {
+  const booking = await lockBooking(tx, id, null);
+  if (!["PARTIAL", "PAID"].includes(booking.paymentStatus) || booking.midtransReviewReason ||
+      !hasSingleMidtransCharge(booking) || !booking.receipts[0].receivedAt) return {};
+  return { paymentStatus: "REVIEW", midtransReviewReason: "PATIENT_CANCELLED" } as const;
 }
 
 export function totalReceived(receipts: { amount: number }[]) {
@@ -95,7 +104,7 @@ export async function postMidtransPayment(tx: Prisma.TransactionClient, bookingI
     if (owner && booking.paymentStatus === "REVIEW" && booking.midtransReviewReason === null && online.amount === amount) {
       if (booking.receipts.length === 2 && hasFullCashierPayment(booking)) {
         await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "OVERPAYMENT" } });
-      } else if (hasExpiredDeposit(booking)) {
+      } else if (cancelledChargeReason(booking) === "EXPIRED_DEPOSIT") {
         await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "EXPIRED_DEPOSIT" } });
       }
     }
@@ -110,7 +119,9 @@ export async function postMidtransPayment(tx: Prisma.TransactionClient, bookingI
   const legacyPaymentReview = booking.legacyPaymentReview && received < booking.totalPrice;
   // Confirming an old DP establishes only the online portion of the historical balance.
   const expired = expiredBeforeCollection(booking);
-  const expiredDeposit = matchesHoldCharge(booking, amount) && !booking.receipts.length && !booking.midtransReviewReason &&
+  const firstPayment = matchesHoldCharge(booking, amount) && !booking.receipts.length && !booking.midtransReviewReason;
+  const patientCancelled = firstPayment && booking.status === "CANCELLED" && booking.patientCancelledAt !== null;
+  const expiredDeposit = firstPayment &&
     (expired || (wasPaymentExpired(booking) && (booking.paymentExpiredAt !== null || Boolean(owner))));
   const unresolved = expired || booking.status === "CANCELLED" || booking.paymentStatus === "REFUNDED" ||
     (booking.paymentStatus === "REVIEW" && !booking.legacyPaymentReview) || legacyPaymentReview;
@@ -124,6 +135,7 @@ export async function postMidtransPayment(tx: Prisma.TransactionClient, bookingI
       paymentStatus, legacyPaymentReview, midtransNextCheckAt: null, confirmationRequested: canConfirm && booking.serviceType.isVirtual,
       ...(paidTwice && { midtransReviewReason: "OVERPAYMENT" }),
       ...(expiredDeposit && { midtransReviewReason: "EXPIRED_DEPOSIT" }),
+      ...(patientCancelled && { midtransReviewReason: "PATIENT_CANCELLED" }),
       ...(canConfirm && { meetingUrl: null }),
       ...(expired && releaseExpiredSlot()),
       ...(confirmed && { status: "CONFIRMED" }),
@@ -146,8 +158,9 @@ export function applyMidtransStatus(bookingId: string, event: "PENDING" | "FAILE
     // Refund notifications never post a refund. Keep the manual review and its
     // audit trail intact, but still escalate a distinct reversal or dispute.
     if (booking.paymentStatus === "REFUNDED" && event !== "REVIEW" && event !== "DENIED_OR_CANCELLED") return;
-    if (event === "REFUND_NOTICE" && hasExpiredDeposit(booking)) {
-      if (owner && booking.midtransReviewReason === null) {
+    const cancellation = cancelledChargeReason(booking);
+    if (event === "REFUND_NOTICE" && cancellation) {
+      if (owner && cancellation === "EXPIRED_DEPOSIT" && booking.midtransReviewReason === null) {
         await tx.booking.update({ where: { id: bookingId }, data: { midtransReviewReason: "EXPIRED_DEPOSIT" } });
       }
       return;

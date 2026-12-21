@@ -97,7 +97,8 @@ function DepositReview({ booking, timeZone, reception }: {
   const [error, setError] = useState("");
   const request = booking.depositReviewRequest;
   const pending = request?.state === "pending";
-  const followUp = request?.state === "expired" || request?.state === "late" || request?.state === "check";
+  const followUp = request?.state === "expired" || request?.state === "late" || request?.state === "check" ||
+    request?.state === "cancelled" || request?.state === "cancelledPending";
   useEffect(() => {
     if (!pending && !followUp) return;
     const refresh = () => { if (!document.hidden && navigator.onLine) router.refresh(); };
@@ -114,9 +115,11 @@ function DepositReview({ booking, timeZone, reception }: {
   if (request) return <div className="mt-3 border-t border-[var(--nc-line)] pt-3" role="status">
     <strong>{followUp ? "Perlu pemeriksaan pemilik" : pending ? (reception ? "Menunggu pemilik" : "Permintaan cek DP")
       : request.state === "received" ? "Pemeriksaan selesai · DP tercatat" : "Permintaan cek DP ditutup"}</strong>
-    {followUp && <p>Reservasi kedaluwarsa. {request.state === "late"
+    {followUp && (booking.cancelledByPatient ? <p>Pasien membatalkan reservasi. {request.state === "cancelled"
+      ? "Pembayaran perlu ditinjau oleh pemilik." : "DP belum tercatat. Menunggu pemeriksaan pemilik."}</p> :
+      <p>Reservasi kedaluwarsa. {request.state === "late"
       ? "DP masuk setelah batas pembayaran." : request.state === "check"
-        ? "Status transaksi perlu ditinjau." : "Belum ada kuitansi DP."} Jadwal lama tidak ditahan.</p>}
+        ? "Status transaksi perlu ditinjau." : "Belum ada kuitansi DP."} Jadwal lama tidak ditahan.</p>)}
     <p>{request.requestedByName} menandai DP pada {reminderTimestamp(request.requestedAt, timeZone)}.</p>
     {request.noReceiptDecision && <div className="mt-2 [overflow-wrap:anywhere]">
       <strong>Pemeriksaan tanpa penerimaan</strong>
@@ -253,7 +256,8 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   const expired = Boolean(booking.expiredDepositState || booking.expiredDepositReview);
   const recoveryDeadline = booking.midtransRecoveryReview?.deadline;
   const deadline = recoveryDeadline ?? booking.depositReviewRequest?.deadline;
-  const expiredTitle = booking.amountReceived === booking.totalPrice
+  const expiredTitle = booking.cancelledByPatient ? "Pembayaran pada reservasi yang dibatalkan pasien"
+    : booking.amountReceived === booking.totalPrice
     ? "Pembayaran penuh setelah batas waktu" : "Peninjauan DP terlambat";
   const review = booking.expiredDepositReview ?? booking.overpaymentReview;
   const canClose = !!deadline || (expired ? booking.expiredDepositState === "READY" : booking.canCloseOverpayment);
@@ -286,7 +290,7 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
       <p className="whitespace-pre-wrap">{review.note}</p>
     </div> : <>
       {booking.expiredDepositState === "REFUND" && <p>
-        Reservasi sudah kedaluwarsa. Pengembalian yang belum tercatat sebesar {formatRupiah(netReceived)}.
+        {booking.cancelledByPatient ? "Pasien membatalkan reservasi." : "Reservasi sudah kedaluwarsa."} Pengembalian yang belum tercatat sebesar {formatRupiah(netReceived)}.
         Catat dana yang sudah dikembalikan pada kuitansi Midtrans.
       </p>}
       {recoveryDeadline ? <p>Periksa dasbor Midtrans dan mutasi rekening. Untuk pembayaran lewat DANA,

@@ -16,6 +16,8 @@ const depositNotes = {
   pending: "belum tercatat",
   expired: "belum tercatat · Reservasi kedaluwarsa",
   late: "masuk terlambat",
+  cancelled: "· Dibatalkan oleh pasien",
+  cancelledPending: "belum tercatat · Dibatalkan oleh pasien",
   check: "perlu ditinjau",
 };
 
@@ -37,7 +39,7 @@ function followUps({ depositTasks, messages, openings, owner, timeZone, now }: T
       title: v.state !== "pending" ? "Perlu pemeriksaan pemilik" :
         v.requestedByName !== null ? "Permintaan cek DP" : "Periksa status DP",
       detail: (v.today ? "" : day.format(v.start) + " · ") + v.patient + " · " + v.practitioner +
-        " · DP " + formatRupiah(v.dpAmount) + " " + depositNotes[v.state],
+        (v.state === "cancelled" ? " · Pembayaran " : " · DP ") + formatRupiah(v.dpAmount) + " " + depositNotes[v.state],
       action: "Buka detail", mine: false,
       note: v.requestedByName !== null ? (owner ? "Ditandai oleh " + v.requestedByName : "Menunggu pemilik")
         : owner ? "Cek pembayaran di detail reservasi" : "Minta pemilik memeriksa pembayaran",

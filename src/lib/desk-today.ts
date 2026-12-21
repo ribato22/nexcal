@@ -31,9 +31,14 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
   const [{ bookings, messages, otherCount, handoff }, availability] = await Promise.all([
     prisma.$transaction(async tx => {
       const bookings = await tx.booking.findMany({
-        // Only explicit requests carry over. Keep tomorrow's agenda and ordinary reminders out of today's view.
+        // A portal cancellation with a payment needs owner attention even without a desk request.
+        // Read bookings once so the same case never produces a second task.
         where: { ...scope, OR: [
           { startTime: day, ...withinDepositWindow(), status: { in: ["PENDING", "CONFIRMED"] } },
+          ...(actor.role === "OWNER" ? [{
+            status: "CANCELLED", paymentStatus: "REVIEW", midtransReviewReason: "PATIENT_CANCELLED",
+            patientCancelledAt: { not: null }, paymentGateway: "MIDTRANS",
+          }] as const : []),
           { status: { in: ["PENDING", "CANCELLED"] }, paymentStatus: { in: ["UNPAID", "FAILED", "REVIEW"] },
             paymentGateway: "MIDTRANS", depositReviewRequest: { isNot: null } },
         ] },
@@ -42,7 +47,7 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
           id: true, startTime: true, endTime: true, patientName: true, status: true,
           user: { select: { id: true, name: true, organizationId: true } }, serviceType: { select: { name: true } },
           paymentGateway: true, paymentStatus: true, dpAmount: true, totalPrice: true,
-          paymentDueAt: true, paymentExpiredAt: true, cancelReason: true, midtransReviewReason: true, legacyPaymentReview: true,
+          paymentDueAt: true, paymentExpiredAt: true, patientCancelledAt: true, cancelReason: true, midtransReviewReason: true, legacyPaymentReview: true,
           depositReviewRequest: { select: { requestedByName: true, organizationId: true,
             decisions: { select: { deadline: true } } } },
           _count: { select: { receipts: true } },
@@ -84,13 +89,15 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
     const pendingDeposit = pendingMidtransDeposit(v, v._count.receipts, now);
     const summary = { id: v.id, start: +v.startTime, patient: v.patientName, practitioner: v.user.name };
     const request = v.depositReviewRequest?.organizationId === v.user.organizationId ? v.depositReviewRequest : null;
-    const expired = request && openDepositRequest(v, v._count.receipts, now, request.decisions);
+    const followUp = request || v.midtransReviewReason === "PATIENT_CANCELLED"
+      ? openDepositRequest(v, v._count.receipts, now, request?.decisions ?? []) : null;
     const released = v.status === "CANCELLED" || (v.paymentGateway === "MIDTRANS" && pastDepositDeadline(v, v._count.receipts, now));
     if (scheduledToday && !released) visits.push({ ...summary, end: +v.endTime, practitionerId: v.user.id,
       service: v.serviceType.name, status: v.status, pendingDeposit });
-    if (expired || (pendingDeposit && (scheduledToday || request))) {
-      depositTasks.push({ ...summary, requestedByName: request?.requestedByName ?? null, dpAmount: v.dpAmount,
-        today: scheduledToday, state: expired ?? "pending" } as const);
+    if (followUp || (pendingDeposit && (scheduledToday || request))) {
+      depositTasks.push({ ...summary, requestedByName: request?.requestedByName ?? null,
+        dpAmount: v.dpAmount || v.totalPrice, today: scheduledToday,
+        state: v.patientCancelledAt && followUp === "expired" ? "cancelledPending" : followUp ?? "pending" } as const);
     }
   }
   return {

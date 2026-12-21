@@ -224,4 +224,40 @@ test("one owner request survives a shift change and ends on receipt without gran
       flagged.paymentDueAt!.toISOString(), "Tidak boleh menutup sengketa"))).success, false);
     assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: flagged.id } }), 0);
   }
+
+  const { cancelBookingByPatient } = await import("../src/actions/booking-manage");
+  const { closeMidtransRecoveryAction } = await import("../src/actions/admin-bookings");
+  for (const marked of [true, false]) {
+    const start = addMinutes(new Date(), 72 * 60);
+    const due = addMinutes(new Date(), 15);
+    const cancelled = await prisma.booking.create({ data: {
+      userId: doctor.id, serviceTypeId: service.id, startTime: start, endTime: addMinutes(start, 30),
+      date: toDatabaseDate(start), patientName: "Batal via portal", patientPhone: "000000003",
+      totalPrice: 350000, dpAmount: 175000, paymentGateway: "MIDTRANS", paymentRefId: "checkout", paymentDueAt: due,
+    } });
+    const bookingId = cancelled.id;
+    const tasks = async () => (await session.run(owner, readDeskToday))!.depositTasks.filter(task => task.id === bookingId);
+    const check = () => session.run(owner, async () => (await getBookings({ visitId: bookingId })).rows[0]);
+    const closeMissing = () => session.run(owner, () => (marked ? closeUnpaidDepositAction : closeMidtransRecoveryAction)(
+      bookingId, due.toISOString(), "Belum ada penerimaan di Midtrans dan mutasi."));
+    if (marked) assert.equal((await session.run(a, () => requestDepositReviewAction({ ...input, bookingId }))).success, true);
+    assert.equal((await cancelBookingByPatient(cancelled.managementToken, 0)).success, true);
+    assert.deepEqual((await tasks()).map(task => task.requestedByName), marked ? [a.name] : []);
+    assert.equal((await check()).depositReviewRequest?.deadline, undefined);
+    assert.equal((await closeMissing()).success, false);
+    t.mock.timers.tick(30 * 3600000);
+    await prisma.midtransRecoveryCheck.createMany({ data: [1, 2, 3].map(attempt => ({
+      bookingId, attempt, scheduledFor: due, finishedAt: new Date(), outcome: "NOT_FOUND", needsReview: attempt === 3,
+    })) });
+    const open = await check();
+    assert.equal((marked ? open.depositReviewRequest : open.midtransRecoveryReview)?.deadline, due.toISOString());
+    assert.equal((await closeMissing()).success, true);
+    assert.equal((await tasks()).length, 0);
+    assert.equal(await prisma.paymentReceipt.count({ where: { bookingId } }), 0);
+    await recordMidtransPayment(bookingId, 175000, new Date());
+    assert.deepEqual((await tasks()).map(task => task.state), ["cancelled"]);
+    assert.equal((await closeMissing()).success, false);
+    assert.equal(await prisma.paymentReceipt.count({ where: { bookingId } }), 1);
+    assert.equal((await check()).expiredDepositState, "REFUND");
+  }
 });

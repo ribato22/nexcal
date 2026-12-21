@@ -88,6 +88,7 @@ export interface BookingWithService {
   dpAmount: number;
   amountReceived: number;
   amountRefunded: number;
+  cancelledByPatient?: boolean;
   canCloseOverpayment: boolean;
   overpaymentReview: { reviewedByName: string; reviewedAt: Date; note: string } | null;
   expiredDepositReview: { reviewedByName: string; reviewedAt: Date; note: string } | null;
@@ -220,6 +221,7 @@ async function findBookingRows(
       paymentGateway: true,
       paymentDueAt: true,
       paymentExpiredAt: true,
+      patientCancelledAt: true,
       paymentRefId: true,
       paymentUrl: true,
       totalPrice: true,
@@ -252,7 +254,7 @@ async function findBookingRows(
   });
 
   // Older rows can have a shifted SQL DATE. Use the scheduled start for the admin calendar day.
-  return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentExpiredAt, paymentRefId, rescheduleCount, updatedAt,
+  return bookings.map(({ receipts, paymentUrl, paymentDueAt, paymentExpiredAt, patientCancelledAt, paymentRefId, rescheduleCount, updatedAt,
     midtransRecoveryChecks, midtransNextCheckAt,
     midtransReviewReason, overpaymentReview, expiredDepositReview, depositReviewRequest, seriesSource, _count, whatsappFollowUps, ...booking }) => {
     const amountRefunded = totalReceived(receipts.flatMap(row => row.refunds));
@@ -263,12 +265,12 @@ async function findBookingRows(
     const upcoming = !released && ["PENDING", "CONFIRMED"].includes(booking.status) && booking.startTime > now;
     const pending = pendingMidtransDeposit({ ...booking, paymentDueAt }, receipts.length, now);
     const request = access !== "STAFF" && depositReviewRequest?.organizationId === organizationId ? depositReviewRequest : null;
-    const expired = request && openDepositRequest({ ...booking, paymentDueAt, paymentExpiredAt, midtransReviewReason },
+    const expired = request && openDepositRequest({ ...booking, paymentDueAt, paymentExpiredAt, patientCancelledAt, midtransReviewReason },
       receipts.length, now, request.decisions);
     const decision = owner && request?.decisions[0];
     const last = owner ? midtransRecoveryChecks.at(-1) : undefined;
     const deadline = owner && !depositReviewRequest && last?.needsReview
-      ? recoveryDeadline({ ...booking, paymentDueAt, paymentExpiredAt, midtransReviewReason, paymentRefId,
+      ? recoveryDeadline({ ...booking, paymentDueAt, paymentExpiredAt, patientCancelledAt, midtransReviewReason, paymentRefId,
           midtransNextCheckAt, midtransRecoveryChecks }, receipts.length, now) : undefined;
     // A follow-up can itself be the starting point of a separate series.
     const seriesSummaryIds: string[] = [];
@@ -281,6 +283,7 @@ async function findBookingRows(
       && !booking.user.deactivatedAt && booking.user.role !== "RECEPTIONIST";
     return { ...booking, user, serviceType, ...checkoutOptions({ ...booking, paymentUrl, paymentDueAt, paymentRefId }, receipts.length > 0),
       ...(released && { status: "CANCELLED", paymentStatus: "FAILED", cancelReason: paymentExpiredReason }),
+      ...(patientCancelledAt && { cancelledByPatient: true }),
       canRequestDepositReview: access === "DESK" && !!organizationId && pending && !depositReviewRequest,
       ...(owner && { midtransRecoveryChecks: midtransRecoveryChecks.map(
         ({ attempt, scheduledFor, startedAt, outcome, needsReview }) => ({ attempt, scheduledFor, startedAt, outcome, needsReview })) }),
@@ -311,7 +314,7 @@ async function findBookingRows(
       amountRefunded, overpaymentReview: overpaymentReview ?? null,
       expiredDepositReview: expiredDepositReview ?? null,
       expiredDepositState: owner && !expiredDepositReview && !overpaymentReview
-        ? expiredDepositState({ ...booking, paymentDueAt, paymentExpiredAt, midtransReviewReason, receipts }, amountRefunded) : null,
+        ? expiredDepositState({ ...booking, paymentDueAt, paymentExpiredAt, patientCancelledAt, midtransReviewReason, receipts }, amountRefunded) : null,
       canCloseOverpayment: owner && !overpaymentReview && canCloseOverpayment({ ...booking, midtransReviewReason, receipts }, amountRefunded),
       scheduleRevision: rescheduleCount, returnVisitServiceId: canBookReturn ? serviceId : null,
       ...(seriesSummaryIds.length > 0 && { seriesSummaryIds }),

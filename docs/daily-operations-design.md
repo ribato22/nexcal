@@ -21,6 +21,14 @@ Pemilik membuka **Hari ini → Tindak lanjut → Permintaan cek DP**. Buka detai
 
 Jika DP diterima tepat waktu, tugas hilang otomatis pada pembaruan berikutnya. Untuk layanan Rp350.000 dengan DP Rp175.000, sisa tagihan adalah Rp175.000. Periksa status pembayaran di detail sebelum menagih.
 
+### Jika pasien membatalkan lewat tautan pribadi
+
+Begitu ada pembayaran Midtrans untuk reservasi yang dibatalkan pasien, pemilik melihat satu tugas **Perlu pemeriksaan pemilik** di **Hari ini**. Urutan pembayaran dan pembatalan tidak berpengaruh. Jika resepsionis sudah menandai DP, tugas tetap terlihat dengan nama petugas selama menunggu konfirmasi. Sebelum batas pembayaran lewat, pemilik belum bisa memilih **Tutup tanpa penerimaan**. Jika DP terverifikasi sesudah keputusan tanpa penerimaan, pemilik tetap perlu meninjau kuitansi baru. Jam yang sudah dipilih pasien lain tetap aman.
+
+1. Buka detail reservasi asal. Periksa jumlah pada kuitansi Midtrans dan cocokkan dengan dana yang diterima.
+2. Setelah klinik mengembalikan uang, buka **Penerimaan dan pengembalian** dan catat pada kuitansi asal. NexCal hanya mencatat pengembalian. Untuk DP Rp175.000 yang dikembalikan penuh, penerimaan bersih menjadi Rp0.
+3. Kembali ke detail reservasi, isi **Catatan peninjauan** dan pilih **Tutup peninjauan**. Pemilik hanya bisa menutup setelah seluruh dana tercatat kembali. Notifikasi pembayaran yang sama tidak membuat tugas baru.
+
 ### Jika batas pembayaran sudah lewat
 
 Reservasi kedaluwarsa melepaskan slot. Jika resepsionis sudah menandai DP, satu tugas **Perlu pemeriksaan pemilik** tetap terlihat di **Hari ini** dan **Serah terima**, termasuk untuk tanggal lain. Buka tugas untuk memeriksa reservasi awal. Pasien lain yang mengambil jam tersebut tetap memegang jadwalnya.

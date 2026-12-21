@@ -245,6 +245,8 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
        to_regclass('public.expired_deposit_reviews') IS NOT NULL AS has_expired_reviews,
        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
                  AND table_name = 'bookings' AND column_name = 'payment_expired_at') AS has_expiry,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+                 AND table_name = 'bookings' AND column_name = 'patient_cancelled_at') AS has_patient_cancellation,
        to_regclass('public.daily_cash_closings') IS NOT NULL AS has_closings,
        to_regclass('public.daily_cash_closing_reviews') IS NOT NULL AS has_reviews,
        to_regclass('public.waitlist_entries') IS NOT NULL AS has_waitlist,
@@ -317,16 +319,39 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
 \else
   \echo -|-|0
 \endif
-\if :has_expired_reviews
+\set missing_cancellation false
+\if :has_patient_cancellation
+  \set cancelled_at 'b.patient_cancelled_at'
+\else
+  -- Older schemas do not have this column. A missing marker after migration
+  -- cannot be treated as a legacy backup, even if the audit rows are also gone.
+  \set cancelled_at 'NULL::timestamptz'
+  \if :has_migrations
+    SELECT EXISTS (SELECT 1 FROM public._prisma_migrations
+                    WHERE migration_name = '20261221090000_patient_cancellation_review'
+                      AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS missing_cancellation
+    \gset
+  \endif
+\endif
+\if :missing_cancellation
+  \echo -|-|-|-|1
+\elif :has_expired_reviews
   -- A cancelled Midtrans booking must balance on its own original receipt.
-  -- A legacy expiry verified by the owner can predate payment_expired_at.
+  -- Portal cancellations and expiries share one audit table but not a cause.
   WITH cases AS (
     SELECT v.booking_id IS NOT NULL AS recorded,
+           :cancelled_at IS NOT NULL AS patient_cancelled,
            b.payment_status = 'REFUNDED' AND b.midtrans_review_reason IS NULL AS closed,
            b.payment_status = 'REVIEW' AND b.midtrans_review_reason = 'GATEWAY' AS disputed,
            b.payment_gateway = 'MIDTRANS' AND b.status = 'CANCELLED' AND NOT b.legacy_payment_review
-             AND (b.payment_expired_at IS NOT NULL OR
-                  (b.payment_due_at <= v.reviewed_at AND b.cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.'))
+             AND CASE WHEN :cancelled_at IS NOT NULL THEN
+                   b.payment_expired_at IS NULL AND :cancelled_at <= v.reviewed_at
+                   AND b.cancel_reason = 'Dibatalkan oleh pasien melalui portal'
+                 ELSE
+                   -- A legacy expiry verified by the owner can predate payment_expired_at.
+                   b.payment_expired_at IS NOT NULL OR
+                   (b.payment_due_at <= v.reviewed_at AND b.cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.')
+                 END
              AND b.dp_amount BETWEEN 0 AND b.total_price
              AND v.amount = coalesce(nullif(b.dp_amount, 0), b.total_price)
              AND v.reviewed_at IS NOT NULL AND btrim(v.reviewed_by_name) <> '' AND btrim(v.note) <> ''
@@ -338,17 +363,20 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pu
       LEFT JOIN public.expired_deposit_reviews v ON v.booking_id = b.id
      WHERE v.booking_id IS NOT NULL OR
            (b.payment_status = 'REFUNDED' AND b.payment_gateway = 'MIDTRANS'
-             AND (b.payment_expired_at IS NOT NULL OR
+             AND (:cancelled_at IS NOT NULL OR b.payment_expired_at IS NOT NULL OR
                   (b.payment_due_at IS NOT NULL AND b.cancel_reason = 'Batas waktu pembayaran berakhir. Silakan pilih jadwal baru.')))
   )
-  SELECT count(*) FILTER (WHERE recorded), count(*) FILTER (WHERE recorded AND closed),
+  SELECT count(*) FILTER (WHERE recorded AND NOT patient_cancelled),
+         count(*) FILTER (WHERE recorded AND closed AND NOT patient_cancelled),
+         CASE WHEN :'has_patient_cancellation'::boolean THEN count(*) FILTER (WHERE recorded AND patient_cancelled)::text ELSE '-' END,
+         CASE WHEN :'has_patient_cancellation'::boolean THEN count(*) FILTER (WHERE recorded AND closed AND patient_cancelled)::text ELSE '-' END,
          count(*) FILTER (WHERE (recorded AND (closed OR disputed) AND matches_review) IS NOT TRUE)
     FROM cases;
 \elif :has_expiry
   -- The expiry marker and the review table ship together.
-  \echo -|-|1
+  \echo -|-|-|-|1
 \else
-  \echo -|-|0
+  \echo -|-|-|-|0
 \endif
 
 -- Both features shipped in 2.22. A partial schema is not a legacy snapshot.
@@ -463,7 +491,7 @@ SQL
   IFS='|' read -r closings variance
   read -r reviews
   IFS='|' read -r overpayment_reviews closed_overpayments invalid_overpayments
-  IFS='|' read -r expired_reviews closed_expired invalid_expired
+  IFS='|' read -r expired_reviews closed_expired patient_reviews closed_patient invalid_expired
   IFS='|' read -r waitlist invalid_waitlist
   IFS='|' read -r events invalid_events
   IFS='|' read -r series invalid_series
@@ -499,8 +527,10 @@ if [ "$invalid_overpayments" != 0 ]; then
 fi
 metric 'Riwayat penutupan pembayaran terlambat' "$expired_reviews" "$expected_expired_reviews"
 metric 'Kasus pembayaran terlambat tetap ditutup' "$closed_expired" "$expected_closed_expired"
+metric 'Riwayat penutupan pembatalan pasien' "$patient_reviews" ''
+metric 'Kasus pembatalan pasien tetap ditutup' "$closed_patient" ''
 if [ "$invalid_expired" != 0 ]; then
-  printf '%s\n' 'Riwayat penutupan pembayaran terlambat tidak lengkap atau tidak cocok dengan pengembalian.' >&2
+  printf '%s\n' 'Riwayat penutupan pembayaran terlambat atau pembatalan pasien tidak lengkap atau tidak cocok dengan pengembalian.' >&2
   mismatch=1
 fi
 metric 'Entri daftar tunggu' "$waitlist" "$expected_waitlist"
