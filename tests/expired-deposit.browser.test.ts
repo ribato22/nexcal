@@ -193,14 +193,14 @@ async function settleInFull(page: Page, bookings: string, patientName: string, m
 }
 
 for (const mode of [
-  "expired", "checked", "full", "paid-before-cancel", "paid-after-cancel",
+  "expired", "checked", "unmarked", "full", "paid-before-cancel", "paid-after-cancel",
   "staff-before-cancel", "staff-after-cancel", "owner-before-cancel", "owner-after-cancel",
   "mixed-after-settlement", "mixed-race",
   "late-cash-before-cancel", "late-transfer-after-cancel",
   "late-full-cash-before-cancel", "late-full-transfer-after-cancel",
 ] as const) {
-  const fullExpiry = mode === "full";
-  const full = fullExpiry || mode.startsWith("late-full-");
+  const automaticExpiry = mode === "unmarked" || mode === "full";
+  const full = mode === "full" || mode.startsWith("late-full-");
   const checkedEarlier = mode === "checked";
   const mixed = mode.startsWith("mixed-");
   const racing = mode === "mixed-race";
@@ -212,15 +212,17 @@ for (const mode of [
   const cancelledByClinic = practitioner || mode.startsWith("owner-");
   const cancelledByPatient = mode === "mixed-after-settlement" || mode.startsWith("paid-") || (lateCashier && paidBefore);
   const cancelled = cancelledByClinic || cancelledByPatient;
-  const deskRequest = !full && !paidBefore;
-  const screenshot = cancelled ? mode : full ? "penuh-kedaluwarsa" : checkedEarlier ? "dp-diperiksa" : "dp-kedaluwarsa";
+  const deskRequest = !automaticExpiry && !full && !paidBefore;
+  const screenshot = cancelled ? mode : full ? "penuh-kedaluwarsa" : automaticExpiry ? "dp-otomatis"
+    : checkedEarlier ? "dp-diperiksa" : "dp-kedaluwarsa";
   const cancellation = cancelledByClinic ? `clinic cancellation by ${practitioner ? "staff" : "owner"}` : "patient self-cancellation";
   const scenario = lateCashier && full ? `full Midtrans: ${cashierMethod} settled in full, online payment received ${paidBefore ? "before" : "after"} ${cancellation}`
     : lateCashier ? `late cashier DP: ${cashierMethod} settled in full, DP received ${paidBefore ? "before" : "after"} ${cancellation}`
     : racing ? "mixed payment: cashier settles while practitioner cancels"
     : mixed ? "mixed payment: patient cancels after cashier settlement"
     : cancelled ? `${cancellation} with deposit received ${paidBefore ? "before" : "after"} cancellation`
-    : full ? "late full payment" : checkedEarlier ? "two owner tabs close before the third missed check"
+    : automaticExpiry ? `automatic expired Midtrans: ${full ? "full payment" : "deposit"} without a desk request`
+    : checkedEarlier ? "two owner tabs close before the third missed check"
     : "owner discovers a paid deposit before closing after three missed checks";
   test(`${scenario} — refund and webhook replay leave the replacement patient undisturbed`,
     { timeout: 240_000 }, async t => {
@@ -232,11 +234,20 @@ for (const mode of [
       await page.getByRole("heading", { name: "Tindak lanjut" }).waitFor();
       assert.equal(await task.count(), open ? 1 : 0);
       if (open) {
-        assert.match(await task.innerText(), /Perlu pemeriksaan pemilik/);
-        assert.ok((await task.innerText()).includes(original.patientName));
-        if (cancelledByClinic) assert.match(await task.innerText(), /Dibatalkan oleh klinik/);
+        const label = await task.innerText();
+        assert.match(label, /Perlu pemeriksaan pemilik/);
+        assert.ok(label.includes(original.patientName));
+        if (cancelledByClinic) assert.match(label, /Dibatalkan oleh klinik/);
+        if (automaticExpiry) {
+          assert.ok(remaining !== undefined);
+          assert.doesNotMatch(label, /Ditandai oleh|Dibatalkan oleh|kedua kuitansi/);
+          const payment = full ? "Pembayaran penuh" : "DP Midtrans";
+          const expected = `Reservasi kedaluwarsa · ${payment} Rp${charged.toLocaleString("id-ID")} · Sisa pengembalian Rp${remaining.toLocaleString("id-ID")}`;
+          assert.ok(label.replace(/\s/g, "").includes(expected.replace(/\s/g, "")), label);
+          if (remaining === 0) assert.match(label, /Cocokkan bukti pengembalian/);
+        }
         if (cashierSettled && remaining !== undefined) {
-          const text = (await task.innerText()).replace(/\s/g, "");
+          const text = label.replace(/\s/g, "");
           assert.ok(text.includes("BrutoRp" + gross.toLocaleString("id-ID")) &&
             text.includes("SisapengembalianRp" + remaining.toLocaleString("id-ID")), text);
         }
@@ -366,7 +377,7 @@ for (const mode of [
       const hour = 3600000;
       await prisma.booking.update({ where: { id: original.id }, data: {
         paymentDueAt: new Date(Date.now() - 30 * hour),
-        midtransNextCheckAt: full ? null : new Date(Date.now() - 29 * hour),
+        midtransNextCheckAt: automaticExpiry ? null : new Date(Date.now() - 29 * hour),
       } });
     }
     assert.deepEqual(await available(), ["09:00", "09:30"]);
@@ -402,7 +413,7 @@ for (const mode of [
       });
       assert.deepEqual([check.outcome, check.needsReview], ["NOT_FOUND", review], "missed check " + attempt);
     }
-    if (!full && !cancelled) {
+    if (deskRequest && !cancelled) {
       await missedCheck(1, false);
       if (!checkedEarlier) {
         await missedCheck(2, false);
@@ -429,8 +440,8 @@ for (const mode of [
         }
         await notify();
       }
-    } else await checkTask(!full);
-    if (!full && !cancelled) {
+    } else await checkTask(deskRequest);
+    if (deskRequest && !cancelled) {
       await capture(page, screenshot + "-tugas.png");
       await page.getByRole("button", { name: "Serah terima", exact: true }).click();
       const handoff = page.getByRole("dialog", { name: "Serah terima" });
@@ -483,8 +494,23 @@ for (const mode of [
         await detail.getByRole("heading", { name: original.patientName }).scrollIntoViewIfNeeded();
         await capture(page, "dp-ditemukan-sebelum-tutup.png");
       }
-    } else if (fullExpiry) await notify();
+    } else if (automaticExpiry) {
+      await page.bringToFront();
+      await notify();
+      // An idle visible tab polls automatically. A returning owner gets a refresh on focus.
+      if (full) await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await task.waitFor({ timeout: 35_000 });
+      assert.equal(await task.count(), 1);
+      await page.getByRole("button", { name: "Serah terima", exact: true }).click();
+      const handoff = page.getByRole("dialog", { name: "Serah terima" });
+      await handoff.getByRole("heading", { name: "Mendatang" }).waitFor();
+      const link = handoff.getByRole("link", { name: /Perlu pemeriksaan pemilik/ });
+      assert.equal(await link.count(), 1);
+      assert.equal(await link.getAttribute("href"), visit);
+      await capture(page, screenshot + "-serah-terima.png");
+    }
     const received = await read();
+    if (automaticExpiry) assert.equal(received.depositReviewRequest, null);
     assert.deepEqual([received.status, received.paymentStatus, received.midtransReviewReason],
       ["CANCELLED", "REVIEW", cancelledByClinic ? "CLINIC_CANCELLED" : cancelledByPatient ? "PATIENT_CANCELLED" : "EXPIRED_DEPOSIT"]);
     const grossReceived = charged + (cashierSettled ? cashierAmount : 0);
@@ -495,16 +521,23 @@ for (const mode of [
       assert.notEqual(received.receipts[0].id, received.receipts[1].id);
     }
     await checkSlot();
-    if (!fullExpiry) {
-      await checkTask(true, grossReceived);
-      if (cancelledByClinic || mixed || lateCashier) await capture(page, screenshot + "-tugas.png");
-      await Promise.all([notify(), notify()]);
-      assert.deepEqual(await read(), received);
-      await checkSlot();
-      await checkTask(true);
-      await page.goto(url + "/admin/dashboard");
-      await page.getByRole("link", { name: "Tinjau pembayaran (1)", exact: true }).waitFor();
+    await checkTask(true, grossReceived);
+    if (cancelledByClinic || mixed || lateCashier || automaticExpiry) await capture(page, screenshot + "-tugas.png");
+    await Promise.all([notify(), notify()]);
+    assert.deepEqual(await read(), received);
+    await checkSlot();
+    await checkTask(true, grossReceived);
+    if (automaticExpiry) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await task.scrollIntoViewIfNeeded();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await capture(page, screenshot + "-tugas-hp.png", true);
+      await task.click();
+      await detail.getByRole("heading", { name: original.patientName }).waitFor();
+      await page.setViewportSize({ width: 1440, height: 960 });
     }
+    await page.goto(url + "/admin/dashboard");
+    await page.getByRole("link", { name: "Tinjau pembayaran (1)", exact: true }).waitFor();
     let patientLoads = 0;
     patient.on("load", () => { patientLoads++; });
     await patient.goto(portal);
@@ -588,7 +621,8 @@ for (const mode of [
       assert.deepEqual(refunded.receipts.find(r => r.source === "MIDTRANS")!.refunds, firstRefund);
       assert.equal(refunded.receipts.flatMap(r => r.refunds).length, 2);
     }
-    if (!fullExpiry) await checkTask(true, 0);
+    await checkTask(true, 0);
+    if (automaticExpiry) await capture(page, screenshot + "-saldo-nol.png");
 
     await page.goto(queue);
     await row.click();

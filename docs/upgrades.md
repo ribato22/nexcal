@@ -9,6 +9,14 @@ NexCal runs pending PostgreSQL migrations before serving requests. Plan maintena
 3. Rehearse a database restore into a separate Compose project. A v2.6 archive predates the receipt ledger, so compare booking counts and the amounts in the clinic’s own records. Keep the recovery app isolated from live patients, payment callbacks and outbound integrations. [Backup and restore guide](backup-and-restore.md)
 4. Put the public URL into maintenance mode, stop the app using its existing Compose project and leave PostgreSQL running. Take a final database backup, record the time, and validate its checksum. Preserve the original database credentials and `AUTH_SECRET`.
 
+## Upgrade from 2.42.0 to 2.43.0
+
+Back up PostgreSQL and [start the target release](#start-the-target-release) with the existing database. This update uses existing payment records and requires no schema changes.
+
+As the owner, check **Hari ini → Tindak lanjut** for expired bookings with a verified Midtrans receipt, including other appointment dates. Each open case should appear once, with or without a receptionist request. Check previous refunds before returning any money. The task remains visible at Rp0 until the owner closes the review with a note.
+
+If you roll back to v2.42.0, use **Tinjau pembayaran** to find late payments that may be missing from **Hari ini**.
+
 ## Upgrade from 2.41.0 to 2.42.0
 
 Stop the app and workers, back up PostgreSQL, then [start the target release](#start-the-target-release). Update `scripts/restore-drill.sh` on the recovery server. The migration widens the amount stored for a closed refund review to support two full receipts. It also moves documented cancellations with a full cashier receipt and a full Midtrans checkout into the owner's review queue, including older checkouts with a zero stored deposit amount. It preserves existing receipts, refunds, owner decisions and gateway disputes.
@@ -596,13 +604,13 @@ If you use `-p` or `--env-file`, pass those options as well. The check returns z
 
 ## Start the target release
 
-These Bash commands install v2.42.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
+These Bash commands install v2.43.0 in a clean Git checkout in the existing Compose project directory. Use the target tag for the upgrade you are performing. Preserve any original `-p` and `--env-file` options in the function below. If an older checkout contains a manually downloaded, untracked `scripts/backup.sh`, save it outside the checkout before switching tags. The release image targets Linux amd64 and the override uses Docker Compose 2.24.4 or later. The source build remains available for ARM64 and installations with local changes.
 
-The v2.42.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.42.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
+The v2.43.0 checkout defaults to `ghcr.io/ribato22/nexcal:2.43.0`. Before starting the new app, update any existing `NEXCAL_IMAGE` override in your shell or protected environment file. To pin the precise artifact, use `ghcr.io/ribato22/nexcal@sha256:<published-digest>` with the registry digest recorded by the tag CI job.
 
 ```bash
-git fetch origin tag v2.42.0
-git switch --detach v2.42.0
+git fetch origin tag v2.43.0
+git switch --detach v2.43.0
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
 nexcal pull app  # Skip if you already loaded the verified release archive.
 nexcal up -d --no-build --pull never --wait

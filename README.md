@@ -127,7 +127,7 @@ If two staff members record the same refund at once, only the first entry is sav
 
 **When a deposit arrives after full cashier payment.** If the visit is cancelled, the owner sees one task in **Hari ini**. A Rp350,000 cashier receipt plus a Rp175,000 Midtrans deposit means Rp525,000 was received. Record each return on its original receipt. If the deposit was already returned as an overpayment, only Rp350,000 remains. If the deposit first arrives after the cashier refund was closed, only Rp175,000 remains. The previous note stays visible. Repeated payment notifications do not create new tasks.
 
-**Payments after the deadline.** If Midtrans confirms a deposit or full payment after the clinic has released the slot, the original booking stays cancelled. A clinic owner can find it under **Reservasi → Pembayaran perlu ditinjau**. For an older booking, use **Cek status Midtrans** if prompted. After returning the money, follow **Penerimaan dan pengembalian** to record the refund on the original Midtrans receipt. NexCal does not send the money. Once the entire payment is accounted for, enter a **Catatan peninjauan** and select **Tutup peninjauan**.
+**Payments after the deadline.** When a Midtrans deposit or full payment arrives after a booking expires, the owner automatically sees [one task in Hari ini](docs/daily-operations-design.md#jika-batas-pembayaran-sudah-lewat) across appointment dates, even without a receptionist flag. The replacement patient keeps the slot. For an older booking, use **Cek status Midtrans** if prompted. Return the outstanding amount outside NexCal, then record it on the original receipt under **Penerimaan dan pengembalian**. At zero balance, add a **Catatan peninjauan** and select **Tutup peninjauan**. Repeat notifications for that payment leave the case closed.
 
 For a Rp175,000 deposit on a Rp350,000 service, the patient sees **Dikembalikan** and Rp0 net. The owner’s note stays private. A repeated settlement leaves the case closed and the new patient’s slot intact. A separate chargeback or reversal requires investigation.
 
@@ -281,7 +281,7 @@ Jika aplikasi belum siap setelah upgrade atau pemulihan, [periksa status Postgre
 Siapkan server Linux dengan Git, Docker Compose v2, dan OpenSSL. Di Windows, jalankan perintah di direktori home WSL dengan integrasi Docker Desktop. Langkah berikut memasang rilis stabil, membuat basis data kosong untuk klinik, lalu membuat akun pemilik. Setelah masuk, buka **Layanan** untuk menambah layanan pertama dan **Jadwal** untuk mengatur jam praktik. [Panduan instalasi Docker Compose](https://docs.docker.com/compose/install/)
 
 ```bash
-git clone --branch v2.42.0 --depth 1 https://github.com/ribato22/nexcal.git
+git clone --branch v2.43.0 --depth 1 https://github.com/ribato22/nexcal.git
 cd nexcal
 sh scripts/init-env.sh
 ```
@@ -290,16 +290,16 @@ The setup script creates a private `.env` with a new database password and sessi
 
 Before first startup, edit `NEXCAL_TIMEZONE` to match the practice. New configurations use `Asia/Jakarta` (WIB). Use `Asia/Makassar` for WITA or `Asia/Jayapura` for WIT. For patients accessing the site remotely, set `NEXT_PUBLIC_APP_URL` to the clinic’s public HTTPS address and configure a reverse proxy before sharing the booking page. For a local trial, the supplied URL works as written.
 
-Once the clinic is running, use the HTTPS checker from another network to verify database readiness and see the exact Google Calendar and Midtrans callback URLs. The v2.42.0 Docker image includes the checker. [Set up and verify public HTTPS](docs/public-https.md)
+Once the clinic is running, use the HTTPS checker from another network to verify database readiness and see the exact Google Calendar and Midtrans callback URLs. The v2.43.0 Docker image includes the checker. [Set up and verify public HTTPS](docs/public-https.md)
 
 On an x86-64 Linux host with Docker Compose 2.24.4 or later, start the versioned application image with the release override. Keep both Compose files in the same checkout. The override uses the same network, PostgreSQL volume and environment as the source build.
 
 ```bash
 nexcal() { docker compose -f docker-compose.prod.yml -f docker-compose.image.yml "$@"; }
-release=https://github.com/ribato22/nexcal/releases/download/v2.42.0
-curl -fLO "$release/nexcal-2.42.0-linux-amd64.tar.gz"
+release=https://github.com/ribato22/nexcal/releases/download/v2.43.0
+curl -fLO "$release/nexcal-2.43.0-linux-amd64.tar.gz"
 curl -fLO "$release/SHA256SUMS"
-sha256sum -c SHA256SUMS && docker load -i nexcal-2.42.0-linux-amd64.tar.gz
+sha256sum -c SHA256SUMS && docker load -i nexcal-2.43.0-linux-amd64.tar.gz
 docker pull postgres:16-alpine
 nexcal up -d --no-build --pull never --wait
 nexcal exec app node prisma/first-owner.mjs
@@ -307,7 +307,7 @@ nexcal exec app node prisma/first-owner.mjs
 
 To build locally, including on ARM64 hosts, run `docker compose -f docker-compose.prod.yml up -d --build --wait` in the tagged checkout. On a new installation, run `docker compose -f docker-compose.prod.yml exec app node prisma/first-owner.mjs` once the application is healthy. [Release notes](CHANGELOG.md) · [Upgrades and rollback](docs/upgrades.md)
 
-Hosts with registry access can use `nexcal pull app` to fetch `ghcr.io/ribato22/nexcal:2.42.0`. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.42.0)
+Hosts with registry access can use `nexcal pull app` to fetch `ghcr.io/ribato22/nexcal:2.43.0`. The release archive works without a registry account. [Release downloads](https://github.com/ribato22/nexcal/releases/tag/v2.43.0)
 
 The app applies its database migrations on startup. The setup command prompts for the organization name, your name, email and password. Sign in at [localhost:3000/login](http://localhost:3000/login), create your first service under **Layanan** and set your hours under **Jadwal**. The public booking page will then offer your available times.
 
@@ -315,7 +315,7 @@ If an existing owner loses access, the host operator can run `nexcal exec app no
 
 For a first check, book a free test service from the public page in a private browser window. Open the patient’s management link and compare the appointment time with **Admin → Reservasi**. Before accepting real bookings, practice restoring the database on a separate instance. [Backup and restore guide](docs/backup-and-restore.md)
 
-The v2.42.0 image exposes `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
+The v2.43.0 image exposes `GET /api/health/ready`. HTTP 200 means the app can query PostgreSQL using its configured database URL. An unavailable database returns HTTP 503. Docker Compose uses this endpoint for new images and keeps the login check for images through v2.9.0.
 
 The booking migration uses PostgreSQL's `btree_gist` extension. For an existing deployment, ensure the migration role can install it or ask the database administrator to install it first. Resolve overlapping active bookings for the same provider before upgrading.
 
@@ -334,7 +334,7 @@ Untuk melatih resepsionis menangani pasien yang ingin kembali saat jam pilihanny
 Jalankan NexCal di komputer sendiri untuk melihat jadwal dan reservasi pasien fiktif. Gunakan Bash di Linux x86-64 atau WSL dengan integrasi Docker Desktop. Siapkan Git, OpenSSL, dan Docker Compose 2.24.4 atau lebih baru. Mulai dari direktori baru.
 
 ```bash
-git clone --branch v2.42.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
+git clone --branch v2.43.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-demo &&
 cd nexcal-demo &&
 sh scripts/init-env.sh
 ```
@@ -373,7 +373,7 @@ Kamu juga bisa masuk sebagai `dr.budi@kliniku.com` atau `bidan.sari@kliniku.com`
 Di komputer fasilitator, siapkan Git, Docker lokal dengan Compose 2.24.4 atau lebih baru, Google Chrome, dan Node.js 22 LTS (minimal 22.12) atau 24 LTS. Image rilis memakai Linux x86-64. Dari folder kosong, ambil tag rilis dan pasang dependensi satu kali.
 
 ```sh
-git clone --branch v2.42.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-latihan
+git clone --branch v2.43.0 --depth 1 https://github.com/ribato22/nexcal.git nexcal-latihan
 cd nexcal-latihan
 npm ci
 ```
@@ -558,7 +558,7 @@ Menemukan masalah? Sertakan versi dan langkah untuk mengulanginya. Untuk ide fit
 
 ## 💡 Roadmap
 
-### Completed through v2.42.0
+### Completed through v2.43.0
 
 - [x] Multi-provider support (organizations with OWNER/STAFF roles)
 - [x] Staff management UI & provider-aware booking wizard

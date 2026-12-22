@@ -139,6 +139,80 @@ test("Hari ini shows only the current clinic's local day and never changes a res
 
   const { closeExpiredDeposit } = await import("../src/lib/payment/overpayment");
   const { recordMidtransPayment } = await import("../src/lib/payment/receipts");
+  const { expireDepositHolds } = await import("../src/lib/payment/deposit-hold");
+  for (const [dpAmount, offset, marked] of [
+    [175000, -2880, false], [350000, 330, false], [0, 4320, false], [175000, 5760, true],
+  ] as const) {
+    await t.test(`one owner task for expired Midtrans ${dpAmount}, offset ${offset}, marked ${marked}`, async () => {
+      const slot = visit("Pembayaran terlambat", offset);
+      const { id, managementToken } = await prisma.booking.create({ data: {
+        ...slot, ...deposit, dpAmount, paymentDueAt: addMinutes(now, -10), paymentRefId: "private-checkout",
+        ...(marked && { depositReviewRequest: { create: {
+          requestedById: desk.id, requestedByName: desk.name, organizationId: clinic.id,
+        } } }),
+      } });
+      await expireDepositHolds(prisma, { managementToken });
+      const replacement = await prisma.booking.create({ data: {
+        ...slot, id: randomUUID(), patientName: "Pengganti", status: "CONFIRMED",
+      } });
+      const tasks = async (handoff = false) => (await readDeskToday(handoff ? { previous: 1, upcoming: 1 } : undefined))!
+        .depositTasks.filter(task => task.id === id);
+      actor = owner;
+      assert.deepEqual((await tasks()).map(task => task.state), marked ? ["expired"] : []);
+      const amount = dpAmount || 350000;
+      const paid = () => recordMidtransPayment(id, amount, now);
+      await Promise.all([paid(), paid()]);
+      const receipts = await prisma.paymentReceipt.findMany({ where: { bookingId: id } });
+      assert.deepEqual(receipts.map(r => r.amount), [amount]);
+      const check = async (remaining: number) => {
+        const rows = await tasks();
+        assert.deepEqual(rows.map(task => [task.state, task.today, task.requestedByName, task.refund]), [
+          ["late", +slot.startTime >= today.dayStart && +slot.startTime < today.dayEnd, marked ? desk.name : null, { gross: amount, remaining }],
+        ]);
+        assert.deepEqual(await tasks(true), rows);
+        assert.doesNotMatch(JSON.stringify(rows), /Catatan privat|private-checkout|managementToken|receiptId/);
+      };
+      await check(amount);
+      actor = solo;
+      assert.deepEqual(await tasks(), []);
+      actor = desk;
+      assert.deepEqual((await tasks()).map(task => [task.state, task.refund]), marked ? [["late", undefined]] : []);
+      actor = owner;
+      let remaining = amount;
+      for (const part of [100000, amount - 100000]) {
+        await prisma.paymentRefund.create({ data: {
+          id: randomUUID(), receiptId: receipts[0].id, amount: part, reason: "Pengembalian",
+          method: "BANK_TRANSFER", refundedAt: now, recordedById: owner.id, recordedByName: owner.name,
+        } });
+        remaining -= part;
+        await check(remaining);
+      }
+      await closeExpiredDeposit(id, owner.id, "Dana telah dikembalikan.");
+      await Promise.all([paid(), paid()]);
+      assert.deepEqual(await tasks(), []);
+      assert.deepEqual(await tasks(true), []);
+      assert.equal(await prisma.depositReviewRequest.count({ where: { bookingId: id } }), marked ? 1 : 0);
+      assert.equal(await prisma.paymentReceipt.count({ where: { bookingId: id } }), 1);
+      assert.deepEqual(await prisma.booking.findUnique({ where: { id: replacement.id } }), replacement);
+    });
+  }
+
+  await t.test("no automatic refund prompt for disputed, missing or mismatched receipts", async () => {
+    actor = owner;
+    for (const [index, kind] of ["disputed", "missing", "wrong amount", "undated", "legacy"].entries()) {
+      const { id } = await prisma.booking.create({ data: {
+        ...visit("Periksa transaksi", -4320 - index * 60), ...deposit, status: "CANCELLED", paymentStatus: "REVIEW",
+        paymentDueAt: addMinutes(now, -15), paymentExpiredAt: addMinutes(now, -10),
+        midtransReviewReason: kind === "disputed" ? "GATEWAY" : "EXPIRED_DEPOSIT",
+        legacyPaymentReview: kind === "legacy",
+        ...(kind !== "missing" && { receipts: { create: {
+          source: "MIDTRANS", amount: kind === "wrong amount" ? 350000 : 175000, receivedAt: kind === "undated" ? null : now,
+        } } }),
+      } });
+      assert.equal((await readDeskToday())!.depositTasks.some(task => task.id === id), false, kind);
+    }
+  });
+
   const cancellations = [null, doctor, owner].flatMap(by => ([
     [null, null], ["CASH", null], ["BANK_TRANSFER", null], ["CASH", 175000], ["BANK_TRANSFER", 175000],
     ["CASH", 350000], ["BANK_TRANSFER", 350000], ["CASH", 0],
