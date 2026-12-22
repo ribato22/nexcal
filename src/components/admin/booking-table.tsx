@@ -522,6 +522,8 @@ function ActionMenu({ booking, timeZone, onConflict }: {
   const reviewTitleId = useId();
   const [decision, setDecision] = useState<"RECORDED_ONLY" | "CASH_SETTLED" | null>(null);
   const [menuRevision, setMenuRevision] = useState<number | null>(null);
+  const [menuTime, setMenuTime] = useState(0);
+  const menu = useRef<HTMLDivElement>(null);
   const [rejectedRevision, setRejectedRevision] = useState<number | null>(null);
   const open = menuRevision !== null;
   const revisionChanged = open && menuRevision !== booking.scheduleRevision;
@@ -534,7 +536,31 @@ function ActionMenu({ booking, timeZone, onConflict }: {
   const [isPending, startTransition] = useTransition();
   const [actionError, setActionError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const panel = menu.current;
+    if (!panel) return;
+    // The opening animation scales the panel, so measure its final height.
+    void Promise.allSettled(panel.getAnimations().map(animation => animation.finished)).then(() => {
+      if (panel.isConnected) panel.scrollIntoView({ block: "nearest" });
+    });
+  }, [open, actionError, needsScheduleReview, showCancel]);
+
+  const startsAt = booking.startTime.getTime();
+  const beforeStart = currentStatus === "CONFIRMED" && menuTime < startsAt;
+  useEffect(() => {
+    if (!open || needsScheduleReview || !beforeStart) return;
+    const refresh = () => setMenuTime(Date.now());
+    // Recheck an open menu at the start, including after the device wakes up.
+    const timer = window.setTimeout(refresh, Math.min(startsAt - menuTime, 86_400_000));
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [open, needsScheduleReview, beforeStart, startsAt, menuTime]);
+
   function openCurrentSchedule() {
+    setMenuTime(Date.now());
     setMenuRevision(booking.scheduleRevision);
     onConflict(null);
     setShowCancel(false);
@@ -719,7 +745,7 @@ function ActionMenu({ booking, timeZone, onConflict }: {
           {/* Backdrop */}
           <div className="fixed inset-0 z-10" onClick={closeMenu} />
 
-          <div className="ops-dropdown absolute right-0 z-20 mt-1 w-64">
+          <div ref={menu} className="ops-dropdown absolute right-0 z-20 mt-1 w-64 scroll-mb-4">
             {(visitActions.length > 0 || needsScheduleReview) && <div className="border-b border-[var(--nc-line)] px-4 py-3 text-sm">
               {needsScheduleReview && <p role="alert" className="mb-1 font-semibold">Jadwal reservasi berubah.</p>}
               {staleOnServer && !revisionChanged
@@ -733,6 +759,11 @@ function ActionMenu({ booking, timeZone, onConflict }: {
                   <p>{new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone }).format(booking.startTime)}</p>
                   <p className="font-semibold">Pukul {formatBookingTime(booking.startTime, timeZone)} – {formatBookingTime(booking.endTime, timeZone)} {timeZone}</p>
                   <p>{booking.user.name}</p>
+                  {beforeStart && !needsScheduleReview && !showCancel && (
+                    <p className="mt-2 text-xs text-[var(--nc-muted)]">
+                      Kunjungan belum dimulai. Selesai dan Tidak Hadir tersedia mulai pukul {formatBookingTime(booking.startTime, timeZone)}.
+                    </p>
+                  )}
                   {needsScheduleReview && <button type="button" className="ops-detail-trigger" onClick={openCurrentSchedule}>
                     Tinjau jadwal terbaru
                   </button>}
@@ -741,7 +772,7 @@ function ActionMenu({ booking, timeZone, onConflict }: {
             {/* Error Banner */}
             {actionError && (
               <div className="border-b border-red-100 bg-red-50 p-3">
-                <p className="text-xs font-medium text-red-700">{actionError}</p>
+                <p role="alert" className="text-xs font-medium text-red-700">{actionError}</p>
                 <button
                   type="button"
                   onClick={() => setActionError(null)}
@@ -761,7 +792,8 @@ function ActionMenu({ booking, timeZone, onConflict }: {
                   <button
                     key={action.status}
                     type="button"
-                    disabled={isPending || (action.status === "CONFIRMED" && !canConfirm)}
+                    disabled={isPending || (action.status === "CONFIRMED" && !canConfirm) ||
+                      (beforeStart && (action.status === "NO_SHOW" || action.status === "COMPLETED"))}
                     onClick={() => {
                       if (action.status === "CANCEL_PROMPT") {
                         setShowCancel(true);

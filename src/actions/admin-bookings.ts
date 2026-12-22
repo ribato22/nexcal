@@ -558,7 +558,7 @@ export async function updateBookingStatus(
       const booking = await tx.booking.findUniqueOrThrow({
         where: { id: bookingId },
         select: {
-          status: true, rescheduleCount: true,
+          status: true, startTime: true, rescheduleCount: true,
           dpAmount: true, totalPrice: true, paymentStatus: true, paymentGateway: true,
           paymentRefId: true, paymentDueAt: true, paymentExpiredAt: true,
           legacyPaymentReview: true, midtransReviewReason: true,
@@ -571,9 +571,14 @@ export async function updateBookingStatus(
       if (status === "CONFIRMED" && booking.status !== "PENDING") {
         return { success: false, error: "Hanya reservasi yang menunggu dapat dikonfirmasi." };
       }
+      const closesVisit = status === "COMPLETED" || status === "NO_SHOW";
       if ((status === "CANCELLED" && booking.status !== "PENDING" && booking.status !== "CONFIRMED") ||
-          ((status === "COMPLETED" || status === "NO_SHOW") && booking.status !== "CONFIRMED")) {
+          (closesVisit && booking.status !== "CONFIRMED")) {
         return { success: false, error: "Status reservasi telah berubah. Muat ulang daftar reservasi." };
+      }
+      // Use the locked schedule and the clinic server's clock, even if the device clock is ahead.
+      if (closesVisit && Date.now() < booking.startTime.getTime()) {
+        return { success: false, error: "Kunjungan belum dimulai menurut jam klinik. Coba lagi saat jadwal dimulai." };
       }
 
       const depositReceived = booking.paymentStatus === "PARTIAL" && booking.dpAmount > 0 &&

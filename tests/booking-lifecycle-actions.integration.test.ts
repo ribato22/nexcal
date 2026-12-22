@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import Module, { createRequire } from "node:module";
 import test from "node:test";
-import { addWeeks, format, nextMonday } from "date-fns";
+import { addMinutes, addWeeks, format, nextMonday } from "date-fns";
 import nextCache from "next/cache";
 import { duringLockedChange, duringStaffDeactivation } from "./fixtures/during-staff-deactivation";
 
@@ -23,8 +23,8 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   const authPath = loader.resolve("../src/lib/auth");
   const previous = loader.cache[authPath];
   const auth = new Module(authPath);
-  let userId = provider.id;
-  auth.exports = { auth: async () => ({ user: { id: userId, role: "STAFF", organizationId: null } }) };
+  let user = { id: provider.id, role: provider.role, organizationId: provider.organizationId };
+  auth.exports = { auth: async () => ({ user }) };
   loader.cache[authPath] = auth;
   t.after(async () => {
     if (previous) loader.cache[authPath] = previous;
@@ -63,9 +63,9 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   command.set("bookingId", bookingId);
   command.set("status", "CONFIRMED");
   command.set("scheduleRevision", String(fresh.rescheduleCount));
-  userId = "unrelated-staff";
+  user.id = "unrelated-staff";
   assert.equal((await updateBookingStatus(command)).success, false);
-  userId = provider.id;
+  user.id = provider.id;
   await prisma.booking.update({ where: { id: bookingId }, data: { totalPrice: 350000, paymentStatus: "UNPAID" } });
   assert.equal((await updateBookingStatus(command)).success, false);
   assert.equal((await read()).confirmationRequested, false);
@@ -118,8 +118,11 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   assert.equal(linked?.serviceType.isVirtual, true);
   assert.equal(linked.meetingUrl, meet);
   assert.ok(!Object.hasOwn(linked, "googleEventId"));
-  command.set("status", "COMPLETED");
-  assert.ok((await updateBookingStatus(command)).success);
+  await t.test("a practitioner can complete a visit at the scheduled start", async st => {
+    st.mock.timers.enable({ apis: ["Date"], now: startTime });
+    command.set("status", "COMPLETED");
+    assert.ok((await updateBookingStatus(command)).success);
+  });
   assert.equal((await prisma.booking.findUniqueOrThrow({ where: { id: other.id } })).meetingUrl, meet);
   assert.equal((await getBookingByToken(other.managementToken))?.meetingUrl, null);
 
@@ -165,5 +168,75 @@ test("patient and admin actions keep virtual bookings pending until Meet is read
   assert.equal(await duringStaffDeactivation(prisma, provider.id, () =>
     retryDeliveryAction(bookingId, "whatsapp", issue.followUpId, issue.followUpRevision)), false);
   assert.equal((await prisma.bookingLifecycleJob.findUniqueOrThrow({ where: job })).state, "failed");
+
+  await t.test("at 09:05 neither practitioner nor owner can finish a paid visit moved from 09:00 to 11:00", async st => {
+    const { readProviderSlots } = await import("../src/lib/provider-slots");
+    const { toDatabaseDate } = await import("../src/lib/booking-date");
+    const clinic = await prisma.organization.create({ data: {
+      name: "Klinik Simulasi", slug: randomUUID(), whatsappRemindersEnabled: true,
+      multiwaUrl: "http://127.0.0.1:1", multiwaApiKey: "test", multiwaSessionId: "test",
+    } });
+    const members = { organizationId: clinic.id };
+    st.after(async () => {
+      await prisma.paymentReceipt.deleteMany({ where: { booking: { user: members } } });
+      await prisma.booking.deleteMany({ where: { user: members } });
+      await prisma.user.deleteMany({ where: members });
+      await prisma.organization.delete({ where: { id: clinic.id } });
+    });
+    const owner = await prisma.user.create({ data: {
+      ...members, name: "Owner", role: "OWNER", email: randomUUID() + "@example.invalid", hashedPassword: "unused",
+    } });
+    const doctor = await prisma.user.create({ data: {
+      ...members, name: "Dr. Sari", role: "STAFF", email: randomUUID() + "@example.invalid", hashedPassword: "unused",
+      schedules: { create: { dayOfWeek: 1, startTime: "09:00", endTime: "12:00" } },
+      serviceTypes: { create: { name: "Konsultasi", duration: 30 } },
+    }, include: { serviceTypes: true } });
+    const service = doctor.serviceTypes[0];
+    const nine = new Date(day + "T09:00:00");
+    const eleven = addMinutes(nine, 120);
+    const { id } = await prisma.booking.create({ data: {
+      userId: doctor.id, serviceTypeId: service.id, date: toDatabaseDate(nine), startTime: nine, endTime: addMinutes(nine, 30),
+      status: "CONFIRMED", patientName: "Test", patientPhone: "0000000000", whatsappReminderOptIn: true,
+      paymentStatus: "PAID", totalPrice: 350000, dpAmount: 175000, receipts: { create: [
+        { source: "MIDTRANS", amount: 175000, receivedAt: new Date() },
+        { source: "MANUAL", cashierMethod: "CASH", amount: 175000, receivedAt: new Date() },
+      ] },
+    } });
+    const snapshot = () => prisma.booking.findUniqueOrThrow({ where: { id }, include: {
+      receipts: { orderBy: { id: "asc" } }, whatsappReminder: true, lifecycleJobs: { orderBy: { channel: "asc" } },
+    } });
+    await prisma.booking.update({ where: { id }, data: {
+      startTime: eleven, endTime: addMinutes(eleven, 30), rescheduleCount: 1, deskRescheduleCount: 1,
+    } });
+    const movedVisit = await snapshot();
+    assert.equal(movedVisit.whatsappReminder?.status, "SCHEDULED");
+    assert.deepEqual(movedVisit.receipts.map(r => r.amount), [175000, 175000]);
+    st.mock.timers.enable({ apis: ["Date"], now: addMinutes(nine, 5) });
+    const submit = (status: string, revision: number) => {
+      const data = new FormData();
+      data.set("bookingId", id);
+      data.set("status", status);
+      data.set("scheduleRevision", String(revision));
+      return updateBookingStatus(data);
+    };
+    for (user of [doctor, owner]) {
+      for (const status of ["COMPLETED", "NO_SHOW"]) {
+        assert.equal((await submit(status, 0)).scheduleChanged, true);
+        const result = await submit(status, 1);
+        assert.equal(result.success, false);
+        assert.match(result.error ?? "", /belum dimulai/i);
+        assert.deepEqual(await snapshot(), movedVisit);
+      }
+    }
+    const slots = await readProviderSlots(eleven, service, [], prisma);
+    assert.equal(slots.find(slot => slot.startTime === "11:00")?.available, false);
+    st.mock.timers.setTime(+eleven - 1);
+    assert.equal((await submit("NO_SHOW", 1)).success, false);
+    st.mock.timers.setTime(+eleven);
+    assert.equal((await submit("NO_SHOW", 1)).success, true);
+    const final = await snapshot();
+    assert.equal(final.status, "NO_SHOW");
+    assert.deepEqual(final.receipts, movedVisit.receipts);
+  });
   assert.equal(outbound.mock.callCount(), 0);
 });

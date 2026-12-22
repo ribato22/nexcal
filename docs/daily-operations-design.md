@@ -13,6 +13,10 @@ Misalnya, petugas pertama mengambil kasus pukul 23.59 untuk kunjungan pada hari 
 
 Halaman yang terlihat diperbarui setiap 20 detik, saat tab aktif kembali dan setelah koneksi pulih. Jika ada peringatan koneksi, tekan **Coba lagi** sebelum menindaklanjuti. Jika petugas lain sudah menyelesaikan tugas, periksa kondisi terbaru di halaman tujuan.
 
+## Setelah jadwal berubah
+
+Jika resepsionis memindahkan janji dari pukul 09.00 ke 11.00, praktisi atau pemilik perlu meninjau jam terbaru di **Reservasi**. Pukul 09.05, **Tandai Selesai** dan **Tidak Hadir** belum bisa digunakan, meski tab lama masih menampilkan pukul 09.00. Slot 11.00 dan kuitansi pasien tetap utuh. Jika pasien membatalkan janji, pilih **Batalkan** dan isi alasannya.
+
 ## Menindaklanjuti DP
 
 Tombol di bagian **Pembayaran** tersedia untuk resepsionis selama reservasi masih menunggu DP Midtrans. Menandai reservasi hanya membuat tugas internal. Saldo dan batas waktu pembayaran tetap sama. Tidak ada pesan yang dikirim ke pasien.

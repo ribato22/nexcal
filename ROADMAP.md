@@ -1,6 +1,6 @@
 # NexCal roadmap
 
-## 2.43.0 — self-hosted clinics
+## 2.43.1 — self-hosted clinics
 
 One installation serves one independent practice. The patient chooses a practitioner and time. Staff follow the appointment and collect its balance. The owner reviews individual receipts and gross receipts for the practice.
 
@@ -23,7 +23,7 @@ One installation serves one independent practice. The patient chooses a practiti
 | Waiting list | Visible tabs check upcoming openings and assignments every 20 seconds. Owners and receptionists can record a reply and hand off an unanswered call after 15 minutes. A regular booking can still take the opening until a patient agrees and the operator saves the visit. |
 | Weekly follow-ups | Owners and receptionists can schedule 2–12 weeks, change one visit, move future visits together or cancel the remaining dates. Each visit keeps its own payments. The clinic can review the patient's agreement and the changes made by staff. Staff can record separate WhatsApp reminder consent when scheduling eligible visits. Preview, print or share an up-to-date patient schedule without staff notes or private booking links. |
 | System health | Owners can check database access, Midtrans reviews and integration failures. Optional reports show the [local backup](docs/backup-and-restore.md#tampilkan-status-cadangan-kepada-pemilik), [recovery copy and weekly restore drill](docs/backup-and-restore.md#pantau-server-pemulihan-dari-nexcal) separately. Check the age of each copy and whether the last drill verified deposit reviews and WhatsApp handoffs. |
-| Changes from another tab | Patients review the latest appointment before cancelling or rescheduling. Practitioners review it before changing status, and receptionists choose a new time if a colleague has already moved the visit. |
+| Changes from another tab | Patients review the latest appointment before cancelling or rescheduling. Practitioners review it before changing status, and receptionists choose a new time if a colleague has already moved the visit. The server blocks completion and no-show actions before the latest scheduled start. |
 
 See the [changelog](CHANGELOG.md) for the release history and the [installation guide](README.md#self-hosting-guide) for supported deployment paths.
 
