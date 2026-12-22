@@ -26,6 +26,9 @@
     "seed": "tsx prisma/seed.ts"
   },
   "overrides": {
+    "prisma@7.10.1": {
+      "mysql2": "3.27.0"
+    },
     "@prisma/config@7.10.1": {
       "effect": "3.22.1"
     }
