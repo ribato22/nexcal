@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.43.1
+
+- Praktisi dan pemilik baru bisa memilih **Tandai Selesai** atau **Tidak Hadir** setelah waktu mulai kunjungan tiba. Server memeriksa jadwal terbaru, termasuk saat petugas memakai tab lama.
+- Jika janji pukul 09.00 dipindah ke 11.00, kedua tindakan ditolak pada 09.05. Slot 11.00 tetap terisi dan kedua kuitansi tetap utuh. Pembatalan tetap tersedia.
+- [Panduan upgrade dari v2.43.0](https://github.com/ribato22/nexcal/blob/v2.43.1/docs/upgrades.md#upgrade-from-2430-to-2431).
+
 ## 2.43.0
 
 - Jika DP atau pembayaran penuh Midtrans masuk setelah reservasi kedaluwarsa, pemilik otomatis melihat satu tugas di **Hari ini**, termasuk untuk tanggal lain. Penandaan resepsionis tidak diperlukan dan tidak menggandakan tugas.

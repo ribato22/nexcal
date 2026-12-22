@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { pathToFileURL } from "node:url";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
@@ -27,14 +29,12 @@ test("a practitioner must review a receptionist's schedule change before updatin
   } });
   t.after(async () => {
     try {
-      const where = { user: { organizationId: clinic.id } };
-      await prisma.paymentReceipt.deleteMany({ where: { booking: where } });
-      await prisma.booking.deleteMany({ where });
       await prisma.user.deleteMany({ where: { organizationId: clinic.id } });
       await prisma.organization.delete({ where: { id: clinic.id } });
     } finally { await prisma.$disconnect(); }
   });
-  const days = Array.from({ length: actions.length * 2 }, (_, i) => addDays(startOfDay(new Date()), 3 + i));
+  const day = addDays(startOfDay(new Date()), 3);
+  const shiftStart = setHours(day, 8);
   const password = randomUUID();
   const account = { organizationId: clinic.id, hashedPassword: await hash(password, 4) };
   const deskAccount = await prisma.user.create({ data: {
@@ -42,13 +42,14 @@ test("a practitioner must review a receptionist's schedule change before updatin
   } });
   const provider = await prisma.user.create({ data: {
     ...account, name: "Dr. Sari Simulasi", email: randomUUID() + "@example.invalid", role: "STAFF",
-    dateOverrides: { create: days.map(day => ({ date: toDatabaseDate(day), isBlocked: false, startTime: "09:00", endTime: "12:00" })) },
+    dateOverrides: { create: { date: toDatabaseDate(day), isBlocked: false, startTime: "09:00", endTime: "12:00" } },
     serviceTypes: { create: { name: "Konsultasi Simulasi", duration: 30, bufferTime: 0, price: 350000 } },
   }, include: { serviceTypes: true } });
   const service = provider.serviceTypes[0];
 
+  const clock = pathToFileURL(join(__dirname, "fixtures", "clinic-clock.mjs")).href;
   const server = fork(join(__dirname, "fixtures", "booking-browser-server.mjs"), [], {
-    execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"],
+    execArgv: ["--import", clock], stdio: ["ignore", "ignore", "ignore", "ipc"],
     env: { ...process.env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1", AUTH_SECRET: randomUUID(),
       NEXCAL_WEBHOOK_DELIVERY_DISABLED: "true", NEXCAL_LIFECYCLE_DELIVERY_DISABLED: "true", NEXCAL_REMINDER_DELIVERY_DISABLED: "true" },
   });
@@ -58,11 +59,17 @@ test("a practitioner must review a receptionist's schedule change before updatin
     server.once("message", msg => { clearTimeout(timer); resolve((msg as { url: string }).url); });
     server.once("exit", code => { clearTimeout(timer); reject(Error("Next.js exited: " + code)); });
   });
+  async function setClinicTime(time: Date) {
+    const ack = once(server, "message", { signal: AbortSignal.timeout(10_000) });
+    server.send({ clinicTime: +time });
+    assert.deepEqual((await ack)[0], { clinicTime: +time });
+  }
   const browser = await chromium.launch(process.env.NEXCAL_BROWSER_EXECUTABLE
     ? { executablePath: process.env.NEXCAL_BROWSER_EXECUTABLE } : { channel: "chrome" });
   t.after(() => browser.close());
-  const locale = { locale: "id-ID", timezoneId: "Asia/Jakarta" };
-  const practitioner = await browser.newPage(locale);
+  const locale = { locale: "id-ID", timezoneId: "Asia/Jakarta", viewport: { width: 1440, height: 920 } };
+  const staff = await browser.newContext(locale);
+  const practitioner = await staff.newPage();
   const desk = await browser.newPage(locale);
   async function login(page: Page, email: string, landing: string) {
     page.setDefaultTimeout(30_000);
@@ -72,6 +79,10 @@ test("a practitioner must review a receptionist's schedule change before updatin
     await page.getByRole("button", { name: "Masuk", exact: true }).click();
     await page.waitForURL("**/admin/" + landing);
   }
+  // Issue both sessions on the simulated morning, within the 24-hour session lifetime.
+  await setClinicTime(shiftStart);
+  await staff.clock.setFixedTime(shiftStart);
+  await desk.clock.setFixedTime(shiftStart);
   await login(desk, deskAccount.email, "bookings");
   await login(practitioner, provider.email, "dashboard");
   const evidence = process.env.NEXCAL_BROWSER_SCREENSHOT_DIR;
@@ -79,9 +90,8 @@ test("a practitioner must review a receptionist's schedule change before updatin
 
   for (const returnsToNine of [false, true]) {
     for (const [i, { status, action, badge }] of actions.entries()) {
-      await t.test(status + (returnsToNine ? " after 09:00 → 11:00 → 09:00" : " after 09:00 → 11:00"), async () => {
+      await t.test(status + (returnsToNine ? " after 09:00 → 11:00 → 09:00" : " after 09:00 → 11:00"), async scenario => {
         const index = (returnsToNine ? actions.length : 0) + i;
-        const day = days[index];
         const visitName = "Pasien Simulasi " + (index + 1);
         const date = toDatabaseDate(day);
         const initialTime = setHours(day, 9);
@@ -93,16 +103,27 @@ test("a practitioner must review a receptionist's schedule change before updatin
             { source: "MANUAL", cashierMethod: "CASH", amount: 175000, receivedAt: new Date() },
           ] },
         }, select: { id: true } });
+        // Each scenario reuses the same shift, even when a previous assertion failed.
+        scenario.after(async () => {
+          await prisma.paymentReceipt.deleteMany({ where: { bookingId: visit.id } });
+          await prisma.booking.delete({ where: { id: visit.id } });
+        });
         const state = () => prisma.booking.findUniqueOrThrow({ where: { id: visit.id }, select: {
           id: true, userId: true, serviceTypeId: true, date: true, startTime: true, endTime: true,
           status: true, cancelReason: true, rescheduleCount: true, deskRescheduleCount: true, whatsappReminder: true,
           paymentStatus: true, totalPrice: true, dpAmount: true, receipts: { orderBy: { id: "asc" } },
         } });
-        async function checkSlots(hour?: number) {
-          const times = await readProviderSlots(day, service, [], prisma);
+        const atNineFive = addMinutes(initialTime, 5);
+        async function checkSlots(hour?: number, atVisitDay = false) {
+          // The slot reader runs outside the forked server and has its own clock.
+          if (atVisitDay) scenario.mock.timers.enable({ apis: ["Date"], now: +atNineFive });
+          const times = await readProviderSlots(day, service, [], prisma).finally(() => {
+            if (atVisitDay) scenario.mock.timers.reset();
+          });
+          assert.equal(times.find(s => s.startTime === "11:30")?.available, true);
           for (const h of [9, 11]) {
             const slot = times.find(slot => slot.startTime === format(setHours(day, h), "HH:mm"));
-            assert.equal(slot?.available, h !== hour, "slot availability at " + h);
+            assert.equal(slot?.available, h !== hour && !(atVisitDay && h === 9), "slot availability at " + h);
           }
           const active = await prisma.booking.findMany({ where: {
             userId: provider.id, date, status: { in: ["PENDING", "CONFIRMED"] },
@@ -120,10 +141,11 @@ test("a practitioner must review a receptionist's schedule change before updatin
         await Promise.all([practitioner.goto(list), desk.goto(list)]);
         const row = practitioner.getByRole("row").filter({ hasText: visitName });
         await row.getByText("09:00 – 09:30 Asia/Jakarta", { exact: true }).waitFor();
-        await row.getByRole("button", { name: "Aksi reservasi " + visitName }).click();
+        const menu = row.getByRole("button", { name: "Aksi reservasi " + visitName });
         const choose = row.getByRole("button", { name: action, exact: true });
         const reason = row.getByLabel("Alasan pembatalan");
         if (status === "CANCELLED") {
+          await menu.click();
           await choose.click();
           await reason.fill("Catatan untuk jadwal lama");
         }
@@ -151,13 +173,24 @@ test("a practitioner must review a receptionist's schedule change before updatin
         assert.equal(moved.whatsappReminder?.status, "SCHEDULED");
         assert.deepEqual(moved.whatsappReminder.scheduledFor, subHours(setHours(day, currentHour), 24));
 
+        // Reception moved the visit in advance. The practitioner left the old list open.
+        const early = status !== "CANCELLED" && !returnsToNine;
+        if (status !== "CANCELLED") {
+          scenario.after(async () => {
+            await setClinicTime(shiftStart);
+            await staff.clock.setFixedTime(shiftStart);
+          });
+          await setClinicTime(atNineFive);
+          await staff.clock.setFixedTime(atNineFive);
+          await menu.click();
+        }
         await row.getByText("09:00 – 09:30 Asia/Jakarta", { exact: true }).waitFor();
         await Promise.all([
           practitioner.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === "/admin/bookings"),
           choose.click(),
         ]);
         assert.deepEqual(await state(), moved, "the stale action must not change this booking, reminder or either receipt");
-        await checkSlots(currentHour);
+        await checkSlots(currentHour, early);
         const review = row.getByRole("button", { name: "Tinjau jadwal terbaru" });
         await review.waitFor();
         const latest = format(setHours(day, currentHour), "HH:mm");
@@ -172,6 +205,49 @@ test("a practitioner must review a receptionist's schedule change before updatin
         }
         await review.click();
         assert.deepEqual(await state(), moved, "review alone must never replay the old action");
+        if (early) {
+          assert.equal(await choose.isDisabled(), true, "reviewing the new time must not unlock a future visit");
+          const fresh = await staff.newPage();
+          scenario.after(() => fresh.close());
+          const phone = status === "COMPLETED";
+          if (phone) await fresh.setViewportSize({ width: 390, height: 844 });
+          await fresh.goto(list);
+          const current = (phone ? fresh.locator(".ops-booking-cards") : fresh.getByRole("row")).filter({ hasText: visitName });
+          await current.getByText(phone ? "11:00 Asia/Jakarta" : "11:00 – 11:30 Asia/Jakarta").waitFor();
+          await current.getByRole("button", { name: "Aksi reservasi " + visitName }).click();
+          for (const name of ["Tidak Hadir", "Tandai Selesai"]) {
+            assert.equal(await current.getByRole("button", { name, exact: true }).isDisabled(), true);
+          }
+          assert.equal(await current.getByRole("button", { name: "Batalkan", exact: true }).isEnabled(), true);
+          await current.getByText(/kunjungan belum dimulai/i).waitFor();
+          await current.getByText("Pukul 11:00 – 11:30 Asia/Jakarta", { exact: true }).waitFor();
+          assert.ok(await fresh.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+          async function checkMenu() {
+            const bounds = await current.locator(".ops-dropdown").evaluate(async el => {
+              await Promise.all(el.getAnimations().map(animation => animation.finished));
+              const { top, bottom } = el.getBoundingClientRect();
+              return { top, bottom, height: window.innerHeight, y: window.scrollY };
+            });
+            assert.ok(bounds.top >= 0 && bounds.bottom <= bounds.height + 1, JSON.stringify(bounds));
+          }
+          if (evidence) await fresh.screenshot({ path: join(evidence, status + "-09-05.png"),
+            animations: "disabled", style: "nextjs-portal { display:none }" });
+
+          await checkMenu();
+          // Even if the device clock runs ahead, a current revision must be rejected by the server.
+          await staff.clock.setFixedTime(moved.startTime);
+          await fresh.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await current.getByRole("button", { name: action, exact: true }).click();
+          await current.getByRole("alert").filter({ hasText: /belum dimulai/i }).waitFor();
+
+          assert.deepEqual(await state(), moved, "early action must leave the visit, reminder and receipts intact");
+          await checkSlots(11, true);
+          if (evidence) await fresh.screenshot({ path: join(evidence, status + "-rejected.png"),
+            animations: "disabled", style: "nextjs-portal { display:none }" });
+          await checkMenu();
+          await setClinicTime(moved.startTime);
+          await practitioner.evaluate(() => window.dispatchEvent(new Event("focus")));
+        }
         await choose.click();
         if (status === "CANCELLED") {
           assert.equal(await reason.inputValue(), "");

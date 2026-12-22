@@ -292,8 +292,9 @@ async function resolveExpiredPayment(page, id, amount) {
   const note = "Pengembalian sesuai penerimaan Midtrans setelah kedaluwarsa.";
   await detail.getByLabel("Catatan peninjauan").fill(note);
   await detail.getByRole("button", { name: "Tutup peninjauan" }).click();
-  await detail.getByText(note, { exact: true }).waitFor();
-  const audit = () => JSON.parse(sql(`SELECT json_agg(json_build_array(r, f, v))
+  // The controlled textarea can already match the note before the transaction commits.
+  await detail.getByRole("status").getByText(note, { exact: true }).waitFor();
+  const audit = () => JSON.parse(sql(`SELECT coalesce(json_agg(json_build_array(r, f, v)), '[]'::json)
     FROM bookings b JOIN payment_receipts r ON r.booking_id = b.id
     LEFT JOIN payment_refunds f ON f.receipt_id = r.id
     LEFT JOIN expired_deposit_reviews v ON v.booking_id = b.id
@@ -496,7 +497,7 @@ async function resolveCancellation(page, { original, cashier }) {
   const note = mixed ? "Kedua kuitansi sudah dikembalikan." : "Pembayaran kasir sudah dikembalikan.";
   await detail.getByLabel("Catatan peninjauan").fill(note);
   await close.click();
-  await detail.getByText(note, { exact: true }).waitFor();
+  await detail.getByRole("status").getByText(note, { exact: true }).waitFor();
   const audit = () => sql(`SELECT to_jsonb(b), to_jsonb(v), jsonb_agg(f ORDER BY f.id)
     FROM expired_deposit_reviews v JOIN bookings b ON b.id = v.booking_id
     JOIN payment_receipts r ON r.booking_id = v.booking_id
@@ -752,7 +753,7 @@ async function exerciseUpgradedSeries(page, original, owner, verifyLedger) {
 
 async function verifyClinicOperations(page, baseline, count, owner, boot, version, existingQueue, previousSeries, carriedFrom) {
   await page.goto(origin + "/admin/health");
-  if (["2.34.0", "2.35.0", "2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0"].includes(version)) {
+  if (["2.34.0", "2.35.0", "2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0", "2.43.1"].includes(version)) {
     // The mounted directory starts empty. Missing evidence cannot imply a healthy archive or drill.
     const checks = ["Cadangan lokal", "Salinan di server pemulihan", "Uji pemulihan mingguan"];
     for (const name of checks) {
@@ -768,7 +769,7 @@ async function verifyClinicOperations(page, baseline, count, owner, boot, versio
     const weekly = { state: "failed", at, lastSuccessAt: null, operationsVerified: false };
     for (const success of [false, true]) {
       const result = success ? { state: "success", at, lastSuccessAt: at, operationsVerified: true } : weekly;
-      if (["2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0"].includes(version)) result.midtransVerified = success;
+      if (["2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0", "2.43.1"].includes(version)) result.midtransVerified = success;
       writeFileSync(recoveryFile, JSON.stringify({ checkedAt: at, copy, weekly: result }), { mode: 0o644 });
       await page.getByRole("button", { name: "Periksa lagi" }).click();
       await page.getByText("Salinan valid", { exact: true }).waitFor();
@@ -1281,6 +1282,7 @@ try {
     "2.40.0": { next: "2.41.0", migrations: ["20261223100000_cancelled_cashier_midtrans"] },
     "2.41.0": { next: "2.42.0", migrations: ["20261224100000_cancelled_full_midtrans"] },
     "2.42.0": { next: "2.43.0", migrations: [] },
+    "2.43.0": { next: "2.43.1", migrations: [] },
   };
   assert.ok(versions[before.version], "Unsupported fixture release " + before.version);
   const checkDeactivation = before.version === "2.10.0";
@@ -1295,7 +1297,7 @@ try {
   const checkRestore = before.version === "2.17.0";
   const checkReturnVisit = before.version === "2.18.0";
   const checkStaleReview = before.version === "2.19.0";
-  const checkMidtransHistory = ["2.35.0", "2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0"].includes(before.version);
+  const checkMidtransHistory = ["2.35.0", "2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0"].includes(before.version);
   const checkCrossDayHandoff = checkMidtransHistory || ["2.32.1", "2.33.0", "2.34.0"].includes(before.version);
   const checkOperationsHistory = before.version === "2.32.0" || checkCrossDayHandoff;
   const checkExpiredRequest = before.version === "2.31.0" || checkOperationsHistory;
@@ -1443,23 +1445,23 @@ try {
     verifyStaleReview = await prepareStaleReview({ browser, origin, password, practitionerLogin, patient, bookingId, baseline, sql, appNode });
   }
   const missedId = "upgrade-missed-webhook";
-  const missedPhone = { "2.38.0": "447700900123", "2.38.1": "81 90-1234-5678", "2.38.2": "81 90-1234-5678", "2.39.0": "81 90-1234-5678", "2.40.0": "81 90-1234-5678", "2.41.0": "81 90-1234-5678", "2.42.0": "81 90-1234-5678" }[before.version] ?? "0000000002";
-  const priorPortalId = ["2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0"].includes(before.version) ? "upgrade-patient-cancelled" : null;
-  const mixedId = ["2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0"].includes(before.version) ? "upgrade-cancelled-paid" : null;
-  const cashierCases = ["2.39.0", "2.40.0", "2.41.0", "2.42.0"].includes(before.version) ? [
+  const missedPhone = { "2.38.0": "447700900123", "2.38.1": "81 90-1234-5678", "2.38.2": "81 90-1234-5678", "2.39.0": "81 90-1234-5678", "2.40.0": "81 90-1234-5678", "2.41.0": "81 90-1234-5678", "2.42.0": "81 90-1234-5678", "2.43.0": "81 90-1234-5678" }[before.version] ?? "0000000002";
+  const priorPortalId = ["2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0"].includes(before.version) ? "upgrade-patient-cancelled" : null;
+  const mixedId = ["2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0"].includes(before.version) ? "upgrade-cancelled-paid" : null;
+  const cashierCases = ["2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0"].includes(before.version) ? [
     { id: "upgrade-cash", method: "CASH", dp: 0, clinic: true },
     { id: "upgrade-transfer", method: "BANK_TRANSFER", dp: 175000, clinic: false },
   ] : [];
-  if (["2.40.0", "2.41.0", "2.42.0"].includes(before.version)) cashierCases.push(
+  if (["2.40.0", "2.41.0", "2.42.0", "2.43.0"].includes(before.version)) cashierCases.push(
     { id: "upgrade-cash-before-dp", method: "CASH", dp: 175000, clinic: false, onlineTiming: "before" },
     { id: "upgrade-transfer-after-dp", method: "BANK_TRANSFER", dp: 175000, clinic: true, onlineTiming: "after" },
   );
-  if (["2.41.0", "2.42.0"].includes(before.version)) cashierCases.push(
+  if (["2.41.0", "2.42.0", "2.43.0"].includes(before.version)) cashierCases.push(
     { id: "upgrade-cash-before-full", method: "CASH", dp: 350000, clinic: false, onlineTiming: "before" },
     // Legacy full checkouts kept a zero dp_amount. Their receipt and callback still carry the service price.
     { id: "upgrade-transfer-after-full", method: "BANK_TRANSFER", dp: 0, clinic: true, onlineTiming: "after" },
   );
-  const fullExpiryId = before.version === "2.42.0" ? "upgrade-expired-full" : null;
+  const fullExpiryId = ["2.42.0", "2.43.0"].includes(before.version) ? "upgrade-expired-full" : null;
   const cancellations = [];
   let expiredRequest;
   let verifyOpenMidtransReview;
@@ -1532,7 +1534,7 @@ try {
       issueOrder(id, label + method, String(index + 7).padStart(10, "0"));
       // Offline returns were queued in v2.40, deposits in v2.41 and duplicate full payments in v2.42.
       const status = before.version === "2.39.0" ? "PAID" : "REVIEW";
-      const queued = onlineTiming && (before.version === "2.42.0" || (before.version === "2.41.0" && !full));
+      const queued = onlineTiming && (["2.42.0", "2.43.0"].includes(before.version) || (before.version === "2.41.0" && !full));
       const reason = queued ? (clinic ? "'CLINIC_CANCELLED'" : "'PATIENT_CANCELLED'")
         : onlineTiming === "before" ? "'OVERPAYMENT'" : "NULL";
       const paidAt = "(date_trunc('day', CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - interval '45 days')";
@@ -1567,7 +1569,7 @@ try {
   const existingQueue = hasWaitingList && sql("SELECT to_jsonb(w) FROM waitlist_entries w WHERE id='upgrade-queue'");
   if (hasWaitingList) assert.ok(existingQueue);
   const readBookings = () => JSON.parse(sql("SELECT json_agg(b ORDER BY b.id) FROM bookings b"));
-  const legacyBookings = ["2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0"].includes(before.version) ? readBookings() : null;
+  const legacyBookings = ["2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0"].includes(before.version) ? readBookings() : null;
   env.NEXCAL_IMAGE = toImage;
   if (checkCrossDayHandoff) {
     mkdirSync(recoveryDir, { mode: 0o755 });
@@ -1601,7 +1603,7 @@ try {
   const added = after.migrations.filter(m => !before.migrations.includes(m));
   assert.deepEqual(added, upgrade.migrations);
   let originalCancellations;
-  if (["2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0"].includes(after.version)) {
+  if (["2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0", "2.43.1"].includes(after.version)) {
     assert.equal(legacyBookings.length, bookingCount);
     assert.ok(legacyBookings.find(row => row.id === priorPortalId)?.patient_cancelled_at);
     assert.ok(legacyBookings.some(row => row.payment_expired_at));
@@ -1614,7 +1616,7 @@ try {
       if (cashier?.onlineTiming) {
         assert.equal(row.payment_gateway, "MIDTRANS");
         const target = cashier.clinic ? "CLINIC_CANCELLED" : "PATIENT_CANCELLED";
-        const queued = before.version === "2.42.0" || (before.version === "2.41.0" && cashier.dp === 175000);
+        const queued = ["2.42.0", "2.43.0"].includes(before.version) || (before.version === "2.41.0" && cashier.dp === 175000);
         assert.equal(row.midtrans_review_reason, queued ? target : cashier.onlineTiming === "before" ? "OVERPAYMENT" : null);
         return { ...row, midtrans_review_reason: target };
       }
@@ -1634,7 +1636,7 @@ try {
     assert.equal(sql(`SELECT 'PATIENT_CANCELLED'::"MidtransReviewReason"`), "PATIENT_CANCELLED");
   }
   verifyOpenMidtransReview?.(after.version, "upgraded-midtrans-review");
-  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0", "2.34.0", "2.35.0", "2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0"].includes(after.version);
+  const checkHandling = ["2.29.0", "2.30.0", "2.31.0", "2.32.0", "2.32.1", "2.33.0", "2.34.0", "2.35.0", "2.35.1", "2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0", "2.43.1"].includes(after.version);
   if (checkDepositRequest) assert.equal(sql("SELECT count(*) FROM deposit_review_requests"), expiredRequest ? "1" : "0");
   if (checkHandling || ["2.27.1", "2.28.0", "2.28.1"].includes(after.version)) {
     assert.equal(sql("SELECT id FROM whatsapp_delivery_guard"), "1");
@@ -1809,7 +1811,7 @@ try {
         ON f.booking_id = j.booking_id AND f.kind = j.kind AND f.reviewed_at IS NULL AND f.reason = j.reason
       WHERE j.booking_id = '${missedId}' AND j.channel = 'whatsapp' AND j.kind = 'confirmed'`);
     let held;
-    if (["2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0"].includes(after.version)) {
+    if (["2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0", "2.43.1"].includes(after.version)) {
       // A legacy international number without "+" must stay in review, even after a webhook replay.
       for (let attempt = 0; attempt < 30 && !heldConfirmation(); attempt++) await delay(1000);
       held = heldConfirmation();
@@ -1914,7 +1916,7 @@ try {
     if (checkHandoff) await checkHandoff();
     if (verifyRestoredRequest) await verifyRestoredRequest();
     if (expiredRequest) await verifyExpiredRequest(reportPage, expiredRequest, missedId, "recovered-expired-request");
-    if (verifyOpenMidtransReview && ["2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0"].includes(after.version)) {
+    if (verifyOpenMidtransReview && ["2.36.0", "2.36.1", "2.37.0", "2.38.0", "2.38.1", "2.38.2", "2.39.0", "2.40.0", "2.41.0", "2.42.0", "2.43.0", "2.43.1"].includes(after.version)) {
       await exerciseRecoveredMidtransReview(reportPage, boot, missedId, fullExpiryId);
     }
   }
