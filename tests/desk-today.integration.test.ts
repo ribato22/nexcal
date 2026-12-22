@@ -140,16 +140,19 @@ test("Hari ini shows only the current clinic's local day and never changes a res
   const { closeExpiredDeposit } = await import("../src/lib/payment/overpayment");
   const { recordMidtransPayment } = await import("../src/lib/payment/receipts");
   const cancellations = [null, doctor, owner].flatMap(by => ([
-    [null, false], ["CASH", false], ["BANK_TRANSFER", false], ["CASH", true], ["BANK_TRANSFER", true],
-  ] as const).map(([method, late]) => ({ by, method, late })));
-  for (const [index, { by, method, late }] of cancellations.entries()) {
-    await t.test(`one ${method ?? "mixed"}${late ? " + late deposit" : ""} refund task after cancellation by ${by?.role ?? "patient"}`, async () => {
+    [null, null], ["CASH", null], ["BANK_TRANSFER", null], ["CASH", 175000], ["BANK_TRANSFER", 175000],
+    ["CASH", 350000], ["BANK_TRANSFER", 350000], ["CASH", 0],
+  ] as const).map(([method, lateAmount]) => ({ by, method, lateAmount })));
+  for (const [index, { by, method, lateAmount }] of cancellations.entries()) {
+    const late = lateAmount !== null;
+    const charged = lateAmount || 350000;
+    await t.test(`one ${method ?? "mixed"}${late ? " + late Midtrans " + lateAmount : ""} refund task after cancellation by ${by?.role ?? "patient"}`, async () => {
       const original = visit("Kunjungan dibatalkan", 1440 + 60 * index);
-      const marked = (!method || late) && by !== owner;
+      const marked = (!method || lateAmount === 175000) && by !== owner;
       const booking = await prisma.booking.create({ data: {
         ...original, status: "CANCELLED", paymentStatus: "REVIEW",
         ...(method && !late ? { dpAmount: by === owner ? 350000 : by === doctor ? 175000 : 0 } : {
-          ...deposit, paymentRefId: late ? randomUUID() : null,
+          ...deposit, dpAmount: lateAmount ?? deposit.dpAmount, paymentRefId: late ? randomUUID() : null,
           midtransReviewReason: by ? "CLINIC_CANCELLED" as const : "PATIENT_CANCELLED" as const,
         }),
         ...(by ? { clinicCancelledAt: now,
@@ -204,17 +207,17 @@ test("Hari ini shows only the current clinic's local day and never changes a res
         assert.deepEqual(await tasks(), []);
         assert.deepEqual(await tasks(true), []);
       }
+      const gross = late ? 350000 + charged : 350000;
       if (late) {
-        await recordMidtransPayment(booking.id, 175000, now);
+        await recordMidtransPayment(booking.id, charged, now);
         booking.receipts.push(await prisma.paymentReceipt.findFirstOrThrow({
           where: { bookingId: booking.id, source: "MIDTRANS" },
         }));
         await checkDesk(false);
-        await check(closedEarlier ? 175000 : 425000, 525000);
-        await refund("MIDTRANS", 175000);
-        if (!closedEarlier) await check(250000, 525000);
+        await check(closedEarlier ? charged : charged + 250000, gross);
+        await refund("MIDTRANS", charged);
+        if (!closedEarlier) await check(250000, gross);
       }
-      const gross = late ? 525000 : 350000;
       if (!closedEarlier) {
         await refund(method ? "MANUAL" : "MIDTRANS", 175000);
         await check(75000, gross);
@@ -222,7 +225,7 @@ test("Hari ini shows only the current clinic's local day and never changes a res
       }
       await check(0, gross);
       await closeExpiredDeposit(booking.id, owner.id, "Seluruh pengembalian sudah diperiksa.");
-      if (late) await recordMidtransPayment(booking.id, 175000, now);
+      if (late) await recordMidtransPayment(booking.id, charged, now);
       assert.deepEqual(await tasks(), []);
       assert.deepEqual(await tasks(true), []);
     });

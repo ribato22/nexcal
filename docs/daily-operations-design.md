@@ -62,6 +62,14 @@ Setelah saldo setiap kuitansi menjadi Rp0, cocokkan bukti, isi **Catatan peninja
 
 Jika tiga pemeriksaan otomatis setelah gangguan server berakhir tanpa menemukan DP, periksa mutasi dan dasbor Midtrans. Sesudah pengembalian kasir ditutup, pilih **Tutup tanpa penerimaan DP** hanya jika DP memang belum masuk. NexCal mengecek Midtrans sekali lagi. Jika DP ditemukan, cocokkan pembayaran baru itu dengan kuitansi Midtrans. Catatan pengembalian kasir tetap tersimpan.
 
+### Jika kasir dan Midtrans sama-sama menerima pembayaran penuh
+
+Misalnya, tarif layanan Rp350.000 sudah dibayar tunai atau lewat transfer di kasir. Pembayaran penuh Rp350.000 juga masuk lewat Midtrans, sebelum atau sesudah pembatalan. Pemilik melihat satu tugas di **Hari ini**. Jika Midtrans belum tercatat, tugas menunjukkan kuitansi kasir saja.
+
+1. Setelah kedua pembayaran tercatat, buka **Detail reservasi**. Pastikan bruto Rp700.000 dan periksa saldo **Pembayaran Midtrans** serta **Pelunasan kasir**.
+2. Setelah dana benar-benar dikembalikan, buka **Penerimaan dan pengembalian**. Pada **Penerimaan asal**, pilih **Midtrans** atau **Kasir** sesuai bukti. Kedua nominal sama, jadi cocokkan sumber pembayaran sebelum menyimpan. Jika pengembalian salah satu kuitansi sudah dicatat, cukup periksa dan kembalikan sisanya.
+3. Ketika saldo kedua kuitansi Rp0, cocokkan bukti, isi **Catatan peninjauan**, lalu pilih **Tutup peninjauan**. Penerimaan bersih menjadi Rp0. Webhook ulang untuk pembayaran yang sama tidak membuka kembali kasus atau mengubah jadwal pasien pengganti.
+
 ### Jika pasien melunasi sisa di kasir setelah DP Midtrans
 
 Jika pasien, praktisi, atau pemilik membatalkan setelah DP Midtrans Rp175.000 dan pelunasan kasir Rp175.000, pemilik melihat satu tugas di **Hari ini** dan **Serah terima**. Tugas ini tetap sama meskipun resepsionis sudah menandai DP. **Bruto** tetap Rp350.000 selama proses pengembalian.

@@ -347,6 +347,12 @@ Mulai v2.41.0, gunakan `restore-drill.sh` versi yang sama atau lebih baru. Untuk
 
 Uji menolak dua jenis keputusan awal pada reservasi yang sama. Uji juga menolak pengembalian yang salah kuitansi meski neto Rp0. Satu reservasi tetap dihitung sebagai satu kasus pembatalan. Cadangan sebelum v2.41.0 tetap dapat diperiksa tanpa tabel baru.
 
+### Periksa pembatalan saat kasir dan Midtrans sama-sama menerima pembayaran penuh
+
+Mulai v2.42.0, perbarui `restore-drill.sh` di server pemulihan. Jika kasir dan Midtrans masing-masing menerima Rp350.000, uji memeriksa dua kuitansi terpisah dengan bruto Rp700.000. Setelah kasus ditutup, masing-masing kuitansi harus memiliki pengembalian sebesar Rp350.000 dan penutupan akhir harus mencakup Rp700.000. Uji gagal jika Rp75.000 dari pengembalian kasir tercatat pada kuitansi Midtrans meskipun neto tetap Rp0.
+
+Jika pemilik sudah menutup kelebihan bayar sebelum pembatalan atau menutup pengembalian kasir sebelum pembayaran Midtrans masuk, keputusan awal tetap berlaku untuk bagian yang sudah dikembalikan. Satu reservasi tetap dihitung sebagai satu kasus pembatalan.
+
 ### Periksa riwayat Midtrans
 
 Mulai v2.36.0, pemeriksaan juga mencakup keputusan pemilik saat menutup kasus tanpa penerimaan, termasuk batas pembayaran, identitas pemeriksa, waktu dan catatan. Perbarui `midtrans-history.sql` di server pemulihan lalu di server klinik sebelum memakai fitur ini. Bukti v2.35.1 tetap berlaku untuk cadangan lama. Berkas bukti tidak memuat nama atau isi catatan.

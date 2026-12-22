@@ -1,5 +1,12 @@
 # NexCal changelog
 
+## 2.42.0
+
+- Paket bawaan memperbarui dependensi `mysql2` dan `semver`. Versi Prisma tetap 7.10.1.
+- Jika pasien sudah membayar penuh di kasir dan Midtrans, pembatalan menghasilkan satu tugas pemilik di **Hari ini**. Dua kuitansi Rp350.000 tetap terpisah. Pemilik bisa menutup tugas setelah Rp700.000 dikembalikan dan saldo setiap kuitansi Rp0.
+- Pembayaran Midtrans yang baru masuk setelah pengembalian kasir tetap ditinjau. Catatan pemilik sebelumnya tetap tersimpan. Pengiriman ulang notifikasi yang sama tidak membuka kembali kasus.
+- Migrasi memperbarui pembatalan lama dengan bukti lengkap. Perbarui juga skrip pemulihan di server cadangan. [Panduan upgrade dari v2.41.0](https://github.com/ribato22/nexcal/blob/v2.42.0/docs/upgrades.md#upgrade-from-2410-to-2420).
+
 ## 2.41.0
 
 - Pemilik melihat satu tugas ketika reservasi yang sudah dibayar penuh di kasir dibatalkan dan DP Midtrans masuk sebelum atau sesudah pembatalan. Tugas menunjukkan saldo yang perlu dikembalikan pada setiap kuitansi.

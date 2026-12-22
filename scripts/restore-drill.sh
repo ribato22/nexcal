@@ -321,7 +321,6 @@ SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS miss
            -- An earlier overpayment decision survives cancellation. The final
            -- refund review, when present, is checked below on both receipts.
            b.status = 'CANCELLED' AND b.payment_expired_at IS NULL AND l.known_method
-             AND b.dp_amount > 0 AND b.dp_amount < b.total_price
              AND v.reviewed_at <= coalesce(b.patient_cancelled_at, b.clinic_cancelled_at)
              AND ((b.payment_status = 'REFUNDED' AND b.midtrans_review_reason IS NULL)
                OR (b.payment_status = 'REVIEW' AND (
@@ -395,11 +394,10 @@ SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS miss
                  END
              AND b.dp_amount BETWEEN 0 AND b.total_price
              AND l.valid_receipts
-             -- The cashier-only decision predates the late DP. It remains
-             -- evidence for the cashier receipt, never for the DP refund.
+             -- The cashier-only decision predates the late Midtrans payment.
+             -- It covers the cashier receipt even when both amounts are equal.
              AND (q.booking_id IS NULL OR (
                b.payment_gateway = 'MIDTRANS' AND (:cancelled_at IS NOT NULL OR c.cancelled_at IS NOT NULL)
-               AND b.dp_amount > 0 AND b.dp_amount < b.total_price
                AND q.amount = b.total_price AND q.reviewed_at IS NOT NULL
                AND btrim(q.reviewed_by_name) <> '' AND btrim(q.note) <> ''
                AND NOT EXISTS (SELECT 1 FROM public.overpayment_reviews o WHERE o.booking_id = b.id)
@@ -419,8 +417,8 @@ SELECT count(*) = 4 AS has_clinic_cancellation, count(*) BETWEEN 1 AND 3 AS miss
                    ELSE
                      b.payment_gateway = 'MIDTRANS' AND l.online AND (l.receipts = 1 OR (
                        l.receipts = 2 AND (:cancelled_at IS NOT NULL OR c.cancelled_at IS NOT NULL)
-                       AND b.dp_amount > 0 AND b.dp_amount < b.total_price
-                       AND (l.cashier_balance OR (:'has_cashier_reviews'::boolean AND l.full_cashier))
+                       AND ((b.dp_amount > 0 AND b.dp_amount < b.total_price AND l.cashier_balance)
+                         OR (:'has_cashier_reviews'::boolean AND l.full_cashier))
                      ))
                    END
                  END AS matches_review

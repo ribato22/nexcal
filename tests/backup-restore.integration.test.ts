@@ -1113,6 +1113,58 @@ test("restoring cancelled cashier and Midtrans payments preserves earlier owner 
   } finally { await db.$disconnect(); }
 });
 
+test("restoring cancelled full payments distinguishes two equal receipts and their earlier reviews", { skip: !hasShell }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "nexcal-cancelled-full-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = freshDatabase(t, "original");
+  migrate(source.url, "deploy");
+  const snapshot = snapshots(root, source);
+  const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: source.url }) });
+  try {
+    await seedCashierCancellations(db, "cashier");
+    const owner = await db.user.findFirstOrThrow({ where: { role: "OWNER" } });
+    const audit = { reviewedById: owner.id, reviewedByName: owner.name, note: "Bukti pengembalian sesuai" };
+    // The portal checkout was paid after the cashier-only refund. The clinic
+    // booking uses a legacy full checkout with the excess returned before cancellation.
+    for (const id of ["portal", "clinic"]) {
+      const portal = id === "portal";
+      await db.booking.update({ where: { id }, data: {
+        paymentGateway: "MIDTRANS", dpAmount: portal ? 350000 : 0,
+        receipts: { create: {
+          id: id + "-online", source: "MIDTRANS", amount: 350000,
+          receivedAt: new Date(portal ? "2026-01-01T04:00:00Z" : "2026-01-01T01:10:00Z"),
+          refunds: { create: {
+            id: randomUUID(), amount: 350000, method: "BANK_TRANSFER", reason: "Pembayaran ganda",
+            refundedAt: new Date(portal ? "2026-01-01T04:15:00Z" : "2026-01-01T01:15:00Z"),
+            recordedById: owner.id, recordedByName: owner.name,
+          } },
+        } },
+        expiredDepositReview: { update: { amount: 700000, reviewedAt: new Date("2026-01-01T05:00:00Z") } },
+      } });
+    }
+    const closed = snapshot("two-full-receipts");
+    await db.cashierCancellationReview.create({ data: {
+      bookingId: "portal", ...audit, reviewedAt: new Date("2026-01-01T03:15:00Z"), amount: 350000,
+    } });
+    await db.overpaymentReview.create({ data: {
+      bookingId: "clinic", ...audit, reviewedAt: new Date("2026-01-01T01:20:00Z"), gross: 700000, refunded: 350000,
+    } });
+    const prior = snapshot("two-full-receipts-with-prior-review");
+    await db.paymentRefund.updateMany({ where: { receiptId: "portal-cashier", amount: 75000 }, data: { receiptId: "portal-online" } });
+    const wrong = snapshot("two-full-receipts-wrong-allocation");
+    const rejected = runDrill(wrong);
+    assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
+    assert.match(rejected.stderr, /pembatalan/i);
+    for (const archive of [closed, prior]) {
+      const result = runDrill(archive, "2", "1400000", "--receipts", "4", "--refunds", "6", "--net", "0",
+        "--overpayment-reviews", archive === prior ? "1" : "0", "--closed-overpayments", "0");
+      assert.equal(result.status, 0, basename(archive) + result.stdout + result.stderr);
+      assert.match(result.stdout, /Kasus pembatalan pasien tetap ditutup: 1\b/);
+      assert.match(result.stdout, /Kasus pembatalan klinik tetap ditutup: 1\b/);
+    }
+  } finally { await db.$disconnect(); }
+});
+
 test("restoring cashier-only cancellations requires an explicit cancellation and a fully refunded dated receipt", { skip: !hasShell }, async t => {
   const root = mkdtempSync(join(tmpdir(), "nexcal-cashier-cancellations-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1281,7 +1333,7 @@ test("restoring expired Midtrans payments verifies each cancelled booking even w
     for (const [i, visit] of after.entries()) {
       const amount = i === 0 ? 175000 : 350000;
       assert.deepEqual([visit.status, visit.paymentStatus, visit.midtransReviewReason], ["CANCELLED", "REFUNDED", null]);
-      assert.equal(visit.expiredDepositReview?.amount, amount);
+      assert.equal(visit.expiredDepositReview?.amount, BigInt(amount));
       assert.deepEqual(visit.receipts.map(r => [r.source, r.amount]), [["MIDTRANS", amount]]);
       const refunds = visit.receipts[0].refunds;
       assert.equal(refunds.length, i + 1);
