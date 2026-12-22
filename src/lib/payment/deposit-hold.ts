@@ -129,13 +129,14 @@ export function hasFullCashierReceipt(booking: CashierPayment) {
     booking.receipts.length === 1 && fullCashierReceipt(booking);
 }
 
-// A full cashier payment on a Midtrans order can precede its first DP.
-// Once cancelled, the refund must account for both receipts.
+// A full cashier receipt can precede a deposit or an equally large online
+// payment. Only the source tells the two full receipts apart.
 export function hasMidtransCashierPayment(booking: CashierPayment) {
   const { receipts, dpAmount, totalPrice } = booking;
-  return booking.paymentGateway === "MIDTRANS" && dpAmount > 0 && dpAmount < totalPrice &&
-    fullCashierReceipt(booking) && (receipts.length === 1 || (receipts.length === 2 &&
-      receipts.some(r => r.source === "MIDTRANS" && !!r.receivedAt && r.amount === dpAmount)));
+  if (booking.paymentGateway !== "MIDTRANS" || !fullCashierReceipt(booking)) return false;
+  if (receipts.length === 1) return dpAmount >= 0 && dpAmount <= totalPrice;
+  return receipts.length === 2 && receipts.some(r =>
+    r.source === "MIDTRANS" && !!r.receivedAt && matchesHoldCharge(booking, r.amount));
 }
 
 export function hasSingleMidtransCharge(booking: CancellationPayment) {

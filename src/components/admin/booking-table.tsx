@@ -271,6 +271,8 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   const actor = booking.clinicCancellation;
   const mixed = booking.mixedRefund;
   const cashierMethod = booking.cashierRefundMethod;
+  const deposit = booking.dpAmount > 0 && booking.dpAmount < booking.totalPrice;
+  const onlinePayment = deposit ? "DP Midtrans" : "Pembayaran Midtrans";
   const expiredTitle = booking.cancelledByClinic ? "Pembayaran pada reservasi yang dibatalkan klinik"
     : booking.cancelledByPatient ? "Pembayaran pada reservasi yang dibatalkan pasien"
     : booking.amountReceived === booking.totalPrice
@@ -301,7 +303,8 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
   }
 
   return <section>
-    <h3>{deadline ? "DP belum ditemukan" : expired ? expiredTitle : "Peninjauan kelebihan pembayaran"}</h3>
+    <h3>{deadline ? (deposit ? "DP belum ditemukan" : "Pembayaran Midtrans belum ditemukan")
+      : expired ? expiredTitle : "Peninjauan kelebihan pembayaran"}</h3>
     {actor && <p className="[overflow-wrap:anywhere]">
       Dibatalkan oleh {actor.name} ({actor.role === "OWNER" ? "Pemilik" : "Praktisi"}) · {reminderTimestamp(actor.at, timeZone)}
     </p>}
@@ -314,7 +317,7 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
       <Amount label="Sisa pengembalian" value={netReceived} />
     </dl>}
     {cashierMethod && booking.paymentGateway === "MIDTRANS" && <p>
-      DP Midtrans belum tercatat. Jika DP masuk kemudian, periksa juga kuitansi Midtrans di tugas pemilik.
+      {onlinePayment} belum tercatat. Jika dana masuk kemudian, periksa juga kuitansi Midtrans di tugas pemilik.
     </p>}
     {booking.overpaymentReview && review !== booking.overpaymentReview && <ReviewRecord
       title="Peninjauan kelebihan bayar sebelumnya" review={booking.overpaymentReview} timeZone={timeZone} />}
@@ -329,7 +332,7 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
         <p className="font-medium">Sisa pengembalian</p>
         <dl aria-label="Sisa pengembalian" className="space-y-1.5">
           <div className="flex items-baseline justify-between gap-3">
-            <dt>DP Midtrans</dt><dd className="font-medium tabular-nums">{formatRupiah(mixed.midtrans)}</dd>
+            <dt>{onlinePayment}</dt><dd className="font-medium tabular-nums">{formatRupiah(mixed.midtrans)}</dd>
           </div>
           <div className="flex items-baseline justify-between gap-3">
             <dt>Pelunasan kasir</dt><dd className="font-medium tabular-nums">{formatRupiah(mixed.cashier)}</dd>
@@ -344,7 +347,7 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
         Catat dana yang sudah dikembalikan pada kuitansi Midtrans.
       </p>}
       {recoveryDeadline ? <p>Periksa dasbor Midtrans dan mutasi rekening. Untuk pembayaran lewat DANA,
-        cek juga ID transaksi DANA. Tutup pemeriksaan hanya jika DP belum masuk.</p> :
+        cek juga ID transaksi DANA. Tutup pemeriksaan hanya jika dana belum masuk.</p> :
         deadline && <p>Periksa transaksi di Midtrans dan mutasi rekening. Jika dana belum ditemukan, catat hasilnya sebelum menutup tugas.</p>}
       {!deadline && !expired && netReceived !== booking.totalPrice && <p>Periksa jumlah pengembalian dana pada kuitansi asal.</p>}
       {(booking.expiredDepositState === "CHECK" ||
@@ -361,12 +364,12 @@ function PaymentReview({ booking, timeZone, keepInDetail }: {
             required disabled={pending} aria-describedby={hintId} />
         </label>
         <p id={hintId}>Catatan wajib diisi, maksimal 500 karakter. {recoveryDeadline
-          ? "Saldo dan jadwal tetap. Jika DP masuk kemudian, reservasi muncul lagi di Tinjau pembayaran." : deadline
+          ? "Saldo dan jadwal tetap. Jika dana masuk kemudian, reservasi muncul lagi di Tinjau pembayaran." : deadline
           ? "Jika tautan sudah dibuat, NexCal mengecek Midtrans sebelum menutup. DP yang masuk tetap ditampilkan untuk ditinjau." : expired
           ? "Seluruh dana sudah dikembalikan. Reservasi tetap dibatalkan setelah peninjauan ditutup."
           : "Setelah ditutup, pembayaran ditandai lunas."}</p>
         <button type="submit" className="ops-primary" disabled={pending || !note.trim()}>
-          {pending ? "Menyimpan…" : deadline && cashierMethod ? "Tutup tanpa penerimaan DP"
+          {pending ? "Menyimpan…" : deadline && cashierMethod ? `Tutup tanpa penerimaan ${deposit ? "DP" : "Midtrans"}`
             : deadline ? "Tutup tanpa penerimaan" : "Tutup peninjauan"}
         </button>
       </form>}

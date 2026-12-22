@@ -16,8 +16,9 @@ globalThis.fetch = async (input, options) => {
   const lateBooking = process.env.NEXCAL_TEST_MIDTRANS_OVERPAYMENT;
   const lateOrder = lateBooking && isLookup("NEXCAL-" + lateBooking);
   const seriesBooking = process.env.NEXCAL_TEST_MIDTRANS_SERIES;
+  const fullOrders = ["NEXCAL-upgrade-cash-before-full", "NEXCAL-upgrade-transfer-after-full"];
   const mixedOrder = ["NEXCAL-upgrade-cancelled-paid", "NEXCAL-upgrade-cash-before-dp",
-    "NEXCAL-upgrade-transfer-after-dp"].find(isLookup);
+    "NEXCAL-upgrade-transfer-after-dp", ...fullOrders].find(isLookup);
   const seriesOrder = seriesBooking && isLookup("NEXCAL-" + seriesBooking);
   const checkout = process.env.NEXCAL_TEST_MIDTRANS_CHECKOUT === "1" &&
     url.href === "https://app.sandbox.midtrans.com/snap/v1/transactions" &&
@@ -48,7 +49,7 @@ globalThis.fetch = async (input, options) => {
   const payment = isLookup(danaTransaction)
     ? { payment_type: "dana", order_id: danaOrder, transaction_id: danaTransaction }
     : { payment_type: "bank_transfer", order_id: transferOrder };
-  const full = payment.order_id === "NEXCAL-" + process.env.NEXCAL_TEST_MIDTRANS_FULL_BOOKING;
+  const full = fullOrders.includes(payment.order_id) || payment.order_id === "NEXCAL-" + process.env.NEXCAL_TEST_MIDTRANS_FULL_BOOKING;
   return Response.json({ ...payment, currency: "IDR", gross_amount: full ? "350000.00" : "175000.00",
     transaction_status: "settlement", status_code: "200" });
 };

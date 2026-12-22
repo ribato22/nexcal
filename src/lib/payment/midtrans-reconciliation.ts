@@ -25,7 +25,6 @@ const eligible = Prisma.sql`b.payment_gateway = 'MIDTRANS' AND b.payment_ref_id 
   AND NOT b.legacy_payment_review
   AND ((b.payment_status IN ('UNPAID', 'FAILED', 'PAID') AND b.midtrans_review_reason IS NULL)
     OR (b.status = 'CANCELLED' AND b.payment_expired_at IS NULL
-      AND b.dp_amount > 0 AND b.dp_amount < b.total_price
       AND (b.patient_cancelled_at IS NOT NULL OR b.clinic_cancelled_at IS NOT NULL)
       AND ((b.payment_status = 'REVIEW' AND
             ((b.midtrans_review_reason = 'PATIENT_CANCELLED' AND b.patient_cancelled_at IS NOT NULL) OR

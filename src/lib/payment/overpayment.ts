@@ -154,7 +154,7 @@ async function closeWithoutReceipt(kind: "desk" | "recovery", bookingId: string,
   // consult the provider before closing, outside the booking transaction.
   const { organizationId } = visit.user;
   const result = visit.paymentRefId
-    ? await new MidtransProvider(organizationId).checkStatus(bookingId, visit.dpAmount) : null;
+    ? await new MidtransProvider(organizationId).checkStatus(bookingId, visit.dpAmount || visit.totalPrice) : null;
   const unresolved = "Kasus tetap terbuka. Cek status Midtrans dan cocokkan transaksi sebelum menutup.";
   if (result && result.status !== "NOT_FOUND" && result.status !== "PAID" &&
       !(kind === "desk" && ["EXPIRED", "FAILED", "DENIED_OR_CANCELLED"].includes(result.status))) {
@@ -210,7 +210,10 @@ async function closeWithoutReceipt(kind: "desk" | "recovery", bookingId: string,
   }, { isolationLevel: "ReadCommitted" });
 
   // Report the blocked closure only after committing the payment.
-  if (result?.status === "PAID") throw new DepositReceivedError("DP tercatat. Tinjau penerimaan pada reservasi ini.");
+  if (result?.status === "PAID") {
+    const label = visit.dpAmount > 0 && visit.dpAmount < visit.totalPrice ? "DP" : "Pembayaran Midtrans";
+    throw new DepositReceivedError(`${label} tercatat. Tinjau penerimaan pada reservasi ini.`);
+  }
 }
 
 async function closeReview(kind: "EXPIRED_DEPOSIT" | "OVERPAYMENT", bookingId: string, actorId: string, note: string, displayedGross?: number) {
@@ -266,7 +269,7 @@ async function closeReview(kind: "EXPIRED_DEPOSIT" | "OVERPAYMENT", bookingId: s
         paymentStatus: "REFUNDED", midtransReviewReason: null,
         ...(cashierOnly
           ? { cashierCancellationReview: { create: { ...audit, amount: refunded } } }
-          : { expiredDepositReview: { create: { ...audit, amount: refunded } } }),
+          : { expiredDepositReview: { create: { ...audit, amount: BigInt(refunded) } } }),
       } : {
         paymentStatus: "PAID", midtransReviewReason: null,
         overpaymentReview: { create: { ...audit, gross: totalReceived(booking.receipts), refunded } },
