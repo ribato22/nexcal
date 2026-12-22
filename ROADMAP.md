@@ -1,10 +1,10 @@
 # NexCal roadmap
 
-## 2.42.0 — self-hosted clinics
+## 2.43.0 — self-hosted clinics
 
 One installation serves one independent practice. The patient chooses a practitioner and time. Staff follow the appointment and collect its balance. The owner reviews individual receipts and gross receipts for the practice.
 
-| Available in the 2.42 release line | What a clinic can do |
+| Available in the 2.43 release line | What a clinic can do |
 |---|---|
 | Scheduling and Buku Janji | Owners and receptionists can reschedule an upcoming visit with an active practitioner, or transfer one from a deactivated practitioner after the patient agrees. The visit keeps its booking ID and payment history. Set practitioner hours and service buffer times, import blocked times from an ICS calendar, and test the first available appointment from the dashboard. [Hari ini](docs/daily-operations-design.md) combines the clinic’s schedule and pending tasks for receptionists and owners. |
 | Payments | Collect a Midtrans deposit, settle the balance at the cashier, and review the two receipts on one booking. Owners can find upcoming visits with missing checkout links from their dashboard, recover a link on the original booking, and check a payment with Midtrans when a receipt is missing. |
@@ -13,7 +13,7 @@ One installation serves one independent practice. The patient chooses a practiti
 | Cancellations with a Midtrans deposit | A patient, practitioner or owner can cancel an appointment. A verified deposit creates one owner task whether it arrives before or after cancellation. For [clinic cancellations](docs/daily-operations-design.md#jika-praktisi-atau-pemilik-membatalkan-reservasi), the owner sees who cancelled and when. If the cashier collected the balance, the same task tracks both receipts. Return each payment and record it against its original receipt before closing the review. The replacement patient's slot stays booked. |
 | Late payments on cancelled visits | Track one owner task for the full cashier receipt and an additional Midtrans deposit or full payment. Account for prior refunds on each receipt, preserve earlier decisions and close at zero net. |
 | Late Midtrans deposits | If a deposit arrives after full payment at the cashier, patients can see how much the clinic has returned and any excess still due. Once the full excess has been refunded and recorded, the owner can close the review with a dated note. |
-| Missing notifications and expired orders | After an outage, owners can review automatic Midtrans checks and document a missing deposit without creating a receipt. If the money arrives later, the clinic can review and refund it without taking the slot from another patient. Restore drills check the attempts, scheduled retries and owner decisions. |
+| Missing notifications and expired orders | After an outage, owners can review automatic Midtrans checks and document a missing deposit without creating a receipt. A verified deposit or full payment on an expired booking automatically appears as [one owner task in Hari ini](docs/daily-operations-design.md#jika-batas-pembayaran-sudah-lewat), even without a receptionist request. The replacement patient keeps the slot. Restore drills check the attempts, scheduled retries and owner decisions. |
 | Refunds | If another tab has already recorded a refund, staff can review the updated booking balance before recording a separate return. |
 | Cash closing | Record how refunds were paid, save the daily drawer count and reopen it from monthly history. Owners can inspect later transactions and their cash impact, then record a dated review note. Another transaction flags the day for a fresh review. |
 | Integrations | Link a practitioner's Google Calendar, generate Google Meet for virtual services, offer opt-in WhatsApp reminders through MultiWA and send signed booking webhooks. Owners and receptionists can [hand off unresolved WhatsApp cases](docs/daily-operations-design.md#saat-berganti-sif) across appointment dates and check earlier decisions in Notifikasi. Assign a case for ten minutes and return it to the queue for another operator. Ask patients to confirm the country code for a number starting with a bare 8. [Review an ambiguous number](docs/reminder-pilot.md#nomor-tidak-valid) before contacting the patient through an agreed channel. |

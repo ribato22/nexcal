@@ -16,7 +16,7 @@ globalThis.fetch = async (input, options) => {
   const lateBooking = process.env.NEXCAL_TEST_MIDTRANS_OVERPAYMENT;
   const lateOrder = lateBooking && isLookup("NEXCAL-" + lateBooking);
   const seriesBooking = process.env.NEXCAL_TEST_MIDTRANS_SERIES;
-  const fullOrders = ["NEXCAL-upgrade-cash-before-full", "NEXCAL-upgrade-transfer-after-full"];
+  const fullOrders = ["NEXCAL-upgrade-cash-before-full", "NEXCAL-upgrade-transfer-after-full", "NEXCAL-upgrade-expired-full"];
   const mixedOrder = ["NEXCAL-upgrade-cancelled-paid", "NEXCAL-upgrade-cash-before-dp",
     "NEXCAL-upgrade-transfer-after-dp", ...fullOrders].find(isLookup);
   const seriesOrder = seriesBooking && isLookup("NEXCAL-" + seriesBooking);

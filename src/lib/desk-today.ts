@@ -5,6 +5,7 @@ import { readDeskOpenings } from "./desk-openings";
 import { handlingState, notificationFields } from "./notification-handling";
 import { pageWindow } from "./pagination";
 import { cancellationReason, hasFullCashierReceipt, hasMidtransCashierPayment, openDepositRequest, pastDepositDeadline, pendingMidtransDeposit, withinDepositWindow } from "./payment/deposit-hold";
+import { expiredDepositState } from "./payment/overpayment";
 import { totalReceived } from "./payment/receipts";
 import { prisma } from "./prisma";
 import { getDeskBookingFilter } from "./rbac";
@@ -32,11 +33,13 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
   const [{ bookings, messages, otherCount, handoff }, availability] = await Promise.all([
     prisma.$transaction(async tx => {
       const bookings = await tx.booking.findMany({
-        // A paid cancellation needs owner attention even without a desk request.
-        // Read bookings once so the same case never produces a second task.
+        // Expired and cancelled bookings can receive money on another day.
+        // A desk request and the receipt still belong to one booking and one task.
         where: { ...scope, OR: [
           { startTime: day, ...withinDepositWindow(), status: { in: ["PENDING", "CONFIRMED"] } },
           ...(actor.role === "OWNER" ? [
+            { status: "CANCELLED", paymentStatus: "REVIEW", paymentGateway: "MIDTRANS",
+              midtransReviewReason: "EXPIRED_DEPOSIT" },
             { status: "CANCELLED", paymentStatus: "REVIEW", paymentGateway: "MIDTRANS",
               midtransReviewReason: "PATIENT_CANCELLED", patientCancelledAt: { not: null } },
             { status: "CANCELLED", paymentStatus: "REVIEW", paymentGateway: "MIDTRANS",
@@ -98,8 +101,12 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
     const request = v.depositReviewRequest?.organizationId === v.user.organizationId ? v.depositReviewRequest : null;
     const cancellation = cancellationReason(v);
     const offline = actor.role === "OWNER" && cancellation && v.paymentStatus === "REVIEW" && hasFullCashierReceipt(v);
-    const followUp = offline ? "cancelled" : request || cancellation
+    // Match the owner's booking detail. A deadline alone is not evidence of a payment.
+    const latePayment = actor.role === "OWNER" && v.midtransReviewReason === "EXPIRED_DEPOSIT" &&
+      expiredDepositState(v) !== null;
+    const requested = request || cancellation
       ? openDepositRequest(v, v.receipts.length, now, request?.decisions ?? []) : null;
+    const followUp = latePayment ? "late" : offline ? "cancelled" : requested;
     const released = v.status === "CANCELLED" || (v.paymentGateway === "MIDTRANS" && pastDepositDeadline(v, v.receipts.length, now));
     if (scheduledToday && !released) visits.push({ ...summary, end: +v.endTime, practitionerId: v.user.id,
       service: v.serviceType.name, status: v.status, pendingDeposit });
@@ -113,7 +120,8 @@ export async function readDeskToday(pages?: { previous: number; upcoming: number
         dpAmount: v.dpAmount || v.totalPrice, today: scheduledToday,
         ...((mixed || awaitingDeposit) && actor.role !== "OWNER" && { showDepositOnly: true }),
         ...(cashierMethod && { cashierMethod }),
-        ...((mixed || cashierMethod) && actor.role === "OWNER" && {
+        ...(latePayment && gross === v.totalPrice && { fullPayment: true }),
+        ...((latePayment || mixed || cashierMethod) && actor.role === "OWNER" && {
           refund: { gross, remaining: gross - totalReceived(v.receipts.flatMap(r => r.refunds)) },
         }),
         ...(v.clinicCancelledAt && { cancelledByClinic: true }),

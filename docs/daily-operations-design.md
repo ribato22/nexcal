@@ -80,13 +80,16 @@ Jika pasien, praktisi, atau pemilik membatalkan setelah DP Midtrans Rp175.000 da
 
 ### Jika batas pembayaran sudah lewat
 
-Reservasi kedaluwarsa melepaskan slot. Jika resepsionis sudah menandai DP, satu tugas **Perlu pemeriksaan pemilik** tetap terlihat di **Hari ini** dan **Serah terima**, termasuk untuk tanggal lain. Buka tugas untuk memeriksa reservasi awal. Pasien lain yang mengambil jam tersebut tetap memegang jadwalnya.
+Saat reservasi kedaluwarsa, slot kembali tersedia. Jika resepsionis sudah menandai DP, permintaan tetap terlihat sampai pemilik menanganinya.
+
+Jika DP atau pembayaran penuh Midtrans masuk setelah reservasi kedaluwarsa, pemilik otomatis melihat satu tugas di **Hari ini → Tindak lanjut** dan **Serah terima**, termasuk untuk tanggal lain. Resepsionis tidak perlu menandai reservasi. Jika sudah ada permintaan, pemilik tetap melihat satu tugas. Buka detail reservasi asal untuk memeriksa kuitansi. Jadwal pasien pengganti tetap aman.
 
 | Hasil pemeriksaan pemilik | Tindakan |
 | --- | --- |
 | Dana belum ditemukan | Periksa transaksi Midtrans dan mutasi rekening. Jika masih ragu, biarkan tugas terbuka. Untuk menutupnya, isi **Catatan peninjauan** dan pilih **Tutup tanpa penerimaan**. Hanya pemilik yang bisa melihat catatan keputusan ini. Saldo tidak berubah. |
-| DP masuk terlambat | Buka **Penerimaan dan pengembalian**. Setelah benar-benar mengembalikan uang, catat pengembalian pada kuitansi Midtrans asal. Mencatat pengembalian di NexCal tidak mengirim uang. |
-| Seluruh DP sudah dikembalikan | Pastikan bruto Rp175.000, pengembalian Rp175.000, dan penerimaan bersih Rp0. Di detail reservasi awal, isi **Catatan peninjauan** lalu pilih **Tutup peninjauan**. Tugas hilang setelah penutupan dan reservasi tetap dibatalkan. |
+| DP atau pembayaran penuh masuk terlambat | Cocokkan kuitansi Midtrans dengan mutasi rekening. Kembalikan dana di luar NexCal, lalu catat pada kuitansi asal melalui **Penerimaan dan pengembalian**. |
+| Sebagian dana sudah dikembalikan | Periksa **Sisa pengembalian**. Jika klinik sudah mengembalikan Rp100.000, sisanya Rp75.000 untuk DP Rp175.000 atau Rp250.000 untuk pembayaran penuh Rp350.000. |
+| Seluruh dana sudah dikembalikan | Tugas tetap terlihat saat sisa Rp0. Cocokkan bukti, isi **Catatan peninjauan** di detail reservasi asal lalu pilih **Tutup peninjauan**. Tugas hilang setelah penutupan dan reservasi tetap dibatalkan. |
 
 Saat pemilik memilih **Tutup tanpa penerimaan**, NexCal mengecek ulang pesanan Midtrans jika tautan sudah diterbitkan. Jika DP terverifikasi, NexCal mencatat satu kuitansi dan menampilkan **Peninjauan DP terlambat**. Pembayaran yang masih diproses, sengketa, pengembalian dari Midtrans, atau kegagalan verifikasi membuat tugas tetap terbuka.
 

@@ -1,5 +1,11 @@
 # NexCal changelog
 
+## 2.43.0
+
+- Jika DP atau pembayaran penuh Midtrans masuk setelah reservasi kedaluwarsa, pemilik otomatis melihat satu tugas di **Hari ini**, termasuk untuk tanggal lain. Penandaan resepsionis tidak diperlukan dan tidak menggandakan tugas.
+- Tugas menampilkan sisa pengembalian hingga pemilik menutup peninjauan pada saldo Rp0. Pasien pengganti tetap memegang jadwalnya. Webhook ulang untuk pembayaran yang sama tidak membuka kasus lagi.
+- [Panduan upgrade dari v2.42.0](https://github.com/ribato22/nexcal/blob/v2.43.0/docs/upgrades.md#upgrade-from-2420-to-2430).
+
 ## 2.42.0
 
 - Paket bawaan memperbarui dependensi `mysql2` dan `semver`. Versi Prisma tetap 7.10.1.

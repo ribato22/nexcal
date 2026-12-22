@@ -21,6 +21,10 @@ const depositNotes = {
 };
 
 function paymentTask(v: TodaySnapshot["depositTasks"][number]) {
+  if (v.state === "late" && v.refund) {
+    const payment = v.fullPayment ? "Pembayaran penuh" : "DP Midtrans";
+    return `Reservasi kedaluwarsa · ${payment} ${formatRupiah(v.refund.gross)} · Sisa pengembalian ${formatRupiah(v.refund.remaining)}`;
+  }
   const cancelled = v.cancelledByClinic ? "Dibatalkan oleh klinik" : "Dibatalkan oleh pasien";
   if (v.refund) {
     const method = v.cashierMethod ? " · Kasir · " + cashierMethodLabel(v.cashierMethod) : "";
@@ -29,6 +33,16 @@ function paymentTask(v: TodaySnapshot["depositTasks"][number]) {
   if (v.state === "cancelled") return `${v.showDepositOnly ? "DP" : "Pembayaran"} ${formatRupiah(v.dpAmount)} · ${cancelled}`;
   const note = v.state === "cancelledPending" ? "belum tercatat · " + cancelled : depositNotes[v.state];
   return `DP ${formatRupiah(v.dpAmount)} ${note}`;
+}
+
+function paymentNote(v: TodaySnapshot["depositTasks"][number], owner: boolean) {
+  if (v.state === "late" && v.refund) {
+    const action = v.refund.remaining === 0 ? "Cocokkan bukti pengembalian" : "Periksa kuitansi Midtrans";
+    return v.requestedByName ? `Ditandai oleh ${v.requestedByName} · ${action}` : action;
+  }
+  if (v.requestedByName !== null) return owner ? "Ditandai oleh " + v.requestedByName : "Menunggu pemilik";
+  if (v.refund?.remaining === 0) return v.cashierMethod ? "Cocokkan bukti pengembalian" : "Cocokkan kedua kuitansi";
+  return owner ? "Cek pembayaran di detail reservasi" : "Minta pemilik memeriksa pembayaran";
 }
 
 function followUps({ depositTasks, messages, openings, owner, timeZone, now }: TodaySnapshot, expanded = false) {
@@ -50,9 +64,7 @@ function followUps({ depositTasks, messages, openings, owner, timeZone, now }: T
         v.requestedByName !== null ? "Permintaan cek DP" : "Periksa status DP",
       detail: (v.today ? "" : day.format(v.start) + " · ") + v.patient + " · " + v.practitioner + " · " + paymentTask(v),
       action: "Buka detail", mine: false,
-      note: v.requestedByName !== null ? (owner ? "Ditandai oleh " + v.requestedByName : "Menunggu pemilik")
-        : v.refund?.remaining === 0 ? (v.cashierMethod ? "Cocokkan bukti pengembalian" : "Cocokkan kedua kuitansi")
-        : owner ? "Cek pembayaran di detail reservasi" : "Minta pemilik memeriksa pembayaran",
+      note: paymentNote(v, owner),
     })),
     ...openings.map(o => ({
       key: o.entryId, start: o.start, href: queueLink(o),
